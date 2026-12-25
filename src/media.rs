@@ -20,6 +20,20 @@ pub struct Clip {
     pub bytes: u64,
     pub export: bool,
 }
+impl Clip {
+    pub fn is_match(&self) -> bool {
+        let Some((stamp, label)) = self.title.split_once(" - ") else {
+            return false;
+        };
+        (label == "Full match"
+            || label
+                .strip_prefix("Full match (")
+                .and_then(|s| s.strip_suffix(')'))
+                .and_then(|s| s.parse::<u16>().ok())
+                .is_some_and(|n| (2..=999).contains(&n)))
+            && jiff::civil::Time::strptime("%H-%M-%S", stamp).is_ok()
+    }
+}
 pub fn scan(root: &Path) -> Result<Vec<Clip>> {
     let mut clips = vec![];
     if !root.try_exists()? {
@@ -143,16 +157,28 @@ fn run(
 }
 
 pub fn trim(s: &Settings, src: &Path, job: &Job) -> Result<PathBuf> {
-    remux(s, src, job, &["-sseof", &format!("-{}", job.length)])
+    remux(
+        s,
+        src,
+        &job.folder,
+        &job.title,
+        &["-sseof", &format!("-{}", job.length)],
+    )
 }
 pub fn save_replay(s: &Settings, snap: crate::replay::Snapshot, job: &Job) -> Result<PathBuf> {
     let mut raw = NamedTempFile::new()?;
     snap.write(&mut raw)?;
     drop(snap);
-    remux(s, raw.path(), job, &["-f", "mpegts"])
+    remux(s, raw.path(), &job.folder, &job.title, &["-f", "mpegts"])
 }
-fn remux(s: &Settings, src: &Path, job: &Job, input: &[&str]) -> Result<PathBuf> {
-    let dir = s.library.join(&job.folder);
+pub fn finish_match(s: &Settings, src: &Path, folder: &str, title: &str) -> Result<PathBuf> {
+    let path = remux(s, src, folder, title, &["-f", "mpegts"])
+        .context("Match conversion failed. The original .ts is in the match folder.")?;
+    fs::remove_file(src).context("Match saved. Could not remove temporary .ts file.")?;
+    Ok(path)
+}
+fn remux(s: &Settings, src: &Path, folder: &str, title: &str, input: &[&str]) -> Result<PathBuf> {
+    let dir = s.library.join(folder);
     fs::create_dir_all(&dir)?;
     let tmp = NamedTempFile::new_in(&dir)?;
     run(
@@ -170,7 +196,7 @@ fn remux(s: &Settings, src: &Path, job: &Job, input: &[&str]) -> Result<PathBuf>
         } else {
             format!(" ({n})")
         };
-        let dst = dir.join(format!("{}{suffix}.mkv", job.title));
+        let dst = dir.join(format!("{title}{suffix}.mkv"));
         if !dst.try_exists()? {
             tmp.persist_noclobber(&dst)?;
             return Ok(dst);
@@ -263,6 +289,23 @@ pub fn export(s: &Settings, src: &Path) -> Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn library_separates_matches_and_clips() {
+        let root = tempfile::tempdir().unwrap();
+        for name in [
+            "12-00-01 - Full match.mkv",
+            "12-00-01 - Full match (2).mkv",
+            "12-00-02 - Jinx - Kill.mkv",
+            "My video - Full match.mp4",
+            "Match-abc.ts",
+        ] {
+            fs::write(root.path().join(name), []).unwrap();
+        }
+        let items = scan(root.path()).unwrap();
+        assert_eq!(items.len(), 4);
+        assert_eq!(items.iter().filter(|item| item.is_match()).count(), 2);
+    }
+
     #[test]
     fn reject_nonlocal_paths() {
         for p in [

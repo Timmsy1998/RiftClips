@@ -26,7 +26,9 @@ pub struct Settings {
     pub obs: PathBuf,
     pub league: PathBuf,
     pub port: u16,
-    pub automatic: bool,
+    pub force_hdr: bool,
+    pub full_match: bool,
+    pub match_clips: bool,
     pub check_updates: bool,
     pub rank: bool,
     pub rank_avg: bool,
@@ -34,6 +36,7 @@ pub struct Settings {
     pub engine: Engine,
     pub auto_export: bool,
     pub cap: u32,
+    pub audio_sources: Vec<crate::audio::Source>,
     pub rules: std::collections::BTreeMap<String, Rule>,
 }
 
@@ -74,7 +77,9 @@ impl Default for Settings {
             obs: r"C:\Program Files\obs-studio\bin\64bit\obs64.exe".into(),
             league: r"C:\Riot Games\League of Legends".into(),
             port: 4455,
-            automatic: false,
+            force_hdr: false,
+            full_match: false,
+            match_clips: true,
             check_updates: !cfg!(debug_assertions),
             rank: false,
             rank_avg: false,
@@ -82,6 +87,7 @@ impl Default for Settings {
             engine: Engine::Obs,
             auto_export: false,
             cap: 10,
+            audio_sources: vec![],
             rules: defaults(),
         }
     }
@@ -135,7 +141,14 @@ impl Settings {
         if !p.try_exists()? {
             return Ok(Self::default());
         }
-        let mut s: Self = serde_json::from_slice(&fs::read(p)?)?;
+        Self::decode(&fs::read(p)?)
+    }
+    fn decode(bytes: &[u8]) -> Result<Self> {
+        #[derive(Deserialize)]
+        struct Legacy {
+            automatic: Option<bool>,
+        }
+        let mut s: Self = serde_json::from_slice(bytes)?;
         if (s.ffmpeg.as_os_str().is_empty() || (local(&s.ffmpeg) && !s.ffmpeg.is_file()))
             && let Some(path) = bundled_ffmpeg()
         {
@@ -143,6 +156,11 @@ impl Settings {
         }
         for (k, r) in defaults() {
             s.rules.entry(k).or_insert(r);
+        }
+        if serde_json::from_slice::<Legacy>(bytes)?.automatic == Some(false) {
+            for rule in s.rules.values_mut() {
+                rule.enabled = false;
+            }
         }
         s.validate()?;
         Ok(s)
@@ -156,6 +174,7 @@ impl Settings {
             self.port > 0 && matches!(self.cap, 10 | 50 | 500),
             "Check port and upload limit"
         );
+        crate::audio::validate(&self.audio_sources)?;
         for (path, exe) in [(&self.ffmpeg, "ffmpeg.exe"), (&self.obs, "obs64.exe")] {
             ensure!(
                 path.as_os_str().is_empty()
@@ -178,9 +197,15 @@ impl Settings {
         );
         Ok(())
     }
+    pub fn record_match(&self) -> bool {
+        self.engine != Engine::Obs && self.full_match
+    }
+    pub fn events_enabled(&self) -> bool {
+        (!self.record_match() || self.match_clips) && self.rules.values().any(|r| r.enabled)
+    }
     pub fn save(&self, password: &str) -> Result<()> {
         self.validate()?;
-        if self.automatic {
+        if self.record_match() || self.events_enabled() {
             ensure!(self.ffmpeg.is_file(), "Set the FFmpeg executable first");
             if self.engine == Engine::Obs && password.is_empty() {
                 credential()?
@@ -220,6 +245,21 @@ mod tests {
         let json = serde_json::to_string(&s).unwrap();
         assert!(!json.contains("test-only"));
         assert_eq!(s.rules.len(), crate::events::EVENTS.len());
-        assert!(!s.automatic && !s.rank);
+        assert!(!s.full_match && !s.rank && s.events_enabled());
+    }
+
+    #[test]
+    fn recording_preferences() {
+        let mut s = Settings::decode(br#"{"automatic":false}"#).unwrap();
+        assert!(!s.events_enabled());
+        assert!(!serde_json::to_string(&s).unwrap().contains("automatic"));
+        s.rules = defaults();
+        s.full_match = true;
+        s.match_clips = false;
+        assert!(s.events_enabled() && !s.record_match());
+        s.engine = Engine::Amd;
+        assert!(s.record_match() && !s.events_enabled());
+        s.full_match = false;
+        assert!(s.events_enabled());
     }
 }

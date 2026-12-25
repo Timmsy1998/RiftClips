@@ -119,7 +119,7 @@ fn create_player(window: HWND, file: &Path) -> Result<IMFPMediaPlayer> {
     }
 }
 
-fn validate(file: &Path) -> Result<()> {
+pub(super) fn validate(file: &Path) -> Result<()> {
     ensure!(
         local(file)
             && file.is_file()
@@ -135,33 +135,62 @@ pub(super) const TITLE: &str = "RiftClips - Clip player";
 
 // eframe does not expose handles for secondary viewports. Only consider
 // windows created by this UI thread, never another instance of RiftClips.
-fn viewport() -> Result<HWND> {
+fn thread_window(expected: &str) -> Result<HWND> {
+    struct Search<'a> {
+        expected: &'a str,
+        hwnd: HWND,
+    }
     unsafe extern "system" fn find(hwnd: HWND, data: LPARAM) -> BOOL {
         let mut title = [0; 64];
         unsafe {
+            let search = &mut *(data.0 as *mut Search);
             let len = GetWindowTextW(hwnd, &mut title);
             if title[..len as usize]
                 .iter()
                 .copied()
-                .eq(TITLE.encode_utf16())
+                .eq(search.expected.encode_utf16())
             {
-                *(data.0 as *mut HWND) = hwnd;
+                search.hwnd = hwnd;
                 return false.into();
             }
         }
         true.into()
     }
-    let mut hwnd = HWND::default();
+    let mut search = Search {
+        expected,
+        hwnd: HWND::default(),
+    };
     // SAFETY: enumeration is synchronous, so the output pointer stays valid.
     unsafe {
         let _ = EnumThreadWindows(
             windows_sys::Win32::System::Threading::GetCurrentThreadId(),
             Some(find),
-            LPARAM(std::ptr::addr_of_mut!(hwnd) as isize),
+            LPARAM(std::ptr::addr_of_mut!(search) as isize),
         );
     }
-    ensure!(!hwnd.is_invalid(), "Missing playback window");
-    Ok(hwnd)
+    ensure!(!search.hwnd.is_invalid(), "Missing window");
+    Ok(search.hwnd)
+}
+
+// Hidden or minimized windows can stop repainting. Wake the native root
+// before posting WM_CLOSE so eframe still runs its normal shutdown hooks.
+pub(super) fn tray_action(quit: bool) -> Result<()> {
+    let root = thread_window(crate::TITLE)?;
+    // SAFETY: the root belongs to this thread. No pointers cross the message queue.
+    unsafe {
+        let show = if IsIconic(root).as_bool() {
+            SW_RESTORE
+        } else {
+            SW_SHOW
+        };
+        ShowWindowAsync(root, show).ok()?;
+        if quit {
+            PostMessageW(Some(root), WM_CLOSE, Default::default(), Default::default())?;
+        } else {
+            let _ = SetForegroundWindow(root);
+        }
+    }
+    Ok(())
 }
 
 // During cross-thread synchronous resize messages COM rejects outgoing
@@ -183,7 +212,7 @@ impl Video {
     pub fn open(file: &Path) -> Result<Self> {
         validate(file)?;
         let com = Apartment::enter()?;
-        let parent = viewport()?;
+        let parent = thread_window(TITLE)?;
         // SAFETY: the child belongs to this viewport. Disable its input so
         // the parent continues receiving video clicks and resize gestures.
         unsafe {
@@ -239,6 +268,12 @@ impl Video {
                 return Ok(None);
             }
             if self.bounds != bounds && rect.is_positive() {
+                // Media Foundation may accept only the audio track.
+                let mut selected = BOOL::default();
+                self.player
+                    .GetMediaItem()?
+                    .HasVideo(None, Some(&mut selected))?;
+                ensure!(selected.as_bool(), "No playable video track");
                 SetWindowPos(
                     self.surface,
                     None,
@@ -314,6 +349,39 @@ impl Drop for Video {
             }
         }
     }
+}
+
+#[test]
+fn tray_quit_posts_close_to_hidden_root_only() -> Result<()> {
+    // SAFETY: these hidden test windows and their queues are thread-local.
+    unsafe {
+        let window = |title: &str| {
+            CreateWindowExW(
+                Default::default(),
+                w!("STATIC"),
+                &HSTRING::from(title),
+                WS_POPUP,
+                0,
+                0,
+                1,
+                1,
+                None,
+                None,
+                None,
+                None,
+            )
+        };
+        let root = window(crate::TITLE)?;
+        let player = window(TITLE)?;
+        let result = tray_action(true);
+        let mut message = MSG::default();
+        let closed = PeekMessageW(&mut message, None, WM_CLOSE, WM_CLOSE, PM_REMOVE).as_bool();
+        DestroyWindow(player)?;
+        DestroyWindow(root)?;
+        result?;
+        assert!(closed && message.hwnd == root);
+    }
+    Ok(())
 }
 
 #[test]

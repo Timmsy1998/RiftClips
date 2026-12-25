@@ -1,7 +1,10 @@
 //! Game window and process audio capture. FFmpeg handles Windows Graphics Capture
 //! and hardware encoding. The ring stores compressed transport packets only.
 mod hdr;
-use crate::config::{Engine, Settings};
+use crate::{
+    config::{Engine, Settings},
+    worker::{Update, Work},
+};
 use anyhow::{Context, Result, ensure};
 use std::{
     collections::VecDeque,
@@ -11,6 +14,10 @@ use std::{
     sync::{Arc, Mutex, Weak},
     thread::{self, JoinHandle},
     time::{Duration, Instant},
+};
+use std::{
+    io::BufWriter,
+    sync::mpsc::{Sender, SyncSender},
 };
 
 const LIMIT: usize = 64 * 1024 * 1024;
@@ -107,16 +114,89 @@ impl Snapshot {
         Ok(())
     }
 }
-fn receive(input: impl Read, ring: &Mutex<Ring>) {
+// Keep the original transport stream until the media worker commits the MKV.
+// Disk failures must not take down the independent in-memory replay buffer.
+struct MatchWriter {
+    out: BufWriter<std::fs::File>,
+    job: Work,
+    work: SyncSender<Work>,
+    ui: Sender<Update>,
+}
+impl MatchWriter {
+    fn open(
+        s: &Settings,
+        folder: &str,
+        work: &SyncSender<Work>,
+        ui: &Sender<Update>,
+    ) -> Result<Self> {
+        let dir = s.library.join(folder);
+        std::fs::create_dir_all(&dir)?;
+        let (file, raw) = tempfile::Builder::new()
+            .prefix("Match-")
+            .suffix(".ts")
+            .tempfile_in(dir)?
+            .keep()?;
+        let title = format!("{} - Full match", jiff::Zoned::now().strftime("%H-%M-%S"));
+        Ok(Self {
+            out: BufWriter::with_capacity(256 * 1024, file),
+            job: Work::Match {
+                raw,
+                folder: folder.into(),
+                title,
+                settings: s.clone(),
+            },
+            work: work.clone(),
+            ui: ui.clone(),
+        })
+    }
+    fn finish(mut self) {
+        if self.out.flush().is_err() {
+            let _ = self.ui.send(Update::Notice(
+                "Match write failed. Check disk space.".into(),
+            ));
+            return;
+        }
+        drop(self.out);
+        if let Work::Match { raw, .. } = &self.job
+            && raw.metadata().is_ok_and(|m| m.len() == 0)
+        {
+            if std::fs::remove_file(raw).is_err() {
+                let _ = self
+                    .ui
+                    .send(Update::Notice("Could not remove empty match file.".into()));
+            }
+            return;
+        }
+        if self.work.try_send(self.job).is_err() {
+            let _ = self.ui.send(Update::Notice(
+                "Queue busy. Match kept as .ts in the match folder.".into(),
+            ));
+        }
+    }
+}
+
+fn receive(input: impl Read, ring: &Mutex<Ring>, mut recording: Option<MatchWriter>) {
     let mut input = BufReader::with_capacity(64 * 1024, input);
     let mut p = [0; PACKET];
     while input.read_exact(&mut p).is_ok() && p[0] == 0x47 {
+        if let Some(writer) = &mut recording
+            && writer.out.write_all(&p).is_err()
+        {
+            let _ = writer.ui.send(Update::Notice(
+                "Match write failed. Check disk space.".into(),
+            ));
+            recording = None;
+        }
         let Ok(mut ring) = ring.lock() else { break };
         ring.push(&p, Instant::now());
+    }
+    if let Some(writer) = recording {
+        writer.finish();
     }
 }
 
 pub struct Recorder {
+    pub folder: String,
     child: Child,
     hdr: Option<hdr::Capture>,
     audio: Option<JoinHandle<Result<()>>>,
@@ -124,6 +204,7 @@ pub struct Recorder {
     ring: Arc<Mutex<Ring>>,
     started: Instant,
     outstanding: Vec<Weak<Chunks>>,
+    pub audio_warnings: std::sync::mpsc::Receiver<usize>,
 }
 fn video_filter(
     cmd: &mut Command,
@@ -148,12 +229,19 @@ fn video_filter(
             "[game];[game][{index}:v]overlay=x=12:y=H-h-12:format=rgb"
         ));
     }
-    source.push_str(",format=nv12[out]");
+    // Convert RGB using the same SDR matrix and range we signal to both hardware encoders.
+    source.push_str(",scale=out_color_matrix=bt709:out_range=tv,format=nv12[out]");
     source
 }
 
 impl Recorder {
-    pub fn start(s: &Settings, badge: Option<&std::path::Path>) -> Result<Self> {
+    pub fn start(
+        s: &Settings,
+        badge: Option<&std::path::Path>,
+        folder: &str,
+        work: &SyncSender<Work>,
+        ui: &Sender<Update>,
+    ) -> Result<Self> {
         let encoder = match s.engine {
             Engine::Amd => ["h264_amf", "-quality", "speed", "-usage", "lowlatency"],
             Engine::Nvidia => ["h264_nvenc", "-preset", "p1", "-tune", "ll"],
@@ -161,7 +249,8 @@ impl Recorder {
         };
         // Resize before readback. A single conversion thread avoids the
         // incompatible BGRA surfaces on some AMD D3D11 drivers.
-        let game = crate::audio::Game::find()?;
+        let (warning, audio_warnings) = std::sync::mpsc::channel();
+        let game = crate::audio::Game::find(&s.audio_sources, warning)?;
         let source = FILTER.replace("{window}", &game.hwnd.to_string());
         let mut cmd = Command::new(&s.ffmpeg);
         cmd.creation_flags(0x08000000).args([
@@ -181,7 +270,7 @@ impl Recorder {
             "-i",
             "pipe:0",
         ]);
-        let (filter, hdr) = if let Some(white) = hdr::white_level(game.hwnd) {
+        let (filter, hdr) = if let Some(white) = hdr::white_level(game.hwnd, s.force_hdr) {
             let writer = hdr::video_input(&mut cmd)?;
             let filter = video_filter(&mut cmd, "[1:v]format=bgra".into(), 2, badge);
             (filter, Some((white, writer)))
@@ -207,6 +296,16 @@ impl Recorder {
                 "-c:v",
             ])
             .args(encoder)
+            .args([
+                "-colorspace",
+                "bt709",
+                "-color_primaries",
+                "bt709",
+                "-color_trc",
+                "bt709",
+                "-color_range",
+                "tv",
+            ])
             .args([
                 "-b:v",
                 "4M",
@@ -239,6 +338,7 @@ impl Recorder {
         let pipe = child.stdout.take().expect("piped stdout");
         let ring = Arc::new(Mutex::new(Ring::default()));
         let mut recorder = Self {
+            folder: folder.into(),
             child,
             hdr: None,
             reader: None,
@@ -246,11 +346,26 @@ impl Recorder {
             ring: ring.clone(),
             started: Instant::now(),
             outstanding: vec![],
+            audio_warnings,
         };
         if let Some((white, writer)) = hdr {
             recorder.hdr = Some(hdr::Capture::start(&s.ffmpeg, &source, white, writer)?);
         }
-        recorder.reader = Some(thread::Builder::new().spawn(move || receive(pipe, &ring))?);
+        let recording = if s.record_match() && !folder.is_empty() {
+            match MatchWriter::open(s, folder, work, ui) {
+                Ok(writer) => Some(writer),
+                Err(_) => {
+                    let _ = ui.send(Update::Notice(
+                        "Cannot start full match. Check library and free space.".into(),
+                    ));
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        recorder.reader =
+            Some(thread::Builder::new().spawn(move || receive(pipe, &ring, recording))?);
         recorder.audio = Some(thread::Builder::new().spawn(move || game.stream(audio))?);
         Ok(recorder)
     }
@@ -408,7 +523,27 @@ mod tests {
             .unwrap();
         assert!(out.status.success());
         let ring = Mutex::new(Ring::default());
-        receive(&out.stdout[..], &ring);
+        let (work, jobs) = std::sync::mpsc::sync_channel(1);
+        let (ui, _) = std::sync::mpsc::channel();
+        let writer = MatchWriter::open(&s, "match", &work, &ui).unwrap();
+        receive(&out.stdout[..], &ring, Some(writer));
+        let Work::Match {
+            raw,
+            folder,
+            title,
+            settings,
+        } = jobs.try_recv().unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(std::fs::read(&raw).unwrap(), out.stdout);
+        let mut invalid = settings.clone();
+        invalid.ffmpeg.clear();
+        assert!(crate::media::finish_match(&invalid, &raw, &folder, &title).is_err());
+        assert!(raw.exists());
+        let full = crate::media::finish_match(&settings, &raw, &folder, &title).unwrap();
+        assert!(!raw.exists());
+        assert!(crate::media::thumbnail(&s, &full).is_ok());
         let mut ring = ring.into_inner().unwrap();
         assert_eq!(ring.groups.len(), 3);
         ring.groups.pop_front();

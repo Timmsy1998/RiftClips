@@ -1,14 +1,14 @@
 # Contributing
 
-Use 64-bit Windows, Git for Windows, Visual Studio Build Tools with Desktop development with C++ and the Windows SDK, and stable Rust MSVC with rustfmt and Clippy. Put a trusted FFmpeg build on PATH for media tests.
+Use 64-bit Windows, Git for Windows, Visual Studio Build Tools with Desktop development with C++ and the Windows SDK, and stable Rust MSVC with rustfmt and Clippy. Run `./scripts/ffmpeg.ps1` before media tests to extract the pinned FFmpeg and FFplay binaries and add them to PATH for this session.
 
 ## Work on a change
 
-Start from the active version branch (currently `v1.1.0`). Feature and fix PRs target that branch. Only a version branch can enter `master`. Review the scripts in .githooks before enabling them once per clone. Preserve any existing company hook policy.
+Start from the active version branch (currently `v1.2.0`). Feature and fix PRs target that branch. Only a version branch can enter `master`. Review the scripts in .githooks before enabling them once per clone. Preserve any existing company hook policy.
 
 ```powershell
 git fetch origin
-git switch --detach origin/v1.1.0
+git switch --detach origin/v1.2.0
 git config --local core.hooksPath .githooks
 git switch -c feat/assist-window
 ./dev.cmd
@@ -30,7 +30,7 @@ git diff --check
 git status --short
 ```
 
-Stage explicit paths and review `git diff --cached`. Use a Conventional Commit subject like `fix(obs): handle a restarted replay buffer`. Use the same format for the PR title. Push your topic branch with `git push -u origin HEAD` and open a PR with `v1.1.0` as the base. Include test evidence, sanitised screenshots for UI changes and migration notes for storage changes. Use a merge commit.
+Stage explicit paths and review `git diff --cached`. Use a Conventional Commit subject like `fix(obs): handle a restarted replay buffer`. Use the same format for the PR title. Push your topic branch with `git push -u origin HEAD` and open a PR with `v1.2.0` as the base. Include test evidence, sanitised screenshots for UI changes and migration notes for storage changes. Use a merge commit.
 
 Keep topic history linear. The required **version-source** check rejects new merge commits and accepts merges inherited from the target branch. GitHub blocks force pushes. If your topic needs an update, start a fresh branch from the version tip and cherry-pick your commits.
 
@@ -43,7 +43,7 @@ Hooks check whitespace, common private file names, formatting and commit subject
 3. Confirm the branch and choose **Open development build**. Leave the checkout on that branch while Cargo builds. The launcher runs `cargo run --locked --bin riftclips` in that folder without fetching, switching branches or creating commits. The first build can take several minutes.
 4. Look for **Development** and the branch name in the sidebar. Use **Quit RiftClips** in the development window or tray before rebuilding. Closing the window can leave it running. If the build fails, repeat the Cargo command in a terminal for diagnostics.
 
-Current debug builds share one development profile across branches, with separate settings, OBS credential and app lock. New profiles default to `%USERPROFILE%\Videos\RiftClips Dev`. Check the saved library path before testing, and keep automatic capture off in the installed app while testing OBS. Older checkouts control their own settings and may use the production profile. You can also run the Cargo command directly without installing RiftClips.
+Current debug builds share one development profile across branches, with separate settings, OBS credential and app lock. New profiles default to `%USERPROFILE%\Videos\RiftClips Dev`. Check the saved library path before testing, and quit the installed app while testing OBS. Older checkouts control their own settings and may use the production profile. You can also run the Cargo command directly without installing RiftClips.
 
 ## Where to change things
 

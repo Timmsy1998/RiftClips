@@ -1,3 +1,4 @@
+mod fallback;
 use super::*;
 use std::{
     cell::RefCell,
@@ -27,23 +28,29 @@ pub(super) struct Player {
     file: PathBuf,
     title: String,
     status: Arc<AtomicU8>,
+    fallback: fallback::Playback,
 }
 impl Player {
     pub fn new(file: PathBuf, title: String) -> Self {
         Self {
             file,
             title,
+            fallback: fallback::Playback::Idle,
             status: Arc::new(AtomicU8::new(OPEN)),
         }
     }
-    pub fn finished(&self) -> bool {
-        self.status.load(Ordering::Acquire) != OPEN
-    }
-    pub fn success(&self) -> bool {
-        self.status.load(Ordering::Acquire) == CLOSED
+    pub fn poll(&mut self, ctx: &Context, logo: &TextureHandle) -> anyhow::Result<bool> {
+        match self.status.load(Ordering::Acquire) {
+            CLOSED => Ok(true),
+            FAILED => self.fallback.finished(&self.file),
+            _ => {
+                self.show(ctx, logo);
+                Ok(false)
+            }
+        }
     }
 
-    pub fn show(&self, ctx: &Context, logo: &TextureHandle) {
+    fn show(&self, ctx: &Context, logo: &TextureHandle) {
         let (file, title, status, logo) = (
             self.file.clone(),
             self.title.clone(),

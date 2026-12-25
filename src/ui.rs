@@ -31,6 +31,7 @@ const WHITE: Color32 = Color32::from_rgb(238, 241, 244);
 #[derive(Clone, Copy, PartialEq)]
 enum Page {
     Clips,
+    Matches,
     Events,
     Settings,
 }
@@ -38,6 +39,7 @@ impl Page {
     fn title(self) -> &'static str {
         match self {
             Self::Clips => "Clips",
+            Self::Matches => "Full matches",
             Self::Events => "Capture events",
             Self::Settings => "Settings",
         }
@@ -87,22 +89,32 @@ fn tray(ctx: &Context, icon: &IconData) -> anyhow::Result<TrayIcon> {
     let open_id = open.id().clone();
     let quit_id = quit.id().clone();
     MenuEvent::set_event_handler(Some(std::sync::Arc::new(move |event: MenuEvent| {
-        if event.id == open_id {
-            ctx.send_viewport_cmd(ViewportCommand::Visible(true));
-            ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
-            ctx.send_viewport_cmd(ViewportCommand::Focus);
-        } else if event.id == quit_id {
-            ctx.data_mut(|d| d.insert_temp(Id::new("quit"), true));
-            ctx.send_viewport_cmd(ViewportCommand::Visible(true));
-            ctx.send_viewport_cmd(ViewportCommand::Close);
+        let quit = event.id == quit_id;
+        if !quit && event.id != open_id {
+            return;
         }
+        if quit {
+            ctx.data_mut(|d| d.insert_temp(Id::new("quit"), true));
+        }
+        // Native restore wakes the hidden window, but winit also needs to
+        // record that it is visible or it skips the next hide request.
+        if native::tray_action(quit).is_err() || !quit {
+            for cmd in [
+                ViewportCommand::Visible(true),
+                ViewportCommand::Minimized(false),
+                if quit {
+                    ViewportCommand::Close
+                } else {
+                    ViewportCommand::Focus
+                },
+            ] {
+                ctx.send_viewport_cmd_to(ViewportId::ROOT, cmd);
+            }
+        }
+        ctx.request_repaint_of(ViewportId::ROOT);
     })));
     Ok(TrayIconBuilder::new()
-        .with_tooltip(if cfg!(debug_assertions) {
-            "RiftClips Dev"
-        } else {
-            "RiftClips"
-        })
+        .with_tooltip(crate::TITLE)
         .with_icon(tray_icon::Icon::from_rgba(
             icon.rgba.clone(),
             icon.width,
@@ -189,6 +201,7 @@ pub struct App {
     sheets: HashMap<usize, TextureHandle>,
     tray: Option<TrayIcon>,
     clips: Vec<Clip>,
+    applications: Vec<crate::audio::Source>,
     search: String,
     filter: usize,
     reverse: bool,
@@ -242,6 +255,7 @@ impl App {
             sheets: HashMap::new(),
             tray,
             clips: vec![],
+            applications: vec![],
             search: String::new(),
             filter: 0,
             reverse: false,
@@ -285,7 +299,7 @@ impl App {
     }
     fn sidebar(&mut self, ui: &mut Ui) {
         ui.add_space(6.);
-        for page in [Page::Clips, Page::Events, Page::Settings] {
+        for page in [Page::Clips, Page::Matches, Page::Events, Page::Settings] {
             if page == Page::Events {
                 ui.add_space(8.);
                 ui.separator();
@@ -321,6 +335,19 @@ impl App {
                             );
                         }
                     }
+                }
+                Page::Matches => {
+                    p.rect_stroke(
+                        Rect::from_center_size(c, vec2(18., 14.)),
+                        2,
+                        pen,
+                        StrokeKind::Middle,
+                    );
+                    p.add(Shape::convex_polygon(
+                        vec![c + vec2(-2., -3.5), c + vec2(4., 0.), c + vec2(-2., 3.5)],
+                        color,
+                        Stroke::NONE,
+                    ));
                 }
                 Page::Events => {
                     p.circle_stroke(c, 8., pen);
@@ -433,6 +460,62 @@ impl App {
         }
         ui.separator();
     }
+    fn audio_settings(&mut self, ui: &mut Ui) {
+        use crate::audio::{LIMIT, Source};
+        let sources = &mut self.draft.audio_sources;
+        ui.horizontal_wrapped(|ui| {
+            ui.strong("Audio");
+            muted(
+                ui,
+                format!("Game audio on, {} of {LIMIT} added", sources.len()),
+            );
+            ui.add_enabled_ui(sources.len() < LIMIT, |ui| {
+                let menu = ui.menu_button("Add source", |ui| {
+                    if !sources.contains(&Source::Microphone)
+                        && ui.button("Default microphone").clicked()
+                    {
+                        sources.push(Source::Microphone);
+                        ui.close();
+                    }
+                    ui.separator();
+                    ui.set_max_width(320.);
+                    ScrollArea::vertical().max_height(205.).show(ui, |ui| {
+                        for app in &self.applications {
+                            if let Source::Application(path) = app
+                                && !sources.contains(app)
+                                && ui
+                                    .button(app.label())
+                                    .on_hover_text(path.display().to_string())
+                                    .clicked()
+                            {
+                                sources.push(app.clone());
+                                ui.close();
+                            }
+                        }
+                    });
+                });
+                if menu.response.clicked() {
+                    self.applications = crate::audio::applications();
+                }
+            });
+        });
+        let mut remove = None;
+        for (i, source) in sources.iter().enumerate() {
+            ui.horizontal(|ui| {
+                ui.label(format!("{}. {}", i + 1, source.label()));
+                if ui.small_button("Remove").clicked() {
+                    remove = Some(i);
+                }
+            });
+        }
+        if let Some(i) = remove {
+            sources.remove(i);
+        }
+        muted(
+            ui,
+            "Open an app before adding it. Selected audio is mixed into recordings and Discord copies.",
+        );
+    }
     fn settings(&mut self, ui: &mut Ui) {
         self.updates(ui);
         ui.horizontal_wrapped(|ui| {
@@ -452,10 +535,18 @@ impl App {
             );
         }
         ui.horizontal(|ui| {
-            ui.checkbox(
-                &mut self.draft.automatic,
-                "Automatically capture League events",
-            );
+            if !obs {
+                ui.checkbox(&mut self.draft.force_hdr, "Force HDR tone mapping")
+                    .on_hover_text(
+                        "Use only when Windows HDR is on and automatic detection fails.",
+                    );
+                ui.checkbox(&mut self.draft.full_match, "Record full matches");
+                if self.draft.full_match {
+                    ui.checkbox(&mut self.draft.match_clips, "Save event clips too");
+                }
+            } else {
+                muted(ui, "Event clips use the OBS replay buffer.");
+            }
             if obs && ui.button("Import from OBS").clicked() {
                 match config::import() {
                     Ok((p, pass)) => {
@@ -468,6 +559,14 @@ impl App {
                 }
             }
         });
+        if self.draft.record_match() {
+            muted(
+                ui,
+                "Allow about 2 GB per hour plus temporary space. Saving settings splits a recording.",
+            );
+        } else {
+            muted(ui, "Choose which plays to save in Events.");
+        }
         ui.add_space(6.);
         let field_width = (ui.available_width() - 227.).clamp(180., 510.);
         Grid::new("settings").spacing([18., 12.]).show(ui, |ui| {
@@ -518,6 +617,10 @@ impl App {
                 ui.end_row();
             }
         });
+        if !obs {
+            ui.add_space(10.);
+            self.audio_settings(ui);
+        }
         ui.add_space(10.);
         ui.horizontal(|ui| {
             ui.checkbox(
@@ -663,24 +766,27 @@ impl App {
         }
     }
     fn gallery(&mut self, ui: &mut Ui) {
+        let matches = self.page == Page::Matches;
         ui.horizontal_wrapped(|ui| {
             ui.add(
                 TextEdit::singleline(&mut self.search)
                     .desired_width(210.)
                     .hint_text("Champion, queue, date..."),
             );
-            ComboBox::from_id_salt("filter")
-                .selected_text(if self.filter == 0 {
-                    "All events"
-                } else {
-                    EVENTS[self.filter - 1]
-                })
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut self.filter, 0, "All events");
-                    for (i, e) in EVENTS.iter().enumerate() {
-                        ui.selectable_value(&mut self.filter, i + 1, *e);
-                    }
-                });
+            if !matches {
+                ComboBox::from_id_salt("filter")
+                    .selected_text(if self.filter == 0 {
+                        "All events"
+                    } else {
+                        EVENTS[self.filter - 1]
+                    })
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut self.filter, 0, "All events");
+                        for (i, e) in EVENTS.iter().enumerate() {
+                            ui.selectable_value(&mut self.filter, i + 1, *e);
+                        }
+                    });
+            }
             if ui
                 .button(if self.reverse {
                     "Oldest first"
@@ -699,7 +805,9 @@ impl App {
             .iter()
             .filter(|c| {
                 !c.export
-                    && (self.filter == 0
+                    && c.is_match() == matches
+                    && (matches
+                        || self.filter == 0
                         || c.title.contains(&format!(" - {}", EVENTS[self.filter - 1])))
                     && (c.title.to_lowercase().contains(&query)
                         || c.details.queue.to_lowercase().contains(&query)
@@ -718,11 +826,13 @@ impl App {
                     ui.spinner();
                     return;
                 }
-                if !query.is_empty() || self.filter != 0 {
+                if !query.is_empty() || (!matches && self.filter != 0) {
                     ui.heading("No matches found");
                     if ui.button("Clear filters").clicked() {
                         self.search.clear();
-                        self.filter = 0;
+                        if !matches {
+                            self.filter = 0;
+                        }
                     }
                 } else {
                     let (r, _) = ui.allocate_exact_size(vec2(164., 58.), Sense::hover());
@@ -740,17 +850,28 @@ impl App {
                         );
                     }
                     ui.add_space(8.);
-                    ui.label(RichText::new("Ready for your first clip").size(21.));
-                    muted(ui, "Choose a capture source and save a test replay.");
+                    if matches {
+                        ui.label(RichText::new("No full matches yet").size(21.));
+                        muted(ui, "Full matches appear here after recording ends.");
+                    } else {
+                        ui.label(RichText::new("Ready for your first clip").size(21.));
+                        muted(ui, "Choose a capture source and save a test replay.");
+                    }
                     ui.add_space(6.);
-                    if primary(ui, "Set up capture") {
+                    let action = if matches {
+                        "Recording settings"
+                    } else {
+                        "Set up capture"
+                    };
+                    if primary(ui, action) {
                         self.page = Page::Settings;
                     }
                 }
             });
             return;
         }
-        ScrollArea::vertical().id_salt("clips").show(ui, |ui| {
+        let id = self.page.title();
+        ScrollArea::vertical().id_salt(id).show(ui, |ui| {
             let mut previous: Option<&Clip> = None;
             for clip in rows {
                 let d = &clip.details;
@@ -795,10 +916,13 @@ impl App {
                                 StrokeKind::Inside,
                             );
                         }
-                        if response.on_hover_text("Play clip").clicked() {
+                        if response
+                            .on_hover_text(if matches { "Play match" } else { "Play clip" })
+                            .clicked()
+                        {
                             if self.player.is_some() {
                                 self.notice =
-                                    "Close the current player to open another clip.".into();
+                                    "Close the current player to open another recording.".into();
                             } else {
                                 self.player = Some(player::Player::new(
                                     clip.file.clone(),
@@ -840,7 +964,7 @@ impl App {
                             {
                                 self.notice = "Cannot open folder".into();
                             }
-                            if ui.button("Copy for Discord").clicked() {
+                            if !matches && ui.button("Copy for Discord").clicked() {
                                 self.notice = if self
                                     .workers
                                     .as_ref()
@@ -892,15 +1016,15 @@ impl eframe::App for App {
                 }
             }
         }
-        if self.player.as_ref().is_some_and(player::Player::finished)
-            && let Some(player) = self.player.take()
-            && !player.success()
-        {
-            self.notice =
-                "Windows could not play this clip. Check its format and installed codecs.".into();
-        }
-        if let Some(player) = &self.player {
-            player.show(ctx, &self.logo);
+        if let Some(player) = &mut self.player {
+            match player.poll(ctx, &self.logo) {
+                Ok(false) => {}
+                Ok(true) => self.player = None,
+                Err(_) => {
+                    self.player = None;
+                    self.notice = "Cannot play this recording. Check the file and restore the media folder from the installer or portable ZIP.".into();
+                }
+            }
         }
         chrome::titlebar(ctx, &self.logo, self.settings.engine);
         SidePanel::left("nav")
@@ -922,7 +1046,9 @@ impl eframe::App for App {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(self.page.title()).size(25.).strong());
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if self.page == Page::Clips && ui.button("Refresh").clicked() {
+                        if matches!(self.page, Page::Clips | Page::Matches)
+                            && ui.button("Refresh").clicked()
+                        {
                             self.refresh();
                         }
                     });

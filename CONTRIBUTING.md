@@ -1,0 +1,56 @@
+# Contributing
+
+Use 64-bit Windows, Git for Windows, Visual Studio Build Tools with Desktop development with C++ and the Windows SDK, and stable Rust MSVC with rustfmt and Clippy. Put a trusted FFmpeg build on PATH for media tests.
+
+## Work on a change
+
+Start from a clean, current master. Review the scripts in .githooks before enabling them once per clone. Preserve any existing company hook policy.
+
+```powershell
+git switch master
+git pull --ff-only
+git config --local core.hooksPath .githooks
+git switch -c feat/assist-window
+cargo run --locked
+```
+
+Use short-lived branches such as feat/assist-window, fix/obs-reconnect or docs/setup. Keep one purpose per pull request. Commit Cargo.lock with dependency changes and review new packages, licences and build scripts.
+
+```powershell
+cargo install cargo-audit --locked --version 0.23.0
+cargo fmt --all
+./scripts/check.ps1
+git diff --check
+git status --short
+```
+
+Stage explicit paths and review `git diff --cached`. Use a Conventional Commit subject like `fix(obs): handle a restarted replay buffer`. Use the same format for the PR title. Push your topic branch with `git push -u origin HEAD` and open a PR to master. Include test evidence, sanitised screenshots for UI changes and migration notes for storage changes. Prefer squash merging with the PR title.
+
+Hooks check whitespace, common private file names, formatting and commit subjects. Pre-push blocks writes to master/main and runs Clippy and fast tests. Hooks are local guardrails. CI runs the full checks and builds an installer. See [repository rules](RELEASING.md).
+
+## Where to change things
+
+| Module | Responsibility |
+| --- | --- |
+| main | Single instance lock, startup and native viewport |
+| ui | egui pages, tray, settings draft and thumbnail cache |
+| worker | Capture state, bounded work queues, rank polling and shutdown |
+| league | Local HTTPS, live snapshots, optional authenticated client rank |
+| events | Player identity, event classification, deduplication and timed jobs |
+| obs | OBS v5 authentication, requests and output events |
+| media | Library scan, FFmpeg, safe output naming and Explorer |
+| config | Validated settings, atomic writes and Credential Manager |
+
+Keep network and media work off the UI thread. Send commands through Task or Work and return Update messages. Capture polls about every 750 ms. After a trigger the tracker waits for the after-window before requesting a replay. The media worker trims the tail of that replay. After 15 seconds without game data and once pending jobs finish, capture releases its buffer.
+
+**Adding an event** — append to EVENTS and the corresponding defaults in events.rs. Keep existing names stable because they are settings keys and appear in filenames. Return the matching index from classify. Test a positive event, another player's event, repeated IDs and late arrival. Verify the automatic settings row and library filter. Preserve the kill range used by multikill merging.
+
+**Adding a setting** — extend Settings and Default, validate ranges in config.rs, expose the draft in ui.rs and test loading older JSON. Keep secrets out of serialised structures and error messages.
+
+**Artwork** — edit assets/mark.svg using filled paths in the existing 64-unit view box. Run `powershell -NoProfile -File scripts/art.ps1` to rebuild the PNG, multi-size ICO and NSIS bitmap.
+
+## Test layers
+
+- `cargo test --release --locked` runs deterministic cases including loopback WebSocket simulations.
+- `./scripts/check.ps1` adds formatting, strict Clippy, a synthetic FFmpeg round trip and RustSec audit. Audit needs network access. Treat warnings as review items.
+- Follow the [release checklist](RELEASING.md) for changes affecting OBS, League, installation or tray behaviour. Never commit real client payloads or recordings.

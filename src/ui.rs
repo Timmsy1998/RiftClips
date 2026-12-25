@@ -1,0 +1,790 @@
+use crate::{
+    config::{self, Settings},
+    events::EVENTS,
+    media::{self, Clip},
+    worker::{Task, Update, Work, Workers},
+};
+use eframe::egui::*;
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    sync::mpsc,
+    time::Duration,
+};
+use tray_icon::{
+    TrayIcon, TrayIconBuilder,
+    menu::{Menu, MenuEvent, MenuItem},
+};
+
+const GREEN: Color32 = Color32::from_rgb(191, 248, 114);
+const BG: Color32 = Color32::from_rgb(23, 25, 31);
+const SIDE: Color32 = Color32::from_rgb(16, 18, 23);
+const SOFT: Color32 = Color32::from_rgb(167, 173, 187);
+const LINE: Color32 = Color32::from_rgb(50, 54, 64);
+const WHITE: Color32 = Color32::from_rgb(238, 241, 244);
+
+#[derive(Clone, Copy, PartialEq)]
+enum Page {
+    Clips,
+    Matches,
+    Exports,
+    Events,
+    Settings,
+}
+impl Page {
+    fn title(self) -> &'static str {
+        match self {
+            Self::Clips => "Clips",
+            Self::Matches => "Matches",
+            Self::Exports => "Exports",
+            Self::Events => "Capture events",
+            Self::Settings => "Settings",
+        }
+    }
+}
+fn primary(ui: &mut Ui, title: &str) -> bool {
+    ui.add(
+        Button::new(RichText::new(title).color(SIDE).strong())
+            .fill(GREEN)
+            .min_size(vec2(112., 32.)),
+    )
+    .clicked()
+}
+fn muted(ui: &mut Ui, t: impl Into<String>) {
+    ui.label(RichText::new(t).color(SOFT));
+}
+
+fn display_time(name: &str) -> String {
+    let (stamp, detail) = name.split_once(" - ").unwrap_or((name, ""));
+    let (date, time) = match stamp.len() {
+        19 if stamp.as_bytes()[10] == b'-' => (format!("{}   ", &stamp[..10]), &stamp[11..]),
+        8 => (String::new(), stamp),
+        _ => return name.to_owned(),
+    };
+    if !time.bytes().enumerate().all(|(i, c)| {
+        if matches!(i, 2 | 5) {
+            c == b'-'
+        } else {
+            c.is_ascii_digit()
+        }
+    }) {
+        return name.to_owned();
+    }
+    let clock = time.replace('-', ":");
+    if detail.is_empty() {
+        format!("{date}{clock}")
+    } else {
+        format!("{date}{clock}   {detail}")
+    }
+}
+
+fn tray(ctx: &Context, icon: &IconData) -> anyhow::Result<TrayIcon> {
+    let menu = Menu::new();
+    let open = MenuItem::new("Open RiftClips", true, None);
+    let quit = MenuItem::new("Quit RiftClips", true, None);
+    menu.append_items(&[&open, &quit])?;
+    let ctx = ctx.clone();
+    let open_id = open.id().clone();
+    let quit_id = quit.id().clone();
+    MenuEvent::set_event_handler(Some(std::sync::Arc::new(move |event: MenuEvent| {
+        if event.id == open_id {
+            ctx.send_viewport_cmd(ViewportCommand::Visible(true));
+            ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
+            ctx.send_viewport_cmd(ViewportCommand::Focus);
+        } else if event.id == quit_id {
+            ctx.data_mut(|d| d.insert_temp(Id::new("quit"), true));
+            ctx.send_viewport_cmd(ViewportCommand::Visible(true));
+            ctx.send_viewport_cmd(ViewportCommand::Close);
+        }
+    })));
+    Ok(TrayIconBuilder::new()
+        .with_tooltip("RiftClips")
+        .with_icon(tray_icon::Icon::from_rgba(
+            icon.rgba.clone(),
+            icon.width,
+            icon.height,
+        )?)
+        .with_menu(Box::new(menu))
+        .build()?)
+}
+
+type Preview = (PathBuf, Option<ColorImage>);
+struct Thumbs {
+    queue: mpsc::SyncSender<(Settings, PathBuf)>,
+    results: mpsc::Receiver<Preview>,
+    cache: HashMap<PathBuf, Option<TextureHandle>>,
+}
+impl Thumbs {
+    fn new() -> Self {
+        let (queue, jobs) = mpsc::sync_channel::<(Settings, PathBuf)>(12);
+        let (out, results) = mpsc::channel();
+        std::thread::spawn(move || {
+            while let Ok((s, path)) = jobs.recv() {
+                let img = media::thumbnail(&s, &path)
+                    .ok()
+                    .map(|im| ColorImage::from_rgba_unmultiplied([320, 180], &im));
+                if out.send((path, img)).is_err() {
+                    break;
+                }
+            }
+        });
+        Self {
+            queue,
+            results,
+            cache: HashMap::new(),
+        }
+    }
+    fn paint(&mut self, ui: &mut Ui, s: &Settings, path: &Path, r: Rect) {
+        for (p, img) in self.results.try_iter() {
+            if let Some(t) = self.cache.get_mut(&p) {
+                *t = img.map(|im| ui.ctx().load_texture("preview", im, TextureOptions::LINEAR));
+            }
+        }
+        if let Some(Some(t)) = self.cache.get(path) {
+            ui.painter().image(
+                t.id(),
+                r,
+                Rect::from_min_max(Pos2::ZERO, pos2(1., 1.)),
+                WHITE,
+            );
+        } else {
+            ui.painter().rect_filled(r, 4, LINE);
+            if !self.cache.contains_key(path)
+                && self.queue.try_send((s.clone(), path.into())).is_ok()
+            {
+                if self.cache.len() >= 128 {
+                    self.cache.clear();
+                }
+                self.cache.insert(path.into(), None);
+            }
+        }
+        let c = r.center();
+        ui.painter()
+            .circle_filled(c, 14., Color32::from_black_alpha(155));
+        ui.painter().add(Shape::convex_polygon(
+            vec![c + vec2(-4., -6.), c + vec2(6., 0.), c + vec2(-4., 6.)],
+            WHITE,
+            Stroke::NONE,
+        ));
+    }
+}
+
+pub struct App {
+    workers: Option<Workers>,
+    page: Page,
+    settings: Settings,
+    draft: Settings,
+    password: String,
+    state: String,
+    notice: String,
+    rank: String,
+    logo: TextureHandle,
+    tray: Option<TrayIcon>,
+    clips: Vec<Clip>,
+    search: String,
+    filter: usize,
+    reverse: bool,
+    group: Option<String>,
+    thumbs: Thumbs,
+    loading: bool,
+}
+impl App {
+    pub fn new(ctx: &Context, icon: IconData, settings: Settings) -> Self {
+        ctx.set_visuals(Visuals::dark());
+        ctx.style_mut(|s| {
+            s.spacing.item_spacing = vec2(10., 9.);
+            s.spacing.button_padding = vec2(12., 7.);
+            s.spacing.interact_size.y = 30.;
+            s.visuals.override_text_color = Some(WHITE);
+            s.visuals.widgets.inactive.weak_bg_fill = LINE;
+            s.visuals.widgets.hovered.weak_bg_fill = Color32::from_rgb(62, 67, 77);
+            s.visuals.selection.bg_fill = Color32::from_rgb(54, 82, 49);
+            s.visuals.selection.stroke = Stroke::new(1_f32, GREEN);
+            s.visuals.extreme_bg_color = SIDE;
+            s.visuals.widgets.active.fg_stroke = Stroke::new(2_f32, GREEN);
+            s.text_styles
+                .insert(TextStyle::Body, FontId::proportional(15.));
+            s.text_styles
+                .insert(TextStyle::Button, FontId::proportional(14.));
+        });
+        let logo = ctx.load_texture(
+            "mark",
+            ColorImage::from_rgba_unmultiplied([128, 128], &icon.rgba),
+            TextureOptions::LINEAR,
+        );
+        let workers = Workers::start(settings.clone());
+        let tray = tray(ctx, &icon).ok();
+        let mut app = Self {
+            workers: Some(workers),
+            page: Page::Clips,
+            draft: settings.clone(),
+            settings,
+            password: String::new(),
+            state: "Starting".into(),
+            notice: if tray.is_none() {
+                "Tray unavailable. Closing exits RiftClips.".into()
+            } else {
+                String::new()
+            },
+            rank: String::new(),
+            logo,
+            tray,
+            clips: vec![],
+            search: String::new(),
+            filter: 0,
+            reverse: false,
+            group: None,
+            thumbs: Thumbs::new(),
+            loading: false,
+        };
+        app.refresh();
+        app
+    }
+    fn refresh(&mut self) {
+        self.loading = self
+            .workers
+            .as_ref()
+            .unwrap()
+            .media
+            .try_send(Work::Scan(self.settings.library.clone()))
+            .is_ok();
+        if !self.loading {
+            self.notice = "Media queue busy".into();
+        }
+    }
+    fn command(&mut self, task: Task, msg: &str) {
+        self.notice = if self.workers.as_ref().unwrap().tx.try_send(task).is_ok() {
+            msg
+        } else {
+            "Capture worker unavailable"
+        }
+        .into();
+    }
+    fn save(&mut self) {
+        if let Err(e) = self.draft.save(&self.password) {
+            self.notice = e.to_string();
+            return;
+        }
+        self.password = String::new();
+        self.settings = self.draft.clone();
+        self.command(Task::Configure(self.settings.clone()), "Settings saved");
+        self.thumbs.cache.clear();
+        self.refresh();
+    }
+    fn sidebar(&mut self, ui: &mut Ui) {
+        ui.horizontal(|ui| {
+            ui.image((self.logo.id(), vec2(38., 38.)));
+            ui.label(RichText::new("RiftClips").size(21.).strong());
+        });
+        ui.add_space(26.);
+        for page in [
+            Page::Clips,
+            Page::Matches,
+            Page::Exports,
+            Page::Events,
+            Page::Settings,
+        ] {
+            if page == Page::Events {
+                ui.add_space(8.);
+                ui.separator();
+                ui.add_space(8.);
+            }
+            let active = page == self.page;
+            let color = if active { GREEN } else { SOFT };
+            let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), 37.), Sense::click());
+            r.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, page.title()));
+            if active || r.hovered() || r.has_focus() {
+                ui.painter().rect_filled(
+                    rect,
+                    5,
+                    if active {
+                        Color32::from_rgb(36, 45, 35)
+                    } else {
+                        LINE
+                    },
+                );
+            }
+            let c = rect.left_center() + vec2(19., 0.);
+            let p = ui.painter();
+            let pen = Stroke::new(1.6_f32, color);
+            match page {
+                Page::Clips => {
+                    for x in [-4.5, 4.5] {
+                        for y in [-4.5, 4.5] {
+                            p.rect_stroke(
+                                Rect::from_center_size(c + vec2(x, y), vec2(6., 6.)),
+                                1,
+                                pen,
+                                StrokeKind::Middle,
+                            );
+                        }
+                    }
+                }
+                Page::Matches => {
+                    for y in [-6., 0., 6.] {
+                        p.line_segment([c + vec2(-7., y), c + vec2(7., y)], pen);
+                    }
+                }
+                Page::Exports => {
+                    p.line_segment([c + vec2(0., 5.), c + vec2(0., -8.)], pen);
+                    for x in [-5., 5.] {
+                        p.line_segment([c + vec2(x, -3.), c + vec2(0., -8.)], pen);
+                    }
+                    p.line_segment([c + vec2(-7., 8.), c + vec2(7., 8.)], pen);
+                }
+                Page::Events => {
+                    p.circle_stroke(c, 8., pen);
+                    p.circle_filled(c, 3.5, color);
+                }
+                Page::Settings => {
+                    for y in [-4., 4.] {
+                        p.line_segment([c + vec2(-8., y), c + vec2(8., y)], pen);
+                        p.circle_filled(c + vec2(-y, y), 3., color);
+                    }
+                }
+            }
+            p.text(
+                rect.left_center() + vec2(39., 0.),
+                Align2::LEFT_CENTER,
+                page.title(),
+                FontId::proportional(15.),
+                color,
+            );
+            if r.clicked() {
+                self.page = page;
+                self.group = None;
+            }
+        }
+        ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
+            if ui.button("Quit RiftClips").clicked() {
+                ui.ctx().data_mut(|d| d.insert_temp(Id::new("quit"), true));
+                ui.ctx().send_viewport_cmd(ViewportCommand::Close);
+            }
+            ui.add_space(6.);
+            muted(
+                ui,
+                format!(
+                    "{:.2} GB in library",
+                    self.clips
+                        .iter()
+                        .filter(|c| !c.export)
+                        .map(|c| c.bytes)
+                        .sum::<u64>() as f64
+                        / 1e9
+                ),
+            );
+            ui.label(
+                RichText::new(&self.state).color(if self.state.contains("active") {
+                    GREEN
+                } else {
+                    SOFT
+                }),
+            );
+            ui.separator();
+        });
+    }
+    fn settings(&mut self, ui: &mut Ui) {
+        ui.horizontal(|ui| {
+            ui.checkbox(
+                &mut self.draft.automatic,
+                "Automatically capture League events",
+            );
+            if ui.button("Import from OBS").clicked() {
+                match config::import() {
+                    Ok((p, pass)) => {
+                        self.draft.port = p;
+                        self.password = pass;
+                        self.notice =
+                            "Imported. Save to store in Windows Credential Manager.".into()
+                    }
+                    Err(_) => self.notice = "Check OBS WebSocket configuration.".into(),
+                }
+            }
+        });
+        ui.add_space(6.);
+        Grid::new("settings").spacing([18., 12.]).show(ui, |ui| {
+            ui.label("WebSocket port");
+            ui.add(DragValue::new(&mut self.draft.port).range(1..=65535));
+            ui.end_row();
+            ui.label("OBS password");
+            ui.add(
+                TextEdit::singleline(&mut self.password)
+                    .password(true)
+                    .hint_text("Blank keeps saved password"),
+            );
+            ui.end_row();
+            for (label, path) in [
+                ("Library", &mut self.draft.library),
+                ("FFmpeg", &mut self.draft.ffmpeg),
+                ("OBS Studio", &mut self.draft.obs),
+                ("League folder", &mut self.draft.league),
+            ] {
+                let mut text = path.to_string_lossy().to_string();
+                ui.label(label);
+                if ui
+                    .add(
+                        TextEdit::singleline(&mut text)
+                            .desired_width((ui.available_width() - 10.).clamp(260., 570.)),
+                    )
+                    .changed()
+                {
+                    *path = text.into();
+                }
+                ui.end_row();
+            }
+        });
+        ui.add_space(10.);
+        ui.horizontal(|ui| {
+            ui.checkbox(
+                &mut self.draft.auto_export,
+                "Prepare Discord copies automatically",
+            );
+            for cap in [10, 50, 500] {
+                ui.selectable_value(&mut self.draft.cap, cap, format!("{cap} MB"));
+            }
+        });
+        muted(
+            ui,
+            "Exports include the first audio track, which may contain voice chat.",
+        );
+        ui.add_space(8.);
+        ui.checkbox(&mut self.draft.rank, "Show my rank in an OBS text source");
+        if self.draft.rank {
+            ui.horizontal(|ui| {
+                if ui.button("Copy text file path").clicked() {
+                    ui.ctx()
+                        .copy_text(config::data().join("rank.txt").display().to_string());
+                }
+                muted(
+                    ui,
+                    if self.rank.is_empty() {
+                        "Waiting for League"
+                    } else {
+                        &self.rank
+                    },
+                );
+            });
+        }
+        ui.add_space(12.);
+        ui.horizontal_wrapped(|ui| {
+            if primary(ui, "Save settings") {
+                self.save();
+            }
+            if ui.button("Check connection").clicked() {
+                self.command(Task::Check, "Checking saved connection...");
+            }
+            if ui.button("Save test clip").clicked() {
+                self.command(Task::Test, "Preparing an 8 second replay...");
+            }
+        });
+        muted(
+            ui,
+            "Tests use saved settings and record the current OBS scene and audio.",
+        );
+    }
+    fn events(&mut self, ui: &mut Ui) {
+        muted(
+            ui,
+            "Set seconds before and after each event. Allow up to 90 seconds in OBS.",
+        );
+        ui.add_space(10.);
+        Grid::new("rules")
+            .min_col_width(125.)
+            .spacing([12., 6.])
+            .show(ui, |ui| {
+                for label in ["Event", "Before", "After", "Duration"] {
+                    muted(ui, label);
+                }
+                ui.end_row();
+                for key in EVENTS {
+                    let r = self.draft.rules.get_mut(key).unwrap();
+                    ui.checkbox(&mut r.enabled, key);
+                    ui.add(DragValue::new(&mut r.before).range(0..=75).suffix(" s"));
+                    ui.add(DragValue::new(&mut r.after).range(0..=30).suffix(" s"));
+                    ui.label(format!("{} s", r.before + r.after));
+                    ui.end_row();
+                }
+            });
+        ui.add_space(10.);
+        if primary(ui, "Save settings") {
+            self.save();
+        }
+    }
+    fn gallery(&mut self, ui: &mut Ui) {
+        ui.horizontal_wrapped(|ui| {
+            if self.group.is_some() && ui.button("Back").clicked() {
+                self.group = None;
+            }
+            ui.add(
+                TextEdit::singleline(&mut self.search)
+                    .desired_width(210.)
+                    .hint_text("Search champion, event or date"),
+            );
+            ComboBox::from_id_salt("filter")
+                .selected_text(if self.filter == 0 {
+                    "All events"
+                } else {
+                    EVENTS[self.filter - 1]
+                })
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut self.filter, 0, "All events");
+                    for (i, e) in EVENTS.iter().enumerate() {
+                        ui.selectable_value(&mut self.filter, i + 1, *e);
+                    }
+                });
+            if ui
+                .button(if self.reverse {
+                    "Oldest first"
+                } else {
+                    "Newest first"
+                })
+                .clicked()
+            {
+                self.reverse = !self.reverse;
+            }
+        });
+        ui.add_space(12.);
+        let query = self.search.trim().to_lowercase();
+        let mut rows = self
+            .clips
+            .iter()
+            .filter(|c| {
+                c.export == (self.page == Page::Exports)
+                    && self.group.as_ref().is_none_or(|g| g == &c.group)
+                    && (self.filter == 0
+                        || c.title.contains(&format!(" - {}", EVENTS[self.filter - 1])))
+                    && (c.title.to_lowercase().contains(&query)
+                        || c.group.to_lowercase().contains(&query))
+            })
+            .collect::<Vec<_>>();
+        if self.reverse {
+            rows.reverse();
+        }
+        let grouped = self.page == Page::Matches && self.group.is_none();
+        if grouped {
+            rows.dedup_by(|a, b| a.group == b.group);
+        }
+        if rows.is_empty() {
+            ui.add_space((ui.available_height() * 0.27).max(0.));
+            ui.vertical_centered(|ui| {
+                if self.loading {
+                    ui.spinner();
+                    return;
+                }
+                if !query.is_empty() || self.filter != 0 || self.group.is_some() {
+                    ui.heading("No matches found");
+                    if ui.button("Clear filters").clicked() {
+                        self.search.clear();
+                        self.filter = 0;
+                        self.group = None;
+                    }
+                } else if self.page == Page::Exports {
+                    ui.heading("No exports yet");
+                    muted(ui, "Choose Copy for Discord on a clip to make an MP4.");
+                } else {
+                    let (r, _) = ui.allocate_exact_size(vec2(164., 58.), Sense::hover());
+                    let c = r.center();
+                    for i in -16i32..=16 {
+                        let h = if i == 0 {
+                            27.
+                        } else {
+                            (2. + ((i * 37).abs() % 13) as f32) * (1. - i.abs() as f32 / 24.)
+                        };
+                        let x = i as f32 * 5.;
+                        ui.painter().line_segment(
+                            [c + vec2(x, -h), c + vec2(x, h)],
+                            Stroke::new(2_f32, if i.abs() < 7 { GREEN } else { LINE }),
+                        );
+                    }
+                    ui.add_space(8.);
+                    ui.label(RichText::new("Ready for your first clip").size(21.));
+                    muted(ui, "Connect OBS Studio and save a test replay.");
+                    ui.add_space(6.);
+                    if primary(ui, "Set up capture") {
+                        self.page = Page::Settings;
+                    }
+                }
+            });
+            return;
+        }
+        ScrollArea::vertical().id_salt(self.page as u8).show_rows(
+            ui,
+            86.,
+            rows.len(),
+            |ui, range| {
+                for i in range {
+                    let clip = rows[i];
+                    ui.allocate_ui_with_layout(
+                        vec2(ui.available_width(), 86.),
+                        Layout::left_to_right(Align::Center),
+                        |ui| {
+                            let (r, response) =
+                                ui.allocate_exact_size(vec2(144., 81.), Sense::click());
+                            self.thumbs.paint(ui, &self.settings, &clip.file, r);
+                            let action = if grouped { "View match" } else { "Play" };
+                            response.widget_info(|| {
+                                WidgetInfo::labeled(WidgetType::Button, true, action)
+                            });
+                            if response.clicked() {
+                                if grouped {
+                                    self.group = Some(clip.group.clone())
+                                } else if media::launch(&clip.file, false).is_err() {
+                                    self.notice = "Cannot open video".into();
+                                }
+                            }
+                            ui.allocate_ui_with_layout(
+                                vec2((ui.available_width() - 210.).max(100.), 62.),
+                                Layout::top_down(Align::Min),
+                                |ui| {
+                                    let title = if grouped {
+                                        if clip.group.is_empty() {
+                                            "Library"
+                                        } else {
+                                            &clip.group
+                                        }
+                                    } else {
+                                        &clip.title
+                                    };
+                                    ui.add(
+                                        Label::new(RichText::new(display_time(title)).size(16.))
+                                            .truncate(),
+                                    )
+                                    .on_hover_text(title);
+                                    let info = if grouped {
+                                        "View clips".into()
+                                    } else {
+                                        let size = if clip.bytes < 1_000_000 {
+                                            format!("{} KB", clip.bytes.div_ceil(1000))
+                                        } else {
+                                            format!("{:.1} MB", clip.bytes as f64 / 1e6)
+                                        };
+                                        format!("{}    {size}", display_time(&clip.group))
+                                    };
+                                    ui.add(Label::new(RichText::new(info).color(SOFT)).truncate());
+                                },
+                            );
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if ui.button("Folder").clicked()
+                                    && media::launch(&clip.file, true).is_err()
+                                {
+                                    self.notice = "Cannot open folder".into();
+                                }
+                                if !grouped
+                                    && !clip.export
+                                    && ui.button("Copy for Discord").clicked()
+                                {
+                                    self.notice = if self
+                                        .workers
+                                        .as_ref()
+                                        .unwrap()
+                                        .media
+                                        .try_send(Work::Export(
+                                            clip.file.clone(),
+                                            self.settings.clone(),
+                                        ))
+                                        .is_ok()
+                                    {
+                                        "Preparing MP4..."
+                                    } else {
+                                        "Queue busy"
+                                    }
+                                    .into();
+                                }
+                            });
+                        },
+                    );
+                }
+            },
+        );
+    }
+}
+
+impl eframe::App for App {
+    fn update(&mut self, ctx: &Context, _: &mut eframe::Frame) {
+        if ctx.input(|i| i.viewport().close_requested())
+            && self.tray.is_some()
+            && !ctx.data(|d| d.get_temp::<bool>(Id::new("quit")).unwrap_or_default())
+        {
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            ctx.send_viewport_cmd(ViewportCommand::Visible(false));
+        }
+        ctx.request_repaint_after(Duration::from_millis(300));
+        for msg in self.workers.as_ref().unwrap().rx.try_iter() {
+            match msg {
+                Update::Notice(n) => {
+                    self.notice = n;
+                    self.loading = false;
+                }
+                Update::Rank(r) => self.rank = r,
+                Update::State(s) => self.state = s,
+                Update::Library(c) => {
+                    self.clips = c;
+                    self.loading = false;
+                }
+            }
+        }
+        SidePanel::left("nav")
+            .resizable(false)
+            .exact_width(200.)
+            .frame(
+                Frame::new()
+                    .fill(SIDE)
+                    .inner_margin(Margin::symmetric(14, 22)),
+            )
+            .show(ctx, |ui| self.sidebar(ui));
+        CentralPanel::default()
+            .frame(
+                Frame::new()
+                    .fill(BG)
+                    .inner_margin(Margin::symmetric(30, 24)),
+            )
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(self.page.title()).size(25.).strong());
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if matches!(self.page, Page::Clips | Page::Matches | Page::Exports)
+                            && ui.button("Refresh").clicked()
+                        {
+                            self.refresh();
+                        }
+                    });
+                });
+                ui.add_space(12.);
+                if !self.notice.is_empty() {
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.small_button("Dismiss").clicked() {
+                            self.notice.clear();
+                        }
+                        ui.label(&self.notice);
+                    });
+                }
+                match self.page {
+                    Page::Events => {
+                        ScrollArea::vertical().show(ui, |ui| self.events(ui));
+                    }
+                    Page::Settings => {
+                        ScrollArea::vertical().show(ui, |ui| self.settings(ui));
+                    }
+                    _ => self.gallery(ui),
+                }
+            });
+    }
+    fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
+        self.workers.take().unwrap().shutdown();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::display_time;
+
+    #[test]
+    fn format_capture_times_without_changing_custom_names() {
+        assert_eq!(display_time("12-34-56 - Jinx"), "12:34:56   Jinx");
+        assert_eq!(
+            display_time("2026-12-25-12-34-56 - Jinx"),
+            "2026-12-25   12:34:56   Jinx"
+        );
+        assert_eq!(display_time("my-video - clip"), "my-video - clip");
+    }
+}

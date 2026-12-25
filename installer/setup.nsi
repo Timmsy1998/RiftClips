@@ -1,0 +1,83 @@
+Unicode true
+RequestExecutionLevel user
+ManifestDPIAware true
+SetCompressor /SOLID lzma
+!include "MUI2.nsh"
+!include "x64.nsh"
+!define APPKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\RiftClipsRust"
+Name "RiftClips"
+OutFile "..\dist\RiftClips-${VERSION}-windows-x64.exe"
+InstallDir "$LOCALAPPDATA\Programs\RiftClips Rust"
+BrandingText "RiftClips  /  ${VERSION}     "
+VIProductVersion "${VERSION}.0"
+VIAddVersionKey "ProductName" "RiftClips"
+VIAddVersionKey "FileDescription" "RiftClips Setup"
+VIAddVersionKey "FileVersion" "${VERSION}"
+VIAddVersionKey "LegalCopyright" "RiftClips contributors"
+!define MUI_ICON "..\assets\mark.ico"
+!define MUI_UNICON "..\assets\mark.ico"
+!define MUI_WELCOMEFINISHPAGE_BITMAP "..\assets\setup.bmp"
+!define MUI_WELCOMEFINISHPAGE_BITMAP_STRETCH FitControl
+!define MUI_BGCOLOR "15171D"
+!define MUI_TEXTCOLOR "F3F4EF"
+!define MUI_WELCOMEPAGE_TITLE "Install RiftClips"
+!define MUI_WELCOMEPAGE_TEXT "League highlights, saved locally.$\r$\n$\r$\nSetup will install RiftClips ${VERSION} for your Windows account and add a Start menu shortcut.$\r$\n$\r$\nYou will need OBS Studio and FFmpeg for recording. Existing clips and settings stay in place.$\r$\n$\r$\nQuit RiftClips before updating."
+!define MUI_WELCOMEPAGE_BUTTON "Install"
+!insertmacro MUI_PAGE_WELCOME
+!insertmacro MUI_PAGE_INSTFILES
+!define MUI_FINISHPAGE_TITLE "RiftClips is ready"
+!define MUI_FINISHPAGE_TEXT "Open Settings to connect OBS and save your first test replay."
+!define MUI_FINISHPAGE_RUN "$INSTDIR\riftclips.exe"
+!insertmacro MUI_PAGE_FINISH
+!insertmacro MUI_UNPAGE_CONFIRM
+!insertmacro MUI_UNPAGE_INSTFILES
+!insertmacro MUI_LANGUAGE "English"
+
+Function .onInit
+  ${IfNot} ${RunningX64}
+    MessageBox MB_ICONSTOP "RiftClips needs 64-bit Windows."
+    Abort
+  ${EndIf}
+FunctionEnd
+
+Section
+  SetShellVarContext current
+  SetOutPath "$INSTDIR"
+  File "..\dist\riftclips.exe"
+  File "..\LICENSE"
+  File "..\README.md"
+  File "..\CONTRIBUTING.md"
+  File "..\RELEASING.md"
+  File "..\SECURITY.md"
+  SetOutPath "$INSTDIR\assets"
+  File "..\assets\mark.png"
+  SetOutPath "$INSTDIR"
+  WriteUninstaller "$INSTDIR\Uninstall.exe"
+  CreateShortcut "$SMPROGRAMS\RiftClips (Rust).lnk" "$INSTDIR\riftclips.exe"
+  WriteRegStr HKCU "${APPKEY}" "DisplayName" "RiftClips (Rust)"
+  WriteRegStr HKCU "${APPKEY}" "DisplayVersion" "${VERSION}"
+  WriteRegStr HKCU "${APPKEY}" "DisplayIcon" "$INSTDIR\riftclips.exe"
+  WriteRegStr HKCU "${APPKEY}" "UninstallString" '"$INSTDIR\Uninstall.exe"'
+  WriteRegDWORD HKCU "${APPKEY}" "NoModify" 1
+  WriteRegDWORD HKCU "${APPKEY}" "NoRepair" 1
+SectionEnd
+
+Section "Uninstall"
+  SetShellVarContext current
+  ClearErrors
+  Delete "$INSTDIR\riftclips.exe"
+  IfErrors 0 +3
+    MessageBox MB_ICONSTOP "Quit RiftClips before uninstalling."
+    Abort
+  Delete "$INSTDIR\LICENSE"
+  Delete "$INSTDIR\README.md"
+  Delete "$INSTDIR\CONTRIBUTING.md"
+  Delete "$INSTDIR\RELEASING.md"
+  Delete "$INSTDIR\SECURITY.md"
+  Delete "$INSTDIR\assets\mark.png"
+  RMDir "$INSTDIR\assets"
+  Delete "$INSTDIR\Uninstall.exe"
+  Delete "$SMPROGRAMS\RiftClips (Rust).lnk"
+  DeleteRegKey HKCU "${APPKEY}"
+  RMDir "$INSTDIR"
+SectionEnd

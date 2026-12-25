@@ -1,0 +1,9 @@
+/target/
+/dist/
+*.log
+*.pfx
+*.p12
+*.key
+.env
+/.idea/
+/.vs/

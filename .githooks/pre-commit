@@ -1,0 +1,8 @@
+#!/bin/sh
+set -eu
+git diff --cached --check
+if git diff --cached --name-only --diff-filter=ACMR | grep -Ei '(^|/)(\.env|.*\.(pfx|p12|key))$'; then
+  echo "Refusing to commit a local environment or signing key" >&2
+  exit 1
+fi
+cargo fmt --all --check

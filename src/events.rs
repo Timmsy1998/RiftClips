@@ -1,0 +1,242 @@
+use crate::config::Settings;
+use jiff::Zoned;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::{
+    collections::{BTreeMap, HashSet},
+    time::{Duration, Instant},
+};
+
+pub const EVENTS: [&str; 9] = [
+    "Kill",
+    "Double kill",
+    "Triple kill",
+    "Quadra kill",
+    "Pentakill",
+    "Death",
+    "Assist",
+    "Dragon steal",
+    "Baron steal",
+];
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Rule {
+    pub enabled: bool,
+    pub before: u64,
+    pub after: u64,
+}
+pub fn defaults() -> BTreeMap<String, Rule> {
+    EVENTS
+        .into_iter()
+        .zip([
+            (20, 10),
+            (30, 10),
+            (40, 10),
+            (45, 15),
+            (60, 15),
+            (20, 5),
+            (15, 5),
+            (30, 10),
+            (30, 10),
+        ])
+        .map(|(name, (before, after))| {
+            (
+                name.into(),
+                Rule {
+                    enabled: name != "Assist",
+                    before,
+                    after,
+                },
+            )
+        })
+        .collect()
+}
+
+fn name(v: &Value) -> String {
+    v.as_str().unwrap_or_default().trim().to_lowercase()
+}
+fn aliases(v: &Value) -> HashSet<String> {
+    ["riotId", "summonerName", "riotIdGameName"]
+        .map(|k| name(&v[k]))
+        .into_iter()
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+fn player(v: &Value) -> Option<(String, HashSet<String>)> {
+    let active = &v["activePlayer"];
+    let roster = v["allPlayers"].as_array()?;
+    for k in ["riotId", "summonerName", "riotIdGameName"] {
+        let id = name(&active[k]);
+        let mut matches = roster.iter().filter(|p| aliases(p).contains(&id));
+        if let Some(me) = matches.next()
+            && matches.next().is_none()
+        {
+            let mut ids = aliases(me);
+            ids.extend(aliases(active));
+            for p in roster.iter().filter(|p| *p != me) {
+                for a in aliases(p) {
+                    ids.remove(&a);
+                }
+            }
+            let champ = me["championName"]
+                .as_str()?
+                .chars()
+                .filter(|c| c.is_alphanumeric() || " -'".contains(*c))
+                .take(48)
+                .collect::<String>();
+            return Some((champ.trim().to_string(), ids));
+        }
+    }
+    None
+}
+fn classify(e: &Value, ids: &HashSet<String>) -> Option<usize> {
+    let mine = ids.contains(&name(&e["KillerName"]));
+    match e["EventName"].as_str()? {
+        "ChampionKill" if mine => Some(0),
+        "ChampionKill" if ids.contains(&name(&e["VictimName"])) => Some(5),
+        "ChampionKill"
+            if e["Assisters"]
+                .as_array()?
+                .iter()
+                .any(|a| ids.contains(&name(a))) =>
+        {
+            Some(6)
+        }
+        "Multikill" if mine => e["KillStreak"]
+            .as_u64()
+            .filter(|n| (2..=5).contains(n))
+            .map(|n| n as usize - 1),
+        kind if mine
+            && (e["Stolen"] == true
+                || e["Stolen"].as_f64() == Some(1.)
+                || matches!(name(&e["Stolen"]).as_str(), "true" | "1" | "1.0")) =>
+        {
+            match kind {
+                "DragonKill" => Some(7),
+                "BaronKill" => Some(8),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+pub struct Job {
+    pub folder: String,
+    pub title: String,
+    pub length: u64,
+    pub due: Instant,
+    at: Instant,
+    kind: usize,
+}
+impl Job {
+    pub fn test() -> Self {
+        let now = Zoned::now();
+        Self {
+            folder: now.strftime("%Y/%m/%d").to_string(),
+            title: format!("{} - Test - OBS", now.strftime("%H-%M-%S")),
+            length: 8,
+            due: Instant::now(),
+            at: Instant::now(),
+            kind: 9,
+        }
+    }
+}
+#[derive(Default)]
+pub struct Tracker {
+    last: Option<u64>,
+    game: f64,
+    folder: String,
+    pub pending: Vec<Job>,
+}
+impl Tracker {
+    pub fn update(&mut self, v: &Value, s: &Settings, now: Instant) -> Option<String> {
+        let (champ, ids) = player(v)?;
+        let game = v["gameData"]["gameTime"].as_f64()?;
+        if !(0.0..86400.).contains(&game) {
+            return None;
+        }
+        let events = v["events"]["Events"].as_array()?;
+        let stamp = Zoned::now();
+        if self.folder.is_empty() || game + 3. < self.game {
+            *self = Self::default();
+            let start = stamp.checked_sub(Duration::from_secs_f64(game)).ok()?;
+            self.folder = format!("{} - {champ}", start.strftime("%Y/%m/%d/%H-%M-%S"));
+            self.last = events
+                .iter()
+                .filter(|e| e["EventTime"].as_f64().is_some_and(|t| t < game - 2.))
+                .filter_map(|e| e["EventID"].as_u64())
+                .max();
+        }
+        self.game = game;
+        for e in events {
+            let Some(id) = e["EventID"].as_u64() else {
+                continue;
+            };
+            if self.last.is_some_and(|last| id <= last) {
+                continue;
+            }
+            self.last = Some(id);
+            let Some(kind) = classify(e, &ids) else {
+                continue;
+            };
+            let label = EVENTS[kind];
+            let rule = &s.rules[label];
+            if !rule.enabled {
+                continue;
+            }
+            if (1..=4).contains(&kind) {
+                let mut remaining = kind + 1;
+                for i in (0..self.pending.len()).rev() {
+                    let j = &self.pending[i];
+                    if remaining > 0 && j.kind <= 4 && now.duration_since(j.at).as_secs() <= 30 {
+                        remaining = remaining.saturating_sub(j.kind + 1);
+                        self.pending.remove(i);
+                    }
+                }
+            }
+            if self.pending.len() < 64 {
+                self.pending.push(Job {
+                    folder: self.folder.clone(),
+                    title: format!("{} - {champ} - {label}", stamp.strftime("%H-%M-%S")),
+                    length: rule.before + rule.after,
+                    due: now + Duration::from_secs(rule.after),
+                    at: now,
+                    kind,
+                });
+            }
+        }
+        Some(champ)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    #[test]
+    fn merge_and_deduplicate() {
+        let v = json!({"activePlayer":{"riotId":"me#1"},"allPlayers":[{"riotId":"me#1","summonerName":"me","championName":"Jinx"}],"gameData":{"gameTime":40},"events":{"Events":[
+ {"EventID":0,"EventTime":2,"EventName":"ChampionKill","VictimName":"me"},
+ {"EventID":1,"EventTime":39,"EventName":"ChampionKill","KillerName":"me"},
+ {"EventID":2,"EventTime":40,"EventName":"Multikill","KillerName":"Me","KillStreak":2}]}});
+        let mut tracker = Tracker::default();
+        for _ in 0..2 {
+            tracker
+                .update(&v, &Settings::default(), Instant::now())
+                .unwrap();
+        }
+        assert_eq!(tracker.pending.len(), 1);
+        assert_eq!(tracker.pending[0].length, 40);
+        assert!(tracker.pending[0].title.ends_with("Double kill"));
+    }
+    #[test]
+    fn ambiguous_names_and_steals() {
+        let v = json!({"activePlayer":{"riotId":"me#1"},"allPlayers":[{"riotId":"me#1","summonerName":"me","championName":"Jinx"},{"riotId":"me#2","summonerName":"me"}]});
+        let (_, ids) = player(&v).unwrap();
+        assert!(!ids.contains("me"));
+        let mut e = json!({"KillerName":"me#1","EventName":"BaronKill"});
+        assert_eq!(classify(&e, &ids), None);
+        e["Stolen"] = json!(true);
+        assert_eq!(classify(&e, &ids), Some(8));
+    }
+}

@@ -2,7 +2,7 @@
 
 # RiftClips
 
-[![Downloads](https://img.shields.io/github/downloads/Timmsy1998/RiftClips/total?style=for-the-badge&label=Downloads&labelColor=101019&color=a4e3a3)](https://github.com/Timmsy1998/RiftClips/releases) [![Stars](https://img.shields.io/github/stars/Timmsy1998/RiftClips?style=for-the-badge&label=Stars&labelColor=101019&color=ffe0a9)](https://github.com/Timmsy1998/RiftClips/stargazers) [![Release v0.1.0 preview](https://img.shields.io/badge/release-v0.1.0%20preview-cba6f7?style=for-the-badge&label=Release&labelColor=101019&color=cba6f7)](https://github.com/Timmsy1998/RiftClips/releases) [![License](https://img.shields.io/github/license/Timmsy1998/RiftClips?style=for-the-badge&label=License&labelColor=101019&color=80859c)](LICENSE)
+[![Downloads](https://img.shields.io/github/downloads/Timmsy1998/RiftClips/total?style=for-the-badge&label=Downloads&labelColor=101019&color=a4e3a3)](https://github.com/Timmsy1998/RiftClips/releases) [![Stars](https://img.shields.io/github/stars/Timmsy1998/RiftClips?style=for-the-badge&label=Stars&labelColor=101019&color=ffe0a9)](https://github.com/Timmsy1998/RiftClips/stargazers) [![Latest release](https://img.shields.io/github/v/release/Timmsy1998/RiftClips?style=for-the-badge&label=Release&labelColor=101019&color=cba6f7)](https://github.com/Timmsy1998/RiftClips/releases) [![License](https://img.shields.io/github/license/Timmsy1998/RiftClips?style=for-the-badge&label=License&labelColor=101019&color=80859c)](LICENSE)
 
 RiftClips automatically saves short videos of your League of Legends highlights on **64-bit Windows**. Choose which events to capture and how much footage to keep before and after each play. Browse clips by champion or match, then copy the ones you want to share.
 

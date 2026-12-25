@@ -1,4 +1,5 @@
 mod chrome;
+mod native;
 use crate::{
     catalog,
     config::{self, Engine, Settings},
@@ -28,8 +29,6 @@ const WHITE: Color32 = Color32::from_rgb(238, 241, 244);
 #[derive(Clone, Copy, PartialEq)]
 enum Page {
     Clips,
-    Matches,
-    Exports,
     Events,
     Settings,
 }
@@ -37,8 +36,6 @@ impl Page {
     fn title(self) -> &'static str {
         match self {
             Self::Clips => "Clips",
-            Self::Matches => "Matches",
-            Self::Exports => "Exports",
             Self::Events => "Capture events",
             Self::Settings => "Settings",
         }
@@ -192,7 +189,7 @@ pub struct App {
     search: String,
     filter: usize,
     reverse: bool,
-    group: Option<String>,
+    player: Option<native::Player>,
     thumbs: Thumbs,
     loading: bool,
 }
@@ -244,7 +241,7 @@ impl App {
             search: String::new(),
             filter: 0,
             reverse: false,
-            group: None,
+            player: None,
             thumbs: Thumbs::new(),
             loading: false,
         };
@@ -284,13 +281,7 @@ impl App {
     }
     fn sidebar(&mut self, ui: &mut Ui) {
         ui.add_space(6.);
-        for page in [
-            Page::Clips,
-            Page::Matches,
-            Page::Exports,
-            Page::Events,
-            Page::Settings,
-        ] {
+        for page in [Page::Clips, Page::Events, Page::Settings] {
             if page == Page::Events {
                 ui.add_space(8.);
                 ui.separator();
@@ -327,18 +318,6 @@ impl App {
                         }
                     }
                 }
-                Page::Matches => {
-                    for y in [-6., 0., 6.] {
-                        p.line_segment([c + vec2(-7., y), c + vec2(7., y)], pen);
-                    }
-                }
-                Page::Exports => {
-                    p.line_segment([c + vec2(0., 5.), c + vec2(0., -8.)], pen);
-                    for x in [-5., 5.] {
-                        p.line_segment([c + vec2(x, -3.), c + vec2(0., -8.)], pen);
-                    }
-                    p.line_segment([c + vec2(-7., 8.), c + vec2(7., 8.)], pen);
-                }
                 Page::Events => {
                     p.circle_stroke(c, 8., pen);
                     p.circle_filled(c, 3.5, color);
@@ -359,7 +338,6 @@ impl App {
             );
             if r.clicked() {
                 self.page = page;
-                self.group = None;
             }
         }
         ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
@@ -431,7 +409,7 @@ impl App {
             }
         });
         ui.add_space(6.);
-        let field_width = (ui.available_width() - 155.).clamp(240., 570.);
+        let field_width = (ui.available_width() - 227.).clamp(180., 510.);
         Grid::new("settings").spacing([18., 12.]).show(ui, |ui| {
             if obs {
                 ui.label("WebSocket port");
@@ -446,11 +424,11 @@ impl App {
                 );
                 ui.end_row();
             }
-            for (label, path) in [
-                ("Library", &mut self.draft.library),
-                ("FFmpeg", &mut self.draft.ffmpeg),
-                ("OBS Studio", &mut self.draft.obs),
-                ("League folder", &mut self.draft.league),
+            for (label, path, exe) in [
+                ("Library", &mut self.draft.library, None),
+                ("FFmpeg", &mut self.draft.ffmpeg, Some("ffmpeg.exe")),
+                ("OBS Studio", &mut self.draft.obs, Some("obs64.exe")),
+                ("League folder", &mut self.draft.league, None),
             ] {
                 if !obs && label == "OBS Studio" {
                     continue;
@@ -458,10 +436,24 @@ impl App {
                 let mut text = path.to_string_lossy().to_string();
                 ui.label(label);
                 if ui
-                    .add(TextEdit::singleline(&mut text).min_size(vec2(field_width, 24.)))
+                    .add(
+                        TextEdit::singleline(&mut text)
+                            .desired_width(field_width)
+                            .min_size(vec2(field_width, 24.)),
+                    )
                     .changed()
                 {
                     *path = text.into();
+                }
+                if ui.button("Browse...").clicked() {
+                    match native::browse(exe) {
+                        Ok(Some(selected)) => *path = selected,
+                        Ok(None) => (),
+                        Err(_) => {
+                            self.notice =
+                                format!("Choose a local {} for {label}.", exe.unwrap_or("folder"))
+                        }
+                    }
                 }
                 ui.end_row();
             }
@@ -489,7 +481,11 @@ impl App {
         ui.add_space(8.);
         ui.checkbox(
             &mut self.draft.rank,
-            "Show my rank in OBS (460 \u{d7} 128 browser source)",
+            if obs {
+                "Show my rank in OBS (460 \u{d7} 128 browser source)"
+            } else {
+                "Show my rank in the bottom-left of game clips"
+            },
         );
         if self.draft.rank {
             ui.checkbox(
@@ -501,7 +497,10 @@ impl App {
                     ui.ctx().copy_text(crate::overlay::URL.to_owned());
                 }
                 ui.add_enabled_ui(self.settings.rank && self.overlay_ready, |ui| {
-                    if ui.button("Add to OBS").clicked() {
+                    if obs
+                        && self.settings.engine == Engine::Obs
+                        && ui.button("Add to OBS").clicked()
+                    {
                         self.command(Task::AddRank, "Adding rank to the current scene...");
                     }
                     if ui.button("Sample").clicked() {
@@ -605,9 +604,6 @@ impl App {
     }
     fn gallery(&mut self, ui: &mut Ui) {
         ui.horizontal_wrapped(|ui| {
-            if self.group.is_some() && ui.button("Back").clicked() {
-                self.group = None;
-            }
             ui.add(
                 TextEdit::singleline(&mut self.search)
                     .desired_width(210.)
@@ -642,8 +638,7 @@ impl App {
             .clips
             .iter()
             .filter(|c| {
-                c.export == (self.page == Page::Exports)
-                    && self.group.as_ref().is_none_or(|g| g == &c.group)
+                !c.export
                     && (self.filter == 0
                         || c.title.contains(&format!(" - {}", EVENTS[self.filter - 1])))
                     && (c.title.to_lowercase().contains(&query)
@@ -656,10 +651,6 @@ impl App {
         if self.reverse {
             rows.reverse();
         }
-        let grouped = self.page == Page::Matches && self.group.is_none();
-        if grouped {
-            rows.dedup_by(|a, b| a.group == b.group);
-        }
         if rows.is_empty() {
             ui.add_space((ui.available_height() * 0.27).max(0.));
             ui.vertical_centered(|ui| {
@@ -667,16 +658,12 @@ impl App {
                     ui.spinner();
                     return;
                 }
-                if !query.is_empty() || self.filter != 0 || self.group.is_some() {
+                if !query.is_empty() || self.filter != 0 {
                     ui.heading("No matches found");
                     if ui.button("Clear filters").clicked() {
                         self.search.clear();
                         self.filter = 0;
-                        self.group = None;
                     }
-                } else if self.page == Page::Exports {
-                    ui.heading("No exports yet");
-                    muted(ui, "Choose Copy for Discord on a clip to make an MP4.");
                 } else {
                     let (r, _) = ui.allocate_exact_size(vec2(164., 58.), Sense::hover());
                     let c = r.center();
@@ -703,99 +690,116 @@ impl App {
             });
             return;
         }
-        ScrollArea::vertical().id_salt(self.page as u8).show_rows(
-            ui,
-            86.,
-            rows.len(),
-            |ui, range| {
-                for i in range {
-                    let clip = rows[i];
-                    ui.allocate_ui_with_layout(
-                        vec2(ui.available_width(), 86.),
-                        Layout::left_to_right(Align::Center),
-                        |ui| {
-                            let (r, response) =
-                                ui.allocate_exact_size(vec2(144., 81.), Sense::click());
-                            self.thumbs.paint(ui, &self.settings, &clip.file, r);
-                            let action = if grouped { "View match" } else { "Play" };
-                            response.widget_info(|| {
-                                WidgetInfo::labeled(WidgetType::Button, true, action)
-                            });
-                            if response.clicked() {
-                                if grouped {
-                                    self.group = Some(clip.group.clone())
-                                } else if media::launch(&clip.file, false).is_err() {
-                                    self.notice = "Cannot open video".into();
-                                }
-                            }
-                            let d = &clip.details;
-                            if let Some(c) = d.portrait {
-                                portrait(ui, &mut self.sheets, c);
-                            }
-                            ui.allocate_ui_with_layout(
-                                vec2((ui.available_width() - 205.).max(110.), 77.),
-                                Layout::top_down(Align::Min),
-                                |ui| {
-                                    ui.spacing_mut().item_spacing.y = 5.;
-                                    let title = if grouped { &d.match_name } else { &d.headline };
-                                    ui.add(
-                                        Label::new(RichText::new(title).size(17.).strong())
-                                            .truncate(),
-                                    )
-                                    .on_hover_text(&clip.title);
-                                    ui.add(
-                                        Label::new(RichText::new(&d.queue).color(SOFT)).truncate(),
-                                    );
-                                    let info = if grouped {
-                                        d.started.clone()
-                                    } else {
-                                        let size = if clip.bytes < 1_000_000 {
-                                            format!("{} KB", clip.bytes.div_ceil(1000))
-                                        } else {
-                                            format!("{:.1} MB", clip.bytes as f64 / 1e6)
-                                        };
-                                        format!("{}    {size}", d.captured)
-                                    };
-                                    ui.add(
-                                        Label::new(RichText::new(&info).size(13.).color(SOFT))
-                                            .truncate(),
-                                    )
-                                    .on_hover_text(info);
-                                },
-                            );
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if ui.button("Folder").clicked()
-                                    && media::launch(&clip.file, true).is_err()
-                                {
-                                    self.notice = "Cannot open folder".into();
-                                }
-                                if !grouped
-                                    && !clip.export
-                                    && ui.button("Copy for Discord").clicked()
-                                {
-                                    self.notice = if self
-                                        .workers
-                                        .as_ref()
-                                        .unwrap()
-                                        .media
-                                        .try_send(Work::Export(
-                                            clip.file.clone(),
-                                            self.settings.clone(),
-                                        ))
-                                        .is_ok()
-                                    {
-                                        "Preparing MP4..."
-                                    } else {
-                                        "Queue busy"
-                                    }
-                                    .into();
-                                }
-                            });
-                        },
+        ScrollArea::vertical().id_salt("clips").show(ui, |ui| {
+            let mut previous: Option<&Clip> = None;
+            for clip in rows {
+                let d = &clip.details;
+                if previous.is_none_or(|c| c.group != clip.group) {
+                    if previous.is_none_or(|c| c.details.day != d.day) {
+                        ui.add_space(8.);
+                        ui.label(RichText::new(&d.day).size(18.).strong());
+                    }
+                    ui.add_space(4.);
+                    ui.add(
+                        Label::new(
+                            RichText::new(format!(
+                                "{}    {}    {}",
+                                d.match_name, d.queue, d.started
+                            ))
+                            .color(SOFT),
+                        )
+                        .truncate(),
                     );
                 }
-            },
-        );
+                previous = Some(clip);
+                if !ui.is_rect_visible(Rect::from_min_size(
+                    ui.next_widget_position(),
+                    vec2(ui.available_width(), 86.),
+                )) {
+                    ui.allocate_space(vec2(ui.available_width(), 86.));
+                    continue;
+                }
+                ui.allocate_ui_with_layout(
+                    vec2(ui.available_width(), 86.),
+                    Layout::left_to_right(Align::Center),
+                    |ui| {
+                        let (r, response) = ui.allocate_exact_size(vec2(144., 81.), Sense::click());
+                        self.thumbs.paint(ui, &self.settings, &clip.file, r);
+                        response
+                            .widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, "Play"));
+                        if response.has_focus() {
+                            ui.painter().rect_stroke(
+                                r,
+                                3,
+                                Stroke::new(2_f32, GREEN),
+                                StrokeKind::Inside,
+                            );
+                        }
+                        if response.on_hover_text("Play clip").clicked() {
+                            if self.player.is_some() {
+                                self.notice =
+                                    "Close the current player to open another clip.".into();
+                            } else {
+                                self.player = Some(native::play(clip.file.clone()));
+                            }
+                        }
+                        if let Some(c) = d.portrait {
+                            portrait(ui, &mut self.sheets, c);
+                        }
+                        ui.allocate_ui_with_layout(
+                            vec2((ui.available_width() - 205.).max(110.), 77.),
+                            Layout::top_down(Align::Min),
+                            |ui| {
+                                ui.spacing_mut().item_spacing.y = 5.;
+                                let title = &d.headline;
+                                ui.add(
+                                    Label::new(RichText::new(title).size(17.).strong()).truncate(),
+                                )
+                                .on_hover_text(&clip.title);
+                                let info = {
+                                    let size = if clip.bytes < 1_000_000 {
+                                        format!("{} KB", clip.bytes.div_ceil(1000))
+                                    } else {
+                                        format!("{:.1} MB", clip.bytes as f64 / 1e6)
+                                    };
+                                    format!("{}    {size}", d.captured)
+                                };
+                                ui.add(
+                                    Label::new(RichText::new(&info).size(13.).color(SOFT))
+                                        .truncate(),
+                                )
+                                .on_hover_text(info);
+                            },
+                        );
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if ui.button("Folder").clicked()
+                                && media::open_folder(&clip.file).is_err()
+                            {
+                                self.notice = "Cannot open folder".into();
+                            }
+                            if ui.button("Copy for Discord").clicked() {
+                                self.notice = if self
+                                    .workers
+                                    .as_ref()
+                                    .unwrap()
+                                    .media
+                                    .try_send(Work::Export(
+                                        clip.file.clone(),
+                                        self.settings.clone(),
+                                    ))
+                                    .is_ok()
+                                {
+                                    "Preparing MP4..."
+                                } else {
+                                    "Queue busy"
+                                }
+                                .into();
+                            }
+                        });
+                    },
+                );
+            }
+        });
     }
 }
 
@@ -824,6 +828,13 @@ impl eframe::App for App {
                 }
             }
         }
+        if self.player.as_ref().is_some_and(native::Player::finished)
+            && let Some(player) = self.player.take()
+            && !player.success()
+        {
+            self.notice =
+                "Windows could not play this clip. Check its format and installed codecs.".into();
+        }
         chrome::titlebar(ctx, &self.logo, self.settings.engine);
         SidePanel::left("nav")
             .resizable(false)
@@ -844,9 +855,7 @@ impl eframe::App for App {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(self.page.title()).size(25.).strong());
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if matches!(self.page, Page::Clips | Page::Matches | Page::Exports)
-                            && ui.button("Refresh").clicked()
-                        {
+                        if self.page == Page::Clips && ui.button("Refresh").clicked() {
                             self.refresh();
                         }
                     });

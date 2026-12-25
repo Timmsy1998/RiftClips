@@ -1,4 +1,5 @@
 //! Fixed loopback routes for the OBS browser source. No filesystem access.
+pub mod card;
 use std::{
     io::{self, Read, Write},
     net::{SocketAddr, TcpListener, TcpStream},

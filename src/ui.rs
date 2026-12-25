@@ -1,5 +1,7 @@
+mod chrome;
 use crate::{
-    config::{self, Settings},
+    catalog,
+    config::{self, Engine, Settings},
     events::EVENTS,
     media::{self, Clip},
     worker::{Task, Update, Work, Workers},
@@ -54,30 +56,29 @@ fn muted(ui: &mut Ui, t: impl Into<String>) {
     ui.label(RichText::new(t).color(SOFT));
 }
 
-fn display_time(name: &str) -> String {
-    let (stamp, detail) = name.split_once(" - ").unwrap_or((name, ""));
-    let (date, time) = match stamp.len() {
-        19 if stamp.as_bytes()[10] == b'-' => (format!("{}   ", &stamp[..10]), &stamp[11..]),
-        8 => (String::new(), stamp),
-        _ => return name.to_owned(),
-    };
-    if !time.bytes().enumerate().all(|(i, c)| {
-        if matches!(i, 2 | 5) {
-            c == b'-'
-        } else {
-            c.is_ascii_digit()
-        }
-    }) {
-        return name.to_owned();
-    }
-    let clock = time.replace('-', ":");
-    if detail.is_empty() {
-        format!("{date}{clock}")
-    } else {
-        format!("{date}{clock}   {detail}")
-    }
+fn portrait(ui: &mut Ui, sheets: &mut HashMap<usize, TextureHandle>, c: &catalog::Champion) {
+    let texture = sheets.entry(c.sheet).or_insert_with(|| {
+        let img = image::load_from_memory(catalog::SHEETS[c.sheet])
+            .expect("bundled sprite")
+            .into_rgba8();
+        ui.ctx().load_texture(
+            format!("portraits-{}", c.sheet),
+            ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], &img),
+            TextureOptions::LINEAR,
+        )
+    });
+    let size = texture.size_vec2();
+    let uv = Rect::from_min_size(
+        (vec2(c.x as f32, c.y as f32) / size).to_pos2(),
+        Vec2::splat(48.) / size,
+    );
+    ui.add(
+        Image::new((texture.id(), Vec2::splat(42.)))
+            .uv(uv)
+            .corner_radius(4),
+    )
+    .on_hover_text(&c.name);
 }
-
 fn tray(ctx: &Context, icon: &IconData) -> anyhow::Result<TrayIcon> {
     let menu = Menu::new();
     let open = MenuItem::new("Open RiftClips", true, None);
@@ -98,7 +99,11 @@ fn tray(ctx: &Context, icon: &IconData) -> anyhow::Result<TrayIcon> {
         }
     })));
     Ok(TrayIconBuilder::new()
-        .with_tooltip("RiftClips")
+        .with_tooltip(if cfg!(debug_assertions) {
+            "RiftClips Dev"
+        } else {
+            "RiftClips"
+        })
         .with_icon(tray_icon::Icon::from_rgba(
             icon.rgba.clone(),
             icon.width,
@@ -170,6 +175,7 @@ impl Thumbs {
 }
 
 pub struct App {
+    development: crate::development::Launcher,
     workers: Option<Workers>,
     page: Page,
     settings: Settings,
@@ -178,7 +184,9 @@ pub struct App {
     state: String,
     notice: String,
     rank: String,
+    overlay_ready: bool,
     logo: TextureHandle,
+    sheets: HashMap<usize, TextureHandle>,
     tray: Option<TrayIcon>,
     clips: Vec<Clip>,
     search: String,
@@ -215,6 +223,7 @@ impl App {
         let workers = Workers::start(settings.clone());
         let tray = tray(ctx, &icon).ok();
         let mut app = Self {
+            development: crate::development::Launcher::new(),
             workers: Some(workers),
             page: Page::Clips,
             draft: settings.clone(),
@@ -227,7 +236,9 @@ impl App {
                 String::new()
             },
             rank: String::new(),
+            overlay_ready: false,
             logo,
+            sheets: HashMap::new(),
             tray,
             clips: vec![],
             search: String::new(),
@@ -272,11 +283,7 @@ impl App {
         self.refresh();
     }
     fn sidebar(&mut self, ui: &mut Ui) {
-        ui.horizontal(|ui| {
-            ui.image((self.logo.id(), vec2(38., 38.)));
-            ui.label(RichText::new("RiftClips").size(21.).strong());
-        });
-        ui.add_space(26.);
+        ui.add_space(6.);
         for page in [
             Page::Clips,
             Page::Matches,
@@ -360,6 +367,12 @@ impl App {
                 ui.ctx().data_mut(|d| d.insert_temp(Id::new("quit"), true));
                 ui.ctx().send_viewport_cmd(ViewportCommand::Close);
             }
+            if cfg!(debug_assertions) {
+                if let Some(name) = &self.development.branch {
+                    ui.add(Label::new(name).truncate()).on_hover_text(name);
+                }
+                ui.label(RichText::new("Development").strong().color(GREEN));
+            }
             ui.add_space(6.);
             muted(
                 ui,
@@ -384,12 +397,28 @@ impl App {
         });
     }
     fn settings(&mut self, ui: &mut Ui) {
+        ui.horizontal_wrapped(|ui| {
+            ui.selectable_value(&mut self.draft.engine, Engine::Obs, "OBS Replay Buffer");
+            ui.selectable_value(&mut self.draft.engine, Engine::Amd, "Lightweight / AMD");
+            ui.selectable_value(
+                &mut self.draft.engine,
+                Engine::Nvidia,
+                "Lightweight / NVIDIA",
+            );
+        });
+        let obs = self.draft.engine == Engine::Obs;
+        if !obs {
+            muted(
+                ui,
+                "League game window only   ·   720p / 30 fps   ·   Game audio   ·   Hardware H.264",
+            );
+        }
         ui.horizontal(|ui| {
             ui.checkbox(
                 &mut self.draft.automatic,
                 "Automatically capture League events",
             );
-            if ui.button("Import from OBS").clicked() {
+            if obs && ui.button("Import from OBS").clicked() {
                 match config::import() {
                     Ok((p, pass)) => {
                         self.draft.port = p;
@@ -402,30 +431,34 @@ impl App {
             }
         });
         ui.add_space(6.);
+        let field_width = (ui.available_width() - 155.).clamp(240., 570.);
         Grid::new("settings").spacing([18., 12.]).show(ui, |ui| {
-            ui.label("WebSocket port");
-            ui.add(DragValue::new(&mut self.draft.port).range(1..=65535));
-            ui.end_row();
-            ui.label("OBS password");
-            ui.add(
-                TextEdit::singleline(&mut self.password)
-                    .password(true)
-                    .hint_text("Blank keeps saved password"),
-            );
-            ui.end_row();
+            if obs {
+                ui.label("WebSocket port");
+                ui.add(DragValue::new(&mut self.draft.port).range(1..=65535));
+                ui.end_row();
+                ui.label("OBS password");
+                ui.add(
+                    TextEdit::singleline(&mut self.password)
+                        .min_size(vec2(field_width, 24.))
+                        .password(true)
+                        .hint_text("Blank keeps saved password"),
+                );
+                ui.end_row();
+            }
             for (label, path) in [
                 ("Library", &mut self.draft.library),
                 ("FFmpeg", &mut self.draft.ffmpeg),
                 ("OBS Studio", &mut self.draft.obs),
                 ("League folder", &mut self.draft.league),
             ] {
+                if !obs && label == "OBS Studio" {
+                    continue;
+                }
                 let mut text = path.to_string_lossy().to_string();
                 ui.label(label);
                 if ui
-                    .add(
-                        TextEdit::singleline(&mut text)
-                            .desired_width((ui.available_width() - 10.).clamp(260., 570.)),
-                    )
+                    .add(TextEdit::singleline(&mut text).min_size(vec2(field_width, 24.)))
                     .changed()
                 {
                     *path = text.into();
@@ -443,13 +476,44 @@ impl App {
                 ui.selectable_value(&mut self.draft.cap, cap, format!("{cap} MB"));
             }
         });
-        muted(
-            ui,
-            "Exports include the first audio track, which may contain voice chat.",
+        if obs {
+            muted(
+                ui,
+                "Exports include the first audio track, which may contain voice chat.",
+            );
+        }
+        ui.checkbox(
+            &mut self.draft.exact_queue,
+            "Read exact queue from the local League client at match start",
         );
         ui.add_space(8.);
-        ui.checkbox(&mut self.draft.rank, "Show my rank in an OBS text source");
+        ui.checkbox(
+            &mut self.draft.rank,
+            "Show my rank in OBS (460 \u{d7} 128 browser source)",
+        );
         if self.draft.rank {
+            ui.checkbox(
+                &mut self.draft.rank_avg,
+                "Include average rank of visible players during games",
+            );
+            ui.horizontal_wrapped(|ui| {
+                if ui.button("Copy browser URL").clicked() {
+                    ui.ctx().copy_text(crate::overlay::URL.to_owned());
+                }
+                ui.add_enabled_ui(self.settings.rank && self.overlay_ready, |ui| {
+                    if ui.button("Add to OBS").clicked() {
+                        self.command(Task::AddRank, "Adding rank to the current scene...");
+                    }
+                    if ui.button("Sample").clicked() {
+                        ui.ctx().open_url(OpenUrl::new_tab(
+                            crate::overlay::URL.replace("/rank", "/sample"),
+                        ));
+                    }
+                    if ui.button("Live preview").clicked() {
+                        ui.ctx().open_url(OpenUrl::new_tab(crate::overlay::URL));
+                    }
+                });
+            });
             ui.horizontal(|ui| {
                 if ui.button("Copy text file path").clicked() {
                     ui.ctx()
@@ -465,27 +529,56 @@ impl App {
                 );
             });
         }
+        if obs && self.settings.engine == Engine::Obs {
+            ui.add_space(10.);
+            muted(
+                ui,
+                "Setup switches to a new RiftClips profile and scene in OBS. Global audio devices stay active. Save connection settings first.",
+            );
+            if ui
+                .add_enabled(
+                    !self.settings.rank || self.overlay_ready,
+                    Button::new("Create OBS profile and scene"),
+                )
+                .clicked()
+            {
+                self.command(Task::SetupObs, "Configuring OBS...");
+            }
+        }
         ui.add_space(12.);
         ui.horizontal_wrapped(|ui| {
             if primary(ui, "Save settings") {
                 self.save();
             }
-            if ui.button("Check connection").clicked() {
+            if obs && self.settings.engine == Engine::Obs && ui.button("Check connection").clicked()
+            {
                 self.command(Task::Check, "Checking saved connection...");
             }
-            if ui.button("Save test clip").clicked() {
+            if ui
+                .add_enabled(
+                    self.draft.engine == self.settings.engine,
+                    Button::new("Save test clip"),
+                )
+                .clicked()
+            {
                 self.command(Task::Test, "Preparing an 8 second replay...");
             }
         });
         muted(
             ui,
-            "Tests use saved settings and record the current OBS scene and audio.",
+            if self.draft.engine != self.settings.engine {
+                "Save the capture source before testing."
+            } else if self.settings.engine == Engine::Obs {
+                "Tests use saved settings and record the current OBS scene and audio."
+            } else {
+                "Tests use saved settings. Start a Practice Tool game to test game video and sound."
+            },
         );
     }
     fn events(&mut self, ui: &mut Ui) {
         muted(
             ui,
-            "Set seconds before and after each event. Allow up to 90 seconds in OBS.",
+            "Set seconds before and after each event. Maximum length is 90 seconds.",
         );
         ui.add_space(10.);
         Grid::new("rules")
@@ -518,7 +611,7 @@ impl App {
             ui.add(
                 TextEdit::singleline(&mut self.search)
                     .desired_width(210.)
-                    .hint_text("Search champion, event or date"),
+                    .hint_text("Champion, queue, date..."),
             );
             ComboBox::from_id_salt("filter")
                 .selected_text(if self.filter == 0 {
@@ -554,6 +647,9 @@ impl App {
                     && (self.filter == 0
                         || c.title.contains(&format!(" - {}", EVENTS[self.filter - 1])))
                     && (c.title.to_lowercase().contains(&query)
+                        || c.details.queue.to_lowercase().contains(&query)
+                        || c.details.headline.to_lowercase().contains(&query)
+                        || c.details.captured.to_lowercase().contains(&query)
                         || c.group.to_lowercase().contains(&query))
             })
             .collect::<Vec<_>>();
@@ -598,7 +694,7 @@ impl App {
                     }
                     ui.add_space(8.);
                     ui.label(RichText::new("Ready for your first clip").size(21.));
-                    muted(ui, "Connect OBS Studio and save a test replay.");
+                    muted(ui, "Choose a capture source and save a test replay.");
                     ui.add_space(6.);
                     if primary(ui, "Set up capture") {
                         self.page = Page::Settings;
@@ -632,35 +728,39 @@ impl App {
                                     self.notice = "Cannot open video".into();
                                 }
                             }
+                            let d = &clip.details;
+                            if let Some(c) = d.portrait {
+                                portrait(ui, &mut self.sheets, c);
+                            }
                             ui.allocate_ui_with_layout(
-                                vec2((ui.available_width() - 210.).max(100.), 62.),
+                                vec2((ui.available_width() - 205.).max(110.), 77.),
                                 Layout::top_down(Align::Min),
                                 |ui| {
-                                    let title = if grouped {
-                                        if clip.group.is_empty() {
-                                            "Library"
-                                        } else {
-                                            &clip.group
-                                        }
-                                    } else {
-                                        &clip.title
-                                    };
+                                    ui.spacing_mut().item_spacing.y = 5.;
+                                    let title = if grouped { &d.match_name } else { &d.headline };
                                     ui.add(
-                                        Label::new(RichText::new(display_time(title)).size(16.))
+                                        Label::new(RichText::new(title).size(17.).strong())
                                             .truncate(),
                                     )
-                                    .on_hover_text(title);
+                                    .on_hover_text(&clip.title);
+                                    ui.add(
+                                        Label::new(RichText::new(&d.queue).color(SOFT)).truncate(),
+                                    );
                                     let info = if grouped {
-                                        "View clips".into()
+                                        d.started.clone()
                                     } else {
                                         let size = if clip.bytes < 1_000_000 {
                                             format!("{} KB", clip.bytes.div_ceil(1000))
                                         } else {
                                             format!("{:.1} MB", clip.bytes as f64 / 1e6)
                                         };
-                                        format!("{}    {size}", display_time(&clip.group))
+                                        format!("{}    {size}", d.captured)
                                     };
-                                    ui.add(Label::new(RichText::new(info).color(SOFT)).truncate());
+                                    ui.add(
+                                        Label::new(RichText::new(&info).size(13.).color(SOFT))
+                                            .truncate(),
+                                    )
+                                    .on_hover_text(info);
                                 },
                             );
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -716,6 +816,7 @@ impl eframe::App for App {
                     self.loading = false;
                 }
                 Update::Rank(r) => self.rank = r,
+                Update::Overlay(ready) => self.overlay_ready = ready,
                 Update::State(s) => self.state = s,
                 Update::Library(c) => {
                     self.clips = c;
@@ -723,6 +824,7 @@ impl eframe::App for App {
                 }
             }
         }
+        chrome::titlebar(ctx, &self.logo, self.settings.engine);
         SidePanel::left("nav")
             .resizable(false)
             .exact_width(200.)
@@ -763,7 +865,10 @@ impl eframe::App for App {
                         ScrollArea::vertical().show(ui, |ui| self.events(ui));
                     }
                     Page::Settings => {
-                        ScrollArea::vertical().show(ui, |ui| self.settings(ui));
+                        ScrollArea::vertical().show(ui, |ui| {
+                            self.settings(ui);
+                            self.development.show(ui);
+                        });
                     }
                     _ => self.gallery(ui),
                 }
@@ -771,20 +876,5 @@ impl eframe::App for App {
     }
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
         self.workers.take().unwrap().shutdown();
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::display_time;
-
-    #[test]
-    fn format_capture_times_without_changing_custom_names() {
-        assert_eq!(display_time("12-34-56 - Jinx"), "12:34:56   Jinx");
-        assert_eq!(
-            display_time("2026-12-25-12-34-56 - Jinx"),
-            "2026-12-25   12:34:56   Jinx"
-        );
-        assert_eq!(display_time("my-video - clip"), "my-video - clip");
     }
 }

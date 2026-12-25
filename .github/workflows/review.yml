@@ -1,0 +1,53 @@
+name: Code review
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited, ready_for_review]
+  workflow_run:
+    workflows: [Windows]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  preview:
+    concurrency:
+      group: preview-${{ github.event.pull_request.number || github.run_id }}
+      cancel-in-progress: true
+    if: github.event_name == 'pull_request' && !github.event.repository.private
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - run: python3 -B .github/scripts/test_review.py
+      - run: python3 -B .github/scripts/review.py
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  # Only the default branch may publish. Never load PR code, caches or artifacts here.
+  comment:
+    if: >-
+      github.event_name == 'workflow_run' && !github.event.repository.private &&
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.path == '.github/workflows/windows.yml'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    concurrency:
+      group: review-comment-${{ github.event.workflow_run.head_repository.id }}-${{ github.event.workflow_run.head_branch }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      pull-requests: read
+      issues: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - run: python3 -B .github/scripts/review.py
+        env:
+          GH_TOKEN: ${{ github.token }}

@@ -77,6 +77,12 @@ fn player(v: &Value) -> Option<(String, HashSet<String>)> {
                     ids.remove(&a);
                 }
             }
+            let known = ["rawChampionName", "championName"]
+                .into_iter()
+                .find_map(|k| crate::catalog::champion(me[k].as_str()?));
+            if let Some(c) = known {
+                return Some((c.name.clone(), ids));
+            }
             let champ = me["championName"]
                 .as_str()?
                 .chars()
@@ -149,7 +155,13 @@ pub struct Tracker {
     pub pending: Vec<Job>,
 }
 impl Tracker {
-    pub fn update(&mut self, v: &Value, s: &Settings, now: Instant) -> Option<String> {
+    pub fn update(
+        &mut self,
+        v: &Value,
+        s: &Settings,
+        now: Instant,
+        lookup: impl FnOnce() -> Option<u64>,
+    ) -> Option<String> {
         let (champ, ids) = player(v)?;
         let game = v["gameData"]["gameTime"].as_f64()?;
         if !(0.0..86400.).contains(&game) {
@@ -160,7 +172,12 @@ impl Tracker {
         if self.folder.is_empty() || game + 3. < self.game {
             *self = Self::default();
             let start = stamp.checked_sub(Duration::from_secs_f64(game)).ok()?;
-            self.folder = format!("{} - {champ}", start.strftime("%Y/%m/%d/%H-%M-%S"));
+            let token =
+                crate::catalog::token(&v["gameData"], if s.exact_queue { lookup() } else { None });
+            self.folder = format!(
+                "{} - {champ} - {token}",
+                start.strftime("%Y/%m/%d/%H-%M-%S")
+            );
             self.last = events
                 .iter()
                 .filter(|e| e["EventTime"].as_f64().is_some_and(|t| t < game - 2.))
@@ -222,12 +239,31 @@ mod tests {
         let mut tracker = Tracker::default();
         for _ in 0..2 {
             tracker
-                .update(&v, &Settings::default(), Instant::now())
+                .update(&v, &Settings::default(), Instant::now(), || None)
                 .unwrap();
         }
         assert_eq!(tracker.pending.len(), 1);
         assert_eq!(tracker.pending[0].length, 40);
         assert!(tracker.pending[0].title.ends_with("Double kill"));
+    }
+    #[test]
+    fn queue_lookup_is_opt_in_and_once_per_match() {
+        let v = json!({"activePlayer":{"riotId":"a"},"allPlayers":[{"riotId":"a","championName":"MonkeyKing"}],"gameData":{"gameTime":40,"gameMode":"CLASSIC"},"events":{"Events":[]}});
+        let mut tracker = Tracker::default();
+        let mut s = Settings::default();
+        tracker
+            .update(&v, &s, Instant::now(), || panic!("unauthorized lookup"))
+            .unwrap();
+        assert!(tracker.folder.ends_with("Wukong - CLASSIC"));
+        s.exact_queue = true;
+        tracker = Tracker::default();
+        tracker
+            .update(&v, &s, Instant::now(), || Some(440))
+            .unwrap();
+        tracker
+            .update(&v, &s, Instant::now(), || panic!("duplicate lookup"))
+            .unwrap();
+        assert!(tracker.folder.ends_with("Wukong - Q440"));
     }
     #[test]
     fn ambiguous_names_and_steals() {

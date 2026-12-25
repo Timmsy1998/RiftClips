@@ -1,7 +1,7 @@
 Unicode true
 RequestExecutionLevel user
 ManifestDPIAware true
-SetCompressor /SOLID lzma
+SetCompressor zlib
 !include "MUI2.nsh"
 !include "x64.nsh"
 !define APPKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\RiftClipsRust"
@@ -21,7 +21,7 @@ VIAddVersionKey "LegalCopyright" "RiftClips contributors"
 !define MUI_BGCOLOR "15171D"
 !define MUI_TEXTCOLOR "F3F4EF"
 !define MUI_WELCOMEPAGE_TITLE "Install RiftClips"
-!define MUI_WELCOMEPAGE_TEXT "League highlights, saved locally.$\r$\n$\r$\nSetup will install RiftClips ${VERSION} for your Windows account and add a Start menu shortcut.$\r$\n$\r$\nYou will need OBS Studio and FFmpeg for recording. Existing clips and settings stay in place.$\r$\n$\r$\nQuit RiftClips before updating."
+!define MUI_WELCOMEPAGE_TEXT "League highlights, saved locally.$\r$\n$\r$\nSetup will install RiftClips ${VERSION} for your Windows account and add a Start menu shortcut.$\r$\n$\r$\nFFmpeg is included. OBS Studio is optional. Existing clips and settings stay in place.$\r$\n$\r$\nQuit RiftClips before updating."
 !define MUI_WELCOMEPAGE_BUTTON "Install"
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_INSTFILES
@@ -52,6 +52,11 @@ Section
   SetOutPath "$INSTDIR\assets"
   File "..\assets\mark.png"
   SetOutPath "$INSTDIR"
+  SetOutPath "$INSTDIR\media"
+  File "..\target\media\ffmpeg.exe"
+  File "..\target\media\LICENSE"
+  File "..\target\media\README.txt"
+  SetOutPath "$INSTDIR"
   WriteUninstaller "$INSTDIR\Uninstall.exe"
   CreateShortcut "$SMPROGRAMS\RiftClips (Rust).lnk" "$INSTDIR\riftclips.exe"
   WriteRegStr HKCU "${APPKEY}" "DisplayName" "RiftClips (Rust)"
@@ -69,6 +74,10 @@ Section "Uninstall"
   IfErrors 0 +3
     MessageBox MB_ICONSTOP "Quit RiftClips before uninstalling."
     Abort
+  Delete "$INSTDIR\media\ffmpeg.exe"
+  Delete "$INSTDIR\media\LICENSE"
+  Delete "$INSTDIR\media\README.txt"
+  RMDir "$INSTDIR\media"
   Delete "$INSTDIR\LICENSE"
   Delete "$INSTDIR\README.md"
   Delete "$INSTDIR\CONTRIBUTING.md"

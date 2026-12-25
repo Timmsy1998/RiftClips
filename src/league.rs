@@ -30,8 +30,7 @@ pub fn live(http: &Client) -> Result<Value> {
     json(http.get("https://127.0.0.1:2999/liveclientdata/allgamedata"))
 }
 
-// OBS reads this plain text directly. No listener or session token in the overlay.
-pub fn rank(http: &Client, s: &Settings) -> Result<String> {
+pub(crate) fn lcu(http: &Client, s: &Settings, path: &str) -> Result<Value> {
     let lock = std::fs::read_to_string(s.league.join("lockfile"))?;
     let parts = lock.trim().split(':').collect::<Vec<_>>();
     ensure!(
@@ -39,54 +38,12 @@ pub fn rank(http: &Client, s: &Settings) -> Result<String> {
         "Invalid League lockfile"
     );
     let port = parts[2].parse::<u16>()?;
-    let get = |path: &str| {
-        json(
-            http.get(format!("https://127.0.0.1:{port}{path}"))
-                .basic_auth("riot", Some(parts[3])),
-        )
-    };
-    let session = get("/lol-gameflow/v1/session")?;
-    let flex = session["gameData"]["queue"]["id"] == 440 || session["gameData"]["queueId"] == 440;
-    let (key, label) = if flex {
-        ("RANKED_FLEX_SR", "Flex")
-    } else {
-        ("RANKED_SOLO_5x5", "Solo/Duo")
-    };
-    let stats = get("/lol-ranked/v1/current-ranked-stats")?;
-    let q = stats["queueMap"]
-        .get(key)
-        .or_else(|| {
-            stats["queues"]
-                .as_array()?
-                .iter()
-                .find(|q| q["queueType"] == key)
-        })
-        .context("No rank")?;
-    let tier = q["tier"].as_str().context("No tier")?;
-    ensure!(
-        matches!(
-            tier,
-            "IRON"
-                | "BRONZE"
-                | "SILVER"
-                | "GOLD"
-                | "PLATINUM"
-                | "EMERALD"
-                | "DIAMOND"
-                | "MASTER"
-                | "GRANDMASTER"
-                | "CHALLENGER"
-                | "UNRANKED"
-        ),
-        "Unknown rank"
-    );
-    if tier == "UNRANKED" {
-        return Ok(format!("{label}   Unranked"));
-    }
-    let div = q["division"]
-        .as_str()
-        .filter(|d| matches!(*d, "I" | "II" | "III" | "IV"))
-        .unwrap_or_default();
-    let lp = q["leaguePoints"].as_u64().context("Unknown LP")?;
-    Ok(format!("{label}   {tier} {div}   {lp} LP"))
+    json(
+        http.get(format!("https://127.0.0.1:{port}{path}"))
+            .basic_auth("riot", Some(parts[3])),
+    )
+}
+pub fn queue(http: &Client, s: &Settings) -> Result<u64> {
+    let session = lcu(http, s, "/lol-gameflow/v1/session")?;
+    crate::catalog::queue_id(&session["gameData"]).context("No queue")
 }

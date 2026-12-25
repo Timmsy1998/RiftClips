@@ -1,0 +1,286 @@
+//! Convert League client responses to display-only fields. Player IDs stay here.
+use serde_json::{Value, json};
+use std::{thread, time::Duration};
+
+pub const TIERS: [&str; 10] = [
+    "Iron",
+    "Bronze",
+    "Silver",
+    "Gold",
+    "Platinum",
+    "Emerald",
+    "Diamond",
+    "Master",
+    "Grandmaster",
+    "Challenger",
+];
+const DIVS: [&str; 4] = ["IV", "III", "II", "I"];
+const SOLO: &str = "RANKED_SOLO_5x5";
+const FLEX: &str = "RANKED_FLEX_SR";
+
+fn mode(session: &Value, lobby: &Value) -> (&'static str, &'static str) {
+    let game = &session["gameData"];
+    let q = &game["queue"];
+    let config = &lobby["gameConfig"];
+    let phase = session["phase"].as_str().unwrap_or_default();
+    let playing = matches!(
+        phase,
+        "ChampSelect"
+            | "GameStart"
+            | "InProgress"
+            | "Reconnect"
+            | "WaitingForStats"
+            | "PreEndOfGame"
+            | "EndOfGame"
+    );
+    let (id, custom) = if playing
+        || (config.as_object().is_none_or(|c| c.is_empty())
+            && matches!(phase, "Matchmaking" | "ReadyCheck"))
+    {
+        (
+            q.get("id").unwrap_or(&game["queueId"]),
+            game["isCustomGame"] == true || q["isCustomGame"] == true || q["type"] == "CUSTOM",
+        )
+    } else {
+        (
+            &config["queueId"],
+            config["isCustom"] == true || lobby["isCustom"] == true,
+        )
+    };
+    if custom {
+        return ("Custom", SOLO);
+    }
+    let num = id.as_u64().or_else(|| id.as_str()?.parse().ok());
+    let label = match num {
+        Some(420) => "Ranked Solo/Duo",
+        Some(440) => "Ranked Flex",
+        Some(400) => "Normal Draft",
+        Some(430) => "Normal Blind",
+        Some(490) => "Quickplay",
+        Some(480) => "Swiftplay",
+        Some(450) => "ARAM",
+        Some(0) => "Custom",
+        Some(313) => "Practice Tool",
+        Some(1700) => "Arena",
+        Some(700) => "Clash",
+        Some(900) => "URF",
+        Some(1020) => "One for All",
+        Some(_) => "Other mode",
+        None if playing => "In game",
+        None => "League client",
+    };
+    (label, if num == Some(440) { FLEX } else { SOLO })
+}
+
+struct Rank {
+    tier: String,
+    division: &'static str,
+    lp: Option<u64>,
+    index: Option<usize>,
+}
+fn parse(stats: &Value, key: &str) -> Option<Rank> {
+    let map = stats["queueMap"].as_object();
+    let rows = stats["queues"].as_array();
+    if map.is_none_or(|m| m.is_empty()) && rows.is_none_or(|r| r.is_empty()) {
+        return None;
+    }
+    let row = map
+        .and_then(|m| m.get(key))
+        .filter(|r| r.as_object().is_some_and(|o| !o.is_empty()))
+        .or_else(|| rows?.iter().find(|r| r["queueType"] == key))
+        .unwrap_or(&Value::Null);
+    let tier = row["tier"].as_str().unwrap_or_default();
+    let Some(n) = TIERS.iter().position(|t| t.eq_ignore_ascii_case(tier)) else {
+        return Some(Rank {
+            tier: "UNRANKED".into(),
+            division: "",
+            lp: None,
+            index: None,
+        });
+    };
+    let div = DIVS
+        .iter()
+        .position(|d| row["division"] == *d)
+        .filter(|_| n < 7);
+    let points = &row["leaguePoints"];
+    Some(Rank {
+        tier: TIERS[n].to_ascii_uppercase(),
+        division: div.map_or("", |d| DIVS[d]),
+        lp: Some(
+            points
+                .as_u64()
+                .or_else(|| points.as_str()?.parse().ok())
+                .unwrap_or_default(),
+        ),
+        index: if n >= 7 {
+            Some(28 + n - 7)
+        } else {
+            div.map(|d| 4 * n + d)
+        },
+    })
+}
+fn visible(session: &Value) -> Vec<String> {
+    let mut ids = Vec::new();
+    if session["phase"] != "InProgress" {
+        return ids;
+    }
+    for team in ["teamOne", "teamTwo"] {
+        for p in session["gameData"][team].as_array().into_iter().flatten() {
+            let Some(id) = p["puuid"].as_str() else {
+                continue;
+            };
+            if ["isBot", "isAnonymous", "isHidden", "isMasked"]
+                .iter()
+                .any(|k| !p[k].is_null() && p[k] != false)
+                || !(p["nameVisibilityType"].is_null()
+                    || matches!(p["nameVisibilityType"].as_str(), Some("VISIBLE" | "PUBLIC")))
+                || !["summonerName", "gameName", "riotIdGameName"]
+                    .iter()
+                    .any(|k| p[k].as_str().is_some_and(|s| !s.is_empty()))
+                || !(20..=120).contains(&id.len())
+                || !id
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+                || ids.iter().any(|s| s == id)
+            {
+                continue;
+            }
+            ids.push(id.to_owned());
+            if ids.len() == 10 {
+                return ids;
+            }
+        }
+    }
+    ids
+}
+
+fn mean(indices: &[usize]) -> (String, usize) {
+    let count = indices.len();
+    if count < 2 {
+        return (String::new(), 0);
+    }
+    let i = (indices.iter().sum::<usize>() + count / 2) / count;
+    (
+        if i < 28 {
+            format!("{} {}", TIERS[i / 4], DIVS[i % 4])
+        } else {
+            TIERS[i - 28 + 7].into()
+        },
+        count,
+    )
+}
+
+#[derive(Default)]
+pub struct Feed {
+    ids: Vec<String>,
+    key: &'static str,
+    indices: Vec<usize>,
+}
+impl Feed {
+    pub fn read(&mut self, mut get: impl FnMut(&str) -> Value, average: bool) -> (Value, String) {
+        let session = get("/lol-gameflow/v1/session");
+        let lobby = if matches!(
+            session["phase"].as_str(),
+            None | Some("None" | "Lobby" | "Matchmaking" | "ReadyCheck")
+        ) {
+            get("/lol-lobby/v2/lobby")
+        } else {
+            Value::Null
+        };
+        let (queue, key) = mode(&session, &lobby);
+        let Some(rank) = parse(&get("/lol-ranked/v1/current-ranked-stats"), key) else {
+            *self = Self::default();
+            return (json!({}), String::new());
+        };
+        let mut ids = if average { visible(&session) } else { vec![] };
+        ids.sort_unstable();
+        if self.ids != ids || self.key != key {
+            self.indices.clear();
+            for id in &ids {
+                if let Some(i) = parse(&get(&format!("/lol-ranked/v1/ranked-stats/{id}")), key)
+                    .and_then(|r| r.index)
+                {
+                    self.indices.push(i)
+                }
+                thread::sleep(Duration::from_millis(100));
+            }
+            self.ids = ids;
+            self.key = key;
+        }
+        let (average, count) = mean(&self.indices);
+        let basis = if key == FLEX { "Flex" } else { "Solo/Duo" };
+        let Rank {
+            tier, division, lp, ..
+        } = rank;
+        let text = match lp {
+            Some(lp) => format!("{basis}   {tier} {division}   {lp} LP"),
+            None => format!("{basis}   Unranked"),
+        };
+        (
+            json!({"queue":queue,"basis":basis,"tier":tier,"division":division,"lp":lp,"average":average,"count":count}),
+            text,
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn modes_and_ranks() {
+        assert_eq!(
+            mode(
+                &json!({"phase":"Matchmaking","gameData":{"queueId":440}}),
+                &Value::Null
+            ),
+            ("Ranked Flex", FLEX)
+        );
+        assert_eq!(
+            mode(&Value::Null, &json!({"gameConfig":{"queueId":"400"}})),
+            ("Normal Draft", SOLO)
+        );
+        assert_eq!(
+            mode(
+                &json!({"phase":"InProgress","gameData":{"queue":{"id":440,"type":"CUSTOM"}}}),
+                &Value::Null
+            ),
+            ("Custom", SOLO)
+        );
+        assert_eq!(mean(&[28, 29]), ("Grandmaster".into(), 2));
+        assert_eq!(mean(&[27]), (String::new(), 0));
+        assert_eq!(
+            parse(
+                &json!({"queues":[{"queueType":FLEX,"tier":"MASTER","division":"I"}]}),
+                FLEX
+            )
+            .unwrap()
+            .division,
+            ""
+        );
+    }
+    #[test]
+    fn average_is_private_opt_in_and_cached() {
+        let mut feed = Feed::default();
+        let mut calls = vec![];
+        for enabled in [false, true, true] {
+            let (data,_)=feed.read(|path|match path{
+ "/lol-gameflow/v1/session"=>json!({"phase":"InProgress","gameData":{"queueId":440,"teamOne":[
+ {"gameName":"Private","puuid":"aaaaaaaaaaaaaaaaaaaa","isHidden":true},
+ {"gameName":"Private","puuid":"bbbbbbbbbbbbbbbbbbbb","nameVisibilityType":"HIDDEN"},
+ {"gameName":"Private","puuid":"cccccccccccccccccccc"},
+ {"gameName":"Private","puuid":"dddddddddddddddddddd"}]}}),
+ "/lol-ranked/v1/current-ranked-stats"=>json!({"queueMap":{(FLEX):{"tier":"GOLD","division":"III","leaguePoints":12}}}),
+ _=>{calls.push(path.to_string());json!({"queueMap":{(FLEX):{"tier":"PLATINUM","division":"I"}}})}
+ },enabled);
+            assert_eq!(
+                data,
+                json!({"queue":"Ranked Flex","basis":"Flex","tier":"GOLD","division":"III","lp":12,"average":if enabled{"Platinum I"}else{""},"count":if enabled{2}else{0}})
+            );
+            assert_eq!(calls.len(), if enabled { 2 } else { 0 });
+        }
+        assert!(
+            calls[0].ends_with("cccccccccccccccccccc")
+                && calls[1].ends_with("dddddddddddddddddddd")
+        );
+    }
+}

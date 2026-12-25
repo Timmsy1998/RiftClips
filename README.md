@@ -2,45 +2,90 @@
 
 # RiftClips
 
-A native Windows clip library for League of Legends. RiftClips watches for your in-game events, asks OBS Studio for a replay and trims the footage into a folder for each match.
+[![Downloads](https://img.shields.io/github/downloads/Timmsy1998/RiftClips/total?style=for-the-badge&label=Downloads&labelColor=101019&color=a4e3a3)](https://github.com/Timmsy1998/RiftClips/releases) [![Stars](https://img.shields.io/github/stars/Timmsy1998/RiftClips?style=for-the-badge&label=Stars&labelColor=101019&color=ffe0a9)](https://github.com/Timmsy1998/RiftClips/stargazers) [![Release v0.1.0 preview](https://img.shields.io/badge/release-v0.1.0%20preview-cba6f7?style=for-the-badge&label=Release&labelColor=101019&color=cba6f7)](https://github.com/Timmsy1998/RiftClips/releases) [![License](https://img.shields.io/github/license/Timmsy1998/RiftClips?style=for-the-badge&label=License&labelColor=101019&color=80859c)](LICENSE)
 
-**Windows x64 · Rust · MIT · 0.1.0 preview**
+RiftClips automatically saves short videos of your League of Legends highlights on **64-bit Windows**. Choose which events to capture and how much footage to keep before and after each play. Browse clips by champion or match, then copy the ones you want to share.
 
-## Save your first clip
+## Install RiftClips
 
-1. Run the installer or launch `riftclips.exe`. Setup installs for your Windows account. For source builds see [Contributing](CONTRIBUTING.md).
-2. In OBS Studio, choose your game scene and check the audio mixer. Record to local MKV or MP4. Enable **Settings → Output → Replay Buffer** and allow 90 seconds with enough memory for your bitrate. Keep OBS recordings separate from your clip library.
-3. Under **Tools → WebSocket Server Settings**, enable the server and authentication. RiftClips uses OBS WebSocket v5 on this PC (default port 4455). Keep the server firewalled from other machines.
-4. Install FFmpeg with libx264 and AAC support. In RiftClips **Settings**, check the full path to `ffmpeg.exe` and the library folder. Enter the WebSocket password or choose **Import from OBS**. Click **Save settings**, then **Check connection**.
-5. Check that the scene is safe to record. **Save test clip** records about eight seconds of the current scene and audio. Open **Clips → Play** to review it.
-6. Adjust **Capture events**, then enable **Automatically capture League events** under Settings and save. RiftClips can launch OBS when needed. Closing the window normally leaves capture running in the tray. Right-click the tray icon to reopen or quit.
+1. Open [GitHub Releases](https://github.com/Timmsy1998/RiftClips/releases). Under **Assets**, choose `RiftClips-<version>-windows-x64.exe` to install for your Windows account, or extract `RiftClips-<version>-portable-x64.zip` and keep its `media` folder beside the app. If no release is available, [build from source](CONTRIBUTING.md).
+2. Both packages include FFmpeg. The standalone `riftclips.exe` requires your own FFmpeg installation.
+3. Open **Settings** and check that **Library** points to the folder where you want your clips saved. The default is `%USERPROFILE%\Videos\League of Legends`.
 
-Settings and Capture events share a draft. Saving restarts detection and clears pending captures. Make changes between matches.
+## Choose how to record
 
-## Recording and sharing
+| If you want… | Choose in Settings | What you need |
+| --- | --- | --- |
+| Game audio, voice chat or overlays | [OBS Replay Buffer](#obs-replay-buffer) | [OBS Studio](https://obsproject.com/download) with WebSocket v5 |
+| Game window and game audio with low CPU use | [Lightweight / AMD or NVIDIA](#lightweight-recording) | Windows 11 and a compatible AMD or NVIDIA GPU |
 
-- Captures include kills through pentakills, deaths, optional assists and dragon or Baron steals credited to you. Pending kills can combine into a multikill. Earlier events are skipped on late startup.
-- Choose up to 75 seconds before and 30 seconds after an event, with a total of 1–90 seconds. Trimming copies streams at keyframes. Actual duration depends on available history, encoder settings and save latency.
-- **Matches** groups clips by estimated match start and champion. **Folder** opens Explorer for file management. Use **Refresh** after external changes.
-- **Copy for Discord** creates a local MP4 in a Discord subfolder and copies the file to the Windows clipboard. Paste it yourself. Exports use the first audio track, which may contain voice chat. Review before sharing.
-- Choose a 10, 50 or 500 MB maximum. Encoding retries at lower resolutions and reports failure if the smallest copy exceeds the limit. Automatic preparation saves a copy without changing the clipboard.
-- For an optional rank overlay, set the League folder, enable rank and save. Use **Copy text file path** and select **Read from file** in an OBS Text (GDI+) source. It shows your Flex rank in queue 440 and Solo/Duo otherwise. Missing data leaves the source blank.
+### OBS Replay Buffer
 
-## Local data and recovery
+**Quick setup** requires a recent OBS Studio for Windows with Browser Source and Window Capture installed. Enable authenticated WebSocket access in OBS and save your connection in RiftClips using steps 3 and 4 below. Stop all OBS outputs. Choose **Create OBS profile and scene**. This switches to a new RiftClips profile and creates a scene in your current collection with League window audio, a 90-second replay buffer and the rank overlay if enabled. Restart OBS, then check the recording folder, preview and mixer in Practice Tool. Global desktop and microphone sources stay as configured. Mute unwanted devices to avoid duplicate audio or recording private conversations.
 
-| Location | Contents |
+Existing names block setup. If setup stops partway through, check the new profile and scene before retrying. You can switch back using the OBS Profile menu and scene list.
+
+**Manual setup**
+
+1. In OBS, set up a scene that shows your League game. Check the preview and audio mixer for anything you want to keep private.
+2. Under **Settings → Output**, choose MKV or MP4 and a recording folder separate from your RiftClips library. Enable **Replay Buffer**, set it to 90 seconds and allow enough memory for your bitrate.
+3. Under **Tools → WebSocket Server Settings**, enable the server and authentication. Keep access restricted to your PC. The default port is `4455`.
+4. In RiftClips, select **OBS Replay Buffer** and choose **Import from OBS**, or enter the port and password yourself. Click **Save settings**, then **Check connection**.
+
+### Lightweight recording
+
+1. Select **Lightweight / AMD** or **Lightweight / NVIDIA** to match your GPU, then click **Save settings**. You can leave OBS closed.
+2. Start a **Practice Tool** game. Wait until you can see your champion on the map. Keep the game visible. RiftClips captures the League game window and sound from its process tree. It never switches to desktop audio or a microphone. In-game voice chat played by the game may still be audible.
+
+The recorder targets 720p at 30 fps and 4 Mbps. It runs during detected matches or tests and keeps up to 94 seconds or 64 MiB of compressed video in memory, plus overhead and pending saves. It saves clips without re-encoding. Leave **Prepare Discord copies automatically** off to reduce CPU use.
+
+## Save your first highlight
+
+1. With your game visible, click **Save test clip** in Settings. Wait about eight seconds, then open **Clips → Play**. Check the sound too.
+2. Open **Capture events**. Choose kills, multikills, deaths, assists or dragon and Baron steals. Set how many seconds to keep before and after each event. For example, 15 seconds before a kill and 5 seconds after gives you roughly 20 seconds of footage.
+3. In **Settings**, tick **Automatically capture League events** and click **Save settings**. Leave RiftClips running while you play. Closing the window normally keeps capture running in the system tray. Right-click the tray icon to reopen or quit.
+
+**Change settings between games.** Saving restarts detection and clears pending clips. RiftClips skips events that happened before it started watching. You can keep up to 75 seconds before and 30 seconds after an event, with a total of 1–90 seconds. Clip length depends on available footage and video keyframes.
+
+## Find and share clips
+
+- **Clips** lets you search by champion, queue or date. Champion portraits work offline. Dates and times are local.
+- **Matches** groups clips by champion and estimated match start. Use **Folder** to open files in Explorer and **Refresh** after moving files.
+- **Copy for Discord** creates an MP4 in a local Discord subfolder and puts the file on your clipboard. Paste it into a chat when you’re ready. Check the first audio track for voice chat before sharing. RiftClips doesn’t post anything for you.
+- In **Settings**, choose a 10, 50 or 500 MB export limit. RiftClips tries lower resolutions if needed. Automatic preparation creates copies without changing your clipboard.
+
+## Troubleshooting
+
+| Problem | What to check |
 | --- | --- |
-| `%USERPROFILE%\Videos\League of Legends` | Default library, organised by year/month/day and match. |
-| OBS recording folder | Full replays remain after trimming. Monitor free space. |
-| `%LOCALAPPDATA%\RiftClips-Rust` | Settings, instance lock and rank text. With RiftClips closed, rename a broken settings.json to recover defaults. |
-| Windows Credential Manager | OBS password stored separately under the RiftClips-Rust service. |
+| Test clip button is disabled | Save your recording choice first. |
+| Lightweight capture won’t start | Open a practice game and check your GPU drivers. Run `ffmpeg -hide_banner -h filter=gfxcapture` and `ffmpeg -hide_banner -encoders` from the FFmpeg folder in CMD. Look for `gfxcapture` and either `h264_amf` (AMD) or `h264_nvenc` (NVIDIA). |
+| OBS won’t connect | Open OBS, check that the WebSocket server is enabled, then import the settings again, save and check the connection. |
+| Ranked games appear as Classic | Set **League folder** and enable **Read exact queue from the local League client at match start** before your next match. Otherwise RiftClips uses the available game mode. Older clips may lack queue details. |
+| Disk space is running low | Check both your library and the OBS recording folder. OBS keeps full replays after RiftClips trims them. |
 
-Uninstalling leaves these locations intact. Remove the credential separately if retiring the app. Use trusted local folders and executables. RiftClips connects to OBS and League on loopback only. Rank reads the League client lockfile when enabled. Never share that file or the OBS configuration.
+### Optional OBS rank overlay
 
-**Coming from Python** — point the library at an existing collection to browse local MKV and MP4 files. Configuration is separate. Run one capture app at a time. This preview uses a text rank source. Graphical rank badges, average ranks, automatic source installation and Windows login startup are outside this version.
+Set **League folder**, enable **Show my rank in OBS** and save. Click **Sample** for a preview with example data or **Live preview** to check your rank. With OBS idle and connected, click **Add to OBS** for the current scene. To add it manually, create a **Browser** source, set the size to **460 × 128** and paste `http://127.0.0.1:17846/rank`. Keep RiftClips and the League client running. Only one copy of RiftClips can serve the overlay at a time.
 
-## Project
+Ranked Flex shows Flex rank. Other modes show Solo/Duo. The optional lobby average counts at least two ranked players with visible names during a game. RiftClips checks the client every ten seconds. Only display fields are available on the local browser endpoint. Anyone on this PC can read them while enabled. The display hides when rank data is unavailable. For a plain text source, use **Copy text file path** with **Text (GDI+) → Read from file**.
 
-See [development and branching](CONTRIBUTING.md), [packaging and releases](RELEASING.md) and [security reporting](SECURITY.md).
+## Privacy and settings
 
-Original RiftClips code and artwork are under [MIT](LICENSE). Third-party software retains its own licences. The bundled [Riot CA certificate](https://static.developer.riotgames.com/docs/lol/riotgames.pem) is used for [local League API verification](https://developer.riotgames.com/docs/lol#game-client-api). RiftClips is independent and is not endorsed by Riot Games, OBS or Discord.
+RiftClips connects to OBS and League on your PC. Exact queue lookup and the optional rank overlay read the local League client lockfile. Never share that file or your OBS configuration.
+
+Settings and rank text live in `%LOCALAPPDATA%\RiftClips-Rust`. The OBS password is stored separately in Windows Credential Manager under `RiftClips-Rust`. To reset settings, quit RiftClips from the tray and rename `settings.json` to `settings.backup.json`. Uninstalling leaves clips, settings and credentials in place.
+
+## Development
+
+See [building and contributing](CONTRIBUTING.md), [packaging and releases](RELEASING.md) and [security reporting](SECURITY.md). With the build prerequisites installed, run `dev.cmd` from the repository in CMD. The debug build uses separate settings and credentials under `RiftClips-Rust-Dev` and shares the default clip library. Quit other instances before recording.
+
+## Licence and credits
+
+Original RiftClips code and artwork are under [MIT](LICENSE). Third-party software retains its own licences. The bundled [Riot CA certificate](https://static.developer.riotgames.com/docs/lol/riotgames.pem) is used for [local League API verification](https://developer.riotgames.com/docs/lol#game-client-api). Champion names and portraits from [Data Dragon](https://developer.riotgames.com/docs/lol#data-dragon) and [queue data](https://static.developer.riotgames.com/docs/lol/queues.json) belong to Riot Games and are excluded from the MIT licence.
+
+RiftClips isn't endorsed by Riot Games and doesn't reflect the views or opinions of Riot Games or anyone officially involved in producing or managing Riot Games properties. Riot Games, and all associated properties are trademarks or registered trademarks of Riot Games, Inc. OBS and Discord do not endorse RiftClips.
+
+### Bundled software
+
+RiftClips code is MIT licensed. The installer and portable ZIP include a separate, unmodified [FFmpeg 9.1 Essentials executable](https://github.com/GyanD/codexffmpeg/releases/tag/9.1) under GPLv3. See [FFmpeg source](https://github.com/FFmpeg/FFmpeg/tree/74e4393595), `media/LICENSE` and `media/README.txt` for the licence and build details.

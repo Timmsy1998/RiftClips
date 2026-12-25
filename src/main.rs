@@ -1,9 +1,15 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+mod audio;
+mod catalog;
 mod config;
+mod development;
 mod events;
 mod league;
 mod media;
 mod obs;
+mod overlay;
+mod rank;
+mod replay;
 mod ui;
 mod worker;
 
@@ -12,13 +18,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     std::fs::create_dir_all(&dir)?;
     let lock = std::fs::File::create(dir.join("app.lock"))?;
     if lock.try_lock().is_err() {
+        if cfg!(debug_assertions) {
+            return Err("RiftClips Dev is already running. Quit it from the tray first.".into());
+        }
         return Ok(());
     }
     let settings = config::Settings::load()?;
     let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/mark.png"))?;
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
-            .with_title("RiftClips")
+            .with_title(if cfg!(debug_assertions) {
+                "RiftClips Dev"
+            } else {
+                "RiftClips"
+            })
+            .with_decorations(false)
             .with_icon(icon.clone())
             .with_inner_size([1050., 700.])
             .with_min_inner_size([860., 560.]),

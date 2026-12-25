@@ -1,12 +1,13 @@
 # Windows releases
 
-## Repository settings
+## Branch policy
 
-Configure GitHub rules before accepting contributions or pushing release tags.
+Open topic PRs against the active version branch. For example, `feat/game-replays` goes into `v1.0.0`, then `v1.0.0` goes into `master` once the whole release is ready.
 
-- Protect master against direct pushes, deletion and force pushes. Require a pull request, a current **verify** check, resolved conversations and a reviewer where team size permits. Enable squash merges using the PR title.
-- Restrict creation of v* tags to release maintainers and prevent updates and deletion. Protect the **release** environment with required reviewers and a tag deployment rule for v*. Enable private vulnerability reporting.
-- Keep default workflow token permissions read-only. Only the draft job gets contents write access. Review workflow changes and pinned action revisions. The draft job consumes artifacts without checking out repository code.
+- GitHub allows merge commits only. Keep the topic ruleset active with force pushes blocked. The required **version-source** job rejects merge commits in the PR's `base..head` range. This lets new topics inherit version merges. Enabling GitHub's linear history rule on topic pushes can block branch creation after a version merge.
+- Both release destinations require PRs, resolved conversations and the Windows **verify** job. Force pushes and deletion are blocked. Version branches require **version-source**. Master requires **release-source** and a current branch. Keep these check names in sync with GitHub rulesets.
+- The policy checks the exact numeric branch name and Cargo package version. Only a newer version from this repository can enter master. Review workflow and policy edits carefully. Run `python -B .github/scripts/test_release.py` with Python 3.11 or later when changing them.
+- Only the publish job requests contents write access. The release environment allows deployments from master. Published version tags are protected against updates and deletion.
 
 ## Build locally
 
@@ -19,7 +20,9 @@ Get-FileHash dist/*.exe -Algorithm SHA256
 Get-Content dist/SHA256SUMS
 ```
 
-The script builds the locked x86_64-pc-windows-msvc target, stages riftclips.exe, embeds it in the per-user installer and hashes both final files. Use a clean checkout for distribution. Pick only the two current binaries and SHA256SUMS. Older builds may remain in dist.
+The script builds the locked x86_64-pc-windows-msvc target, stages riftclips.exe, embeds it in the per-user installer and hashes the app, installer and portable ZIP. Use a clean checkout for distribution. Pick only the two current binaries, portable ZIP and SHA256SUMS. Older builds may remain in dist.
+
+Before distribution, verify corresponding source availability for the GPL build including linked libraries and build scripts. When updating FFmpeg, verify the upstream archive digest in scripts/ffmpeg.ps1 and executable digest in src/config.rs, then update source links in README and the release workflow.
 
 ### Signing
 
@@ -29,11 +32,14 @@ A self-signed key does not establish public trust. Windows may report UnknownErr
 
 ## Cut a release
 
-1. On a release topic branch update the numeric major.minor.patch in Cargo.toml and README, run `cargo check` to refresh Cargo.lock and review the diff. Summarise changes, known issues and migration steps in the PR. Pass checks and merge.
-2. Fetch master and tags. Verify the intended commit, clean tree and unused tag name. A maintainer creates a signed annotated tag on the reviewed commit, for example `git tag -s v0.1.0 origin/master -m "RiftClips 0.1.0"`, verifies it with `git tag -v v0.1.0` and pushes only that tag with `git push origin refs/tags/v0.1.0`.
-3. The Windows job checks version equality and membership in master history, runs validation and builds. After environment approval the draft job verifies SHA256SUMS and creates a GitHub draft with generated notes. Tag signing and Windows executable signing are independent.
-4. Download the draft files. Compare SHA-256 hashes, inspect signature status and run the checklist below. Review third-party licence notices and distribution rights. Add release notes and mark preview builds as pre-releases. Publish manually only after review.
-5. For a regression, withdraw affected artifacts, explain the risk and release a new patch tag. Keep published tags immutable. Back up settings before reverting versions.
+1. Merge the selected topic PRs into the version branch. Review user-facing version references, migration notes, known issues and third-party licences. Run manual acceptance on the Windows artifact before approving the release.
+2. Open a PR from the version branch into master. For example, run `gh pr create --base master --head v1.0.0 --title "chore(release): publish v1.0.0" --web`. Merge only when ready for public distribution.
+3. Windows CI verifies the master merge against its merged PR and both Git parents, checks the version, runs validation and rebuilds the installer. The publish job checks all three hashes, creates the matching lightweight tag at the merge commit and publishes a GitHub Release with generated notes, links to included PRs, the unsigned installer, portable ZIP, standalone executable and SHA256SUMS. Branch creation and tag pushes never publish a release.
+4. Verify the published files against the checksums. If publishing fails, inspect Actions, the tag and any partial draft before retrying the failed job. A retry can reuse a tag pointing at this exact commit. Never move a published tag. For a regression, explain the risk and ship a new patch version.
+
+## Start the next version
+
+Create the new branch from the latest released master commit, for example with `git push origin refs/remotes/origin/master:refs/heads/v1.1.0` after `git fetch origin`. Start a topic branch from that commit, update Cargo.toml to 1.1.0, run `cargo check` to refresh Cargo.lock and update the active branch in CONTRIBUTING.md. Submit this preparation PR to v1.1.0 first. Use explicit refs for Git commands because the release tag and version branch share a name.
 
 ## Manual acceptance
 

@@ -10,6 +10,8 @@ use std::{
 };
 use tungstenite::{Message, WebSocket, protocol::WebSocketConfig};
 
+mod setup;
+
 type Socket = WebSocket<TcpStream>;
 fn digest(s: String) -> String {
     STANDARD.encode(Sha256::digest(s))
@@ -74,12 +76,15 @@ impl Obs {
         })
     }
     fn request(&mut self, kind: &str) -> Result<Value> {
+        self.request_data(kind, json!({}))
+    }
+    fn request_data(&mut self, kind: &str, data: Value) -> Result<Value> {
         self.seq += 1;
         let id = self.seq.to_string();
         let saving = kind == "SaveReplayBuffer";
         send(
             &mut self.ws,
-            json!({"op":6,"d":{"requestType":kind,"requestId":id}}),
+            json!({"op":6,"d":{"requestType":kind,"requestId":id,"requestData":data}}),
         )?;
         let end = Instant::now() + Duration::from_secs(20);
         let mut saved = None;
@@ -100,9 +105,16 @@ impl Obs {
                 saved = Some(d["eventData"]["savedReplayPath"].clone());
             }
             if m["op"] == 7 && d["requestId"] == id {
+                // OBS returns 604 before a profile enables the replay buffer.
+                if kind == "GetReplayBufferStatus"
+                    && d["requestStatus"]["code"] == 604
+                    && d["requestStatus"]["comment"] == "Replay buffer is not available."
+                {
+                    return Ok(json!({"outputActive":false,"unavailable":true}));
+                }
                 ensure!(
                     d["requestStatus"]["result"] == true,
-                    "OBS rejected {kind}. Check Replay Buffer."
+                    "OBS rejected {kind}. Check OBS settings."
                 );
                 if !saving {
                     return Ok(d["responseData"].clone());
@@ -115,7 +127,12 @@ impl Obs {
         }
     }
     pub fn active(&mut self) -> Result<bool> {
-        self.request("GetReplayBufferStatus")?["outputActive"]
+        let status = self.request("GetReplayBufferStatus")?;
+        ensure!(
+            status["unavailable"] != true,
+            "Enable Replay Buffer in OBS or create a RiftClips profile."
+        );
+        status["outputActive"]
             .as_bool()
             .context("Invalid buffer state")
     }

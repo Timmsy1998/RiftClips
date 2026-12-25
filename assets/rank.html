@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>RiftClips • Rank</title>
+<style>
+* {box-sizing:border-box}
+body {margin:0;background:transparent;color:#f5f0df;font:16px "Segoe UI",Arial,sans-serif}
+[hidden] {display:none!important}
+#card {position:relative;width:460px;height:128px;display:flex;align-items:center}
+#badge {width:114px;height:116px;position:absolute;left:5px;top:6px;overflow:hidden;z-index:1}
+#emblem {position:absolute;max-width:none;transform:translate(-50%,-50%);filter:drop-shadow(0 2px 2px #0009)}
+main {display:flex;flex-direction:column;justify-content:center;min-height:116px;width:460px;padding:11px 17px 12px 124px;background:rgba(8,16,22,.94);border:1px solid #8d7850}
+#badge[hidden]+main {padding-left:17px}
+header,section {display:flex;align-items:baseline;justify-content:space-between;white-space:nowrap}
+header {font-size:15px;font-weight:600;color:#d1d8db}
+#basis {font-weight:400;color:#c3b89e}
+section {margin:3px 0 0;font:700 30px/36px Georgia,"Times New Roman",serif}
+#points {color:#e7c78a;font:600 21px/1 "Segoe UI",Arial,sans-serif;font-variant-numeric:tabular-nums}
+#track {height:2px;background:#3d4140;margin-top:7px}
+#fill {height:100%;background:#c5a364}
+footer {margin-top:7px;font-size:14px;line-height:17px;color:#bac4c8}
+</style>
+<div id="card" hidden>
+  <div id="badge" hidden><img alt="" id="emblem"></div>
+  <main>
+    <header><span id="queue"></span><span id="basis"></span></header>
+    <section><span id="tier"></span><span id="points"></span></section>
+    <div id="track"><div id="fill"></div></div>
+    <footer id="avg" hidden></footer>
+  </main>
+</div>
+<script>
+const $=id=>document.getElementById(id);
+// Original CommunityDragon PNGs include a wide transparent canvas.
+// Each entry sets scaled canvas width and visual centre inside the badge.
+const framing={IRON:[646,56,60],BRONZE:[568,56,61],SILVER:[536,57,67],GOLD:[524,57,63],
+ PLATINUM:[508,57,68],EMERALD:[468,57,66],DIAMOND:[434,57,60],
+ MASTER:[452,57,63],GRANDMASTER:[434,57,61],CHALLENGER:[422,57,64]};
+let currentTier='';
+function emblem(tier){
+ if(currentTier===tier)return;
+ currentTier=tier;
+ const box=$('badge'),img=$('emblem');
+ box.hidden=true;
+ if(!Object.hasOwn(framing,tier)){img.removeAttribute('src');return}
+ const [width,x,y]=framing[tier];
+ Object.assign(img.style,{width:Math.round(width*.88)+'px',left:x+'px',top:y+'px'});
+ img.onload=()=>{if(currentTier===tier)box.hidden=false};
+ img.onerror=()=>{box.hidden=true};
+ img.src='emblems/emblem-'+tier.toLowerCase()+'.png';
+}
+function draw(d){
+ $('card').hidden=!d.tier;if(!d.tier)return;
+
+ emblem(d.tier);
+ $('queue').textContent=d.queue;
+ $('tier').textContent=d.tier[0]+d.tier.slice(1).toLowerCase()+' '+d.division;
+ $('points').textContent=d.lp==null?'':d.lp+' LP';
+ $('fill').style.width=(d.division?Math.min(100,d.lp):0)+'%';
+ $('track').hidden=!d.division || d.lp==null;
+ $('basis').textContent=d.queue==='Ranked '+d.basis?'':d.basis+' rank';
+ $('avg').hidden=!d.count;
+ $('avg').textContent=d.count?'Lobby average: '+d.average+' ('+d.count+' ranked)':'';
+}
+async function poll(){try{draw(await (await fetch('/data',{cache:'no-store'})).json())}catch{draw({})}setTimeout(poll,2500)}
+if(location.pathname==='/sample'||location.protocol==='file:'){draw({tier:'EMERALD',division:'II',queue:'Normal Draft',lp:67,basis:'Solo/Duo',average:'Platinum I',count:9});document.title='Sample rank • RiftClips'}else poll()
+</script>
+
+</html>

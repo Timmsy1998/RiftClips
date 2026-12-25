@@ -4,15 +4,21 @@ Use 64-bit Windows, Git for Windows, Visual Studio Build Tools with Desktop deve
 
 ## Work on a change
 
-Start from a clean, current master. Review the scripts in .githooks before enabling them once per clone. Preserve any existing company hook policy.
+Start from the active version branch (currently `v1.0.0`). Feature and fix PRs target that branch. Only a version branch can enter `master`. Review the scripts in .githooks before enabling them once per clone. Preserve any existing company hook policy.
 
 ```powershell
-git switch master
-git pull --ff-only
+git fetch origin
+git switch --detach origin/v1.0.0
 git config --local core.hooksPath .githooks
 git switch -c feat/assist-window
-cargo run --locked
+./dev.cmd
 ```
+
+Debug builds use a separate profile but share the default video library. When testing capture, quit the installed app, use a separate library folder and verify a test clip in each supported mode on available hardware. Check CPU, GPU video encode and memory in Task Manager during a game and after leaving it. Record the GPU model and FFmpeg version with results.
+
+### Updating champion art and queues
+
+Run `./scripts/portraits.ps1 -Patch 16.24.1` with the desired Data Dragon version. Check the generated roster and all six sprite sheets together, review any layout changes in `src/catalog.rs` and run the catalog tests. Update queue labels against [Riot's queue list](https://static.developer.riotgames.com/docs/lol/queues.json). Keep unknown modes distinguishable from ranked queues.
 
 Use short-lived branches such as feat/assist-window, fix/obs-reconnect or docs/setup. Keep one purpose per pull request. Commit Cargo.lock with dependency changes and review new packages, licences and build scripts.
 
@@ -24,9 +30,20 @@ git diff --check
 git status --short
 ```
 
-Stage explicit paths and review `git diff --cached`. Use a Conventional Commit subject like `fix(obs): handle a restarted replay buffer`. Use the same format for the PR title. Push your topic branch with `git push -u origin HEAD` and open a PR to master. Include test evidence, sanitised screenshots for UI changes and migration notes for storage changes. Prefer squash merging with the PR title.
+Stage explicit paths and review `git diff --cached`. Use a Conventional Commit subject like `fix(obs): handle a restarted replay buffer`. Use the same format for the PR title. Push your topic branch with `git push -u origin HEAD` and open a PR with `v1.0.0` as the base. Include test evidence, sanitised screenshots for UI changes and migration notes for storage changes. Use a merge commit.
+
+Keep topic history linear. The required **version-source** check rejects new merge commits and accepts merges inherited from the target branch. GitHub blocks force pushes. If your topic needs an update, start a fresh branch from the version tip and cherry-pick your commits.
 
 Hooks check whitespace, common private file names, formatting and commit subjects. Pre-push blocks writes to master/main and runs Clippy and fast tests. Hooks are local guardrails. CI runs the full checks and builds an installer. See [repository rules](RELEASING.md).
+
+## Preview your local branch
+
+1. Check out the branch in Git and save your edits. Review the checkout, including Cargo configuration and build scripts, before running it. Use a standard Windows account.
+2. In an installed or release build, open **Settings → Developer tools**. Paste the absolute path to the repository root, then choose **Check branch**. Linked worktrees are supported. A detached HEAD needs a local branch.
+3. Confirm the branch and choose **Open development build**. Leave the checkout on that branch while Cargo builds. The launcher runs `cargo run --locked --bin riftclips` in that folder without fetching, switching branches or creating commits. The first build can take several minutes.
+4. Look for **Development** and the branch name in the sidebar. Use **Quit RiftClips** in the development window or tray before rebuilding. Closing the window can leave it running. If the build fails, repeat the Cargo command in a terminal for diagnostics.
+
+Current debug builds share one development profile across branches, with separate settings, OBS credential and app lock. New profiles default to `%USERPROFILE%\Videos\RiftClips Dev`. Check the saved library path before testing, and keep automatic capture off in the installed app while testing OBS. Older checkouts control their own settings and may use the production profile. You can also run the Cargo command directly without installing RiftClips.
 
 ## Where to change things
 
@@ -35,7 +52,8 @@ Hooks check whitespace, common private file names, formatting and commit subject
 | main | Single instance lock, startup and native viewport |
 | ui | egui pages, tray, settings draft and thumbnail cache |
 | worker | Capture state, bounded work queues, rank polling and shutdown |
-| league | Local HTTPS, live snapshots, optional authenticated client rank |
+| league | Local HTTPS, live snapshots and League client access |
+| rank, overlay | Rank selection, visible-player averages and embedded OBS browser source |
 | events | Player identity, event classification, deduplication and timed jobs |
 | obs | OBS v5 authentication, requests and output events |
 | media | Library scan, FFmpeg, safe output naming and Explorer |

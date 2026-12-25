@@ -764,16 +764,18 @@ impl App {
                     ui.add_space(8.);
                     if matches {
                         ui.label(RichText::new("No full matches yet").size(21.));
-                        muted(
-                            ui,
-                            "Turn on Record full matches in Settings to save your next game.",
-                        );
+                        muted(ui, "Full matches appear here after recording ends.");
                     } else {
                         ui.label(RichText::new("Ready for your first clip").size(21.));
                         muted(ui, "Choose a capture source and save a test replay.");
                     }
                     ui.add_space(6.);
-                    if primary(ui, "Set up capture") {
+                    let action = if matches {
+                        "Recording settings"
+                    } else {
+                        "Set up capture"
+                    };
+                    if primary(ui, action) {
                         self.page = Page::Settings;
                     }
                 }

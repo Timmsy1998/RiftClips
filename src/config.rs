@@ -6,6 +6,11 @@ use std::{
     path::{Path, PathBuf},
 };
 
+const PROFILE: &str = if cfg!(debug_assertions) {
+    "RiftClips-Rust-Dev"
+} else {
+    "RiftClips-Rust"
+};
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -29,8 +34,13 @@ impl Default for Settings {
             .find(|p| p.is_file())
             .unwrap_or_default();
         Self {
-            library: PathBuf::from(env::var_os("USERPROFILE").unwrap_or_default())
-                .join(r"Videos\League of Legends"),
+            library: PathBuf::from(env::var_os("USERPROFILE").unwrap_or_default()).join(
+                if cfg!(debug_assertions) {
+                    r"Videos\RiftClips Dev"
+                } else {
+                    r"Videos\League of Legends"
+                },
+            ),
             ffmpeg,
             obs: r"C:\Program Files\obs-studio\bin\64bit\obs64.exe".into(),
             league: r"C:\Riot Games\League of Legends".into(),
@@ -45,8 +55,7 @@ impl Default for Settings {
 }
 
 pub fn data() -> PathBuf {
-    PathBuf::from(env::var_os("LOCALAPPDATA").expect("Windows Local AppData"))
-        .join("RiftClips-Rust")
+    PathBuf::from(env::var_os("LOCALAPPDATA").expect("Windows Local AppData")).join(PROFILE)
 }
 
 pub fn local(p: &Path) -> bool {
@@ -69,7 +78,7 @@ pub fn write(name: &str, bytes: &[u8]) -> Result<()> {
 }
 
 pub fn credential() -> Result<keyring::Entry> {
-    Ok(keyring::Entry::new("RiftClips-Rust", "OBS")?)
+    Ok(keyring::Entry::new(PROFILE, "OBS")?)
 }
 
 pub fn import() -> Result<(u16, String)> {

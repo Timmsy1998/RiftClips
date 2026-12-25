@@ -64,7 +64,11 @@ The recorder targets 720p at 30 fps and 4 Mbps. It runs during detected matches 
 | Ranked games appear as Classic | Set **League folder** and enable **Read exact queue from the local League client at match start** before your next match. Otherwise RiftClips uses the available game mode. Older clips may lack queue details. |
 | Disk space is running low | Check both your library and the OBS recording folder. OBS keeps full replays after RiftClips trims them. |
 
-### Optional OBS rank overlay
+### Optional rank overlay
+
+For AMD or NVIDIA capture, set **League folder**, enable **Show my rank in the bottom-left of game clips** and save. The card becomes part of new recordings, including shared copies. It stays hidden until the League client provides rank data. Browser previews show the OBS layout.
+
+#### OBS Replay Buffer
 
 Set **League folder**, enable **Show my rank in OBS** and save. Click **Sample** for a preview with example data or **Live preview** to check your rank. With OBS idle and connected, click **Add to OBS** for the current scene. To add it manually, create a **Browser** source, set the size to **460 × 128** and paste `http://127.0.0.1:17846/rank`. Keep RiftClips and the League client running. Only one copy of RiftClips can serve the overlay at a time.
 

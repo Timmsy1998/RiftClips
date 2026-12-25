@@ -18,7 +18,7 @@ const PACKET: usize = 188;
 const FILTER: &str = concat!(
     "gfxcapture=hwnd={window}:max_framerate=30:",
     "width=1280:height=720:resize_mode=scale_aspect:display_border=1,",
-    "hwdownload,format=bgra,format=nv12[out]"
+    "hwdownload,format=bgra"
 );
 // Suppress periodic PATs. The MPEG-TS muxer still sends PAT/PMT before
 // each video keyframe, so each group can start an independent replay.
@@ -124,8 +124,28 @@ pub struct Recorder {
     started: Instant,
     outstanding: Vec<Weak<Chunks>>,
 }
+fn video_filter(cmd: &mut Command, mut source: String, badge: Option<&std::path::Path>) -> String {
+    if let Some(file) = badge {
+        cmd.args([
+            "-f",
+            "image2",
+            "-framerate",
+            "2",
+            "-loop",
+            "1",
+            "-pattern_type",
+            "none",
+            "-i",
+        ])
+        .arg(file);
+        source.push_str("[game];[game][1:v]overlay=x=12:y=H-h-12:format=rgb");
+    }
+    source.push_str(",format=nv12[out]");
+    source
+}
+
 impl Recorder {
-    pub fn start(s: &Settings) -> Result<Self> {
+    pub fn start(s: &Settings, badge: Option<&std::path::Path>) -> Result<Self> {
         let encoder = match s.engine {
             Engine::Amd => ["h264_amf", "-quality", "speed", "-usage", "lowlatency"],
             Engine::Nvidia => ["h264_nvenc", "-preset", "p1", "-tune", "ll"],
@@ -135,24 +155,27 @@ impl Recorder {
         // incompatible BGRA surfaces on some AMD D3D11 drivers.
         let game = crate::audio::Game::find()?;
         let filter = FILTER.replace("{window}", &game.hwnd.to_string());
-        let mut child = Command::new(&s.ffmpeg)
-            .creation_flags(0x08000000)
+        let mut cmd = Command::new(&s.ffmpeg);
+        cmd.creation_flags(0x08000000).args([
+            "-nostdin",
+            "-v",
+            "error",
+            "-f",
+            "f32le",
+            "-ar",
+            "48000",
+            "-ac",
+            "2",
+            "-probesize",
+            "32",
+            "-analyzeduration",
+            "0",
+            "-i",
+            "pipe:0",
+        ]);
+        let filter = video_filter(&mut cmd, filter, badge);
+        let mut child = cmd
             .args([
-                "-nostdin",
-                "-v",
-                "error",
-                "-f",
-                "f32le",
-                "-ar",
-                "48000",
-                "-ac",
-                "2",
-                "-probesize",
-                "32",
-                "-analyzeduration",
-                "0",
-                "-i",
-                "pipe:0",
                 "-filter_complex_threads",
                 "1",
                 "-filter_complex",
@@ -279,6 +302,52 @@ mod tests {
         saved.write(&mut data).unwrap();
         assert_eq!(data.len(), 8 * 2 * PACKET);
     }
+    #[test]
+    #[ignore = "requires FFmpeg"]
+    fn rank_stays_in_bottom_left() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("rank.png");
+        crate::overlay::card::publish(
+            &path,
+            &serde_json::json!({"tier":"PLATINUM","division":"IV","queue":"League client","basis":"Solo/Duo","lp":0}),
+        )?;
+        let mut cmd = Command::new(Settings::default().ffmpeg);
+        cmd.args([
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=white:s=1280x720:r=30",
+        ]);
+        let filter = video_filter(&mut cmd, "[0:v]format=bgra".into(), Some(&path));
+        let output = cmd
+            .args([
+                "-filter_complex",
+                &filter,
+                "-map",
+                "[out]",
+                "-frames:v",
+                "2",
+                "-f",
+                "rawvideo",
+                "pipe:1",
+            ])
+            .output()?;
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(output.stdout.len(), 1280 * 720 * 3);
+        for frame in output.stdout.as_chunks::<{ 1280 * 720 * 3 / 2 }>().0 {
+            assert!(frame[630 * 1280 + 14] < 100);
+            assert!(frame[630 * 1280 + 10] > 220);
+            assert!(frame[710 * 1280 + 14] > 220);
+        }
+        Ok(())
+    }
+
     #[test]
     #[ignore = "requires FFmpeg"]
     fn recent_groups_decode_independently() {

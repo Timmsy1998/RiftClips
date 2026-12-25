@@ -489,7 +489,11 @@ impl App {
         ui.add_space(8.);
         ui.checkbox(
             &mut self.draft.rank,
-            "Show my rank in OBS (460 \u{d7} 128 browser source)",
+            if obs {
+                "Show my rank in OBS (460 \u{d7} 128 browser source)"
+            } else {
+                "Show my rank in the bottom-left of game clips"
+            },
         );
         if self.draft.rank {
             ui.checkbox(
@@ -501,7 +505,10 @@ impl App {
                     ui.ctx().copy_text(crate::overlay::URL.to_owned());
                 }
                 ui.add_enabled_ui(self.settings.rank && self.overlay_ready, |ui| {
-                    if ui.button("Add to OBS").clicked() {
+                    if obs
+                        && self.settings.engine == Engine::Obs
+                        && ui.button("Add to OBS").clicked()
+                    {
                         self.command(Task::AddRank, "Adding rank to the current scene...");
                     }
                     if ui.button("Sample").clicked() {

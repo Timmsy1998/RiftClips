@@ -121,12 +121,30 @@ fn process(job: Work, ui: &Ui) -> Result<()> {
     Ok(())
 }
 
-fn rank_loop(rx: Receiver<Settings>, ui: Ui) {
+type RankConfig = (Settings, Option<std::sync::Arc<tempfile::TempDir>>);
+
+fn configure_rank(
+    s: &Settings,
+    tx: &SyncSender<RankConfig>,
+) -> Result<Option<std::sync::Arc<tempfile::TempDir>>> {
+    let dir = if s.rank && s.engine != Engine::Obs {
+        let dir = tempfile::tempdir()?;
+        crate::overlay::card::publish(&dir.path().join("rank.png"), &serde_json::Value::Null)?;
+        Some(std::sync::Arc::new(dir))
+    } else {
+        None
+    };
+    tx.send((s.clone(), dir.clone()))?;
+    Ok(dir)
+}
+
+fn rank_loop(rx: Receiver<RankConfig>, ui: Ui) {
     let Ok(http) = league::client() else { return };
     let mut last = None;
     let mut feed = crate::rank::Feed::default();
     let mut server = None;
-    if let Ok(mut s) = rx.recv() {
+    let mut rendered = None;
+    if let Ok((mut s, mut dir)) = rx.recv() {
         loop {
             let text = if s.rank {
                 if server.is_none() {
@@ -137,7 +155,7 @@ fn rank_loop(rx: Receiver<Settings>, ui: Ui) {
                         }
                         Err(_) => {
                             let _ = ui.send(Update::Notice(
-                                "Rank overlay unavailable. Check port 17846.".into(),
+                                "Rank browser preview unavailable. Check port 17846.".into(),
                             ));
                         }
                     }
@@ -160,11 +178,23 @@ fn rank_loop(rx: Receiver<Settings>, ui: Ui) {
                 );
                 if let Some(next) = pending {
                     if let Ok(next) = next {
-                        s = next;
+                        (s, dir) = next;
                         continue;
                     }
                     let _ = config::write("rank.txt", b"");
                     return;
+                }
+                if let Some(dir) = &dir {
+                    let key = (dir.path().join("rank.png"), data.clone());
+                    if rendered.as_ref() != Some(&key) {
+                        match crate::overlay::card::publish(&key.0, &data) {
+                            Ok(()) => rendered = Some(key),
+                            Err(_) => {
+                                let _ =
+                                    ui.send(Update::Notice("Cannot update rank in clips".into()));
+                            }
+                        }
+                    }
                 }
                 if let Some(listener) = &server {
                     *listener.data.lock().unwrap() = data.to_string();
@@ -186,7 +216,7 @@ fn rank_loop(rx: Receiver<Settings>, ui: Ui) {
                 }
             }
             match rx.recv_timeout(Duration::from_secs(10)) {
-                Ok(new) => s = new,
+                Ok(new) => (s, dir) = new,
                 Err(mpsc::RecvTimeoutError::Timeout) => continue,
                 Err(_) => {
                     if s.rank {
@@ -215,6 +245,7 @@ fn stop(owned: &mut Option<Obs>, ui: &Ui) {
 }
 
 fn game_capture(
+    badge: Option<&tempfile::TempDir>,
     recorder: &mut Option<Recorder>,
     tracker: &mut Tracker,
     test: &mut Option<Instant>,
@@ -224,7 +255,10 @@ fn game_capture(
 ) -> Result<bool> {
     let rec = match recorder {
         Some(r) => r,
-        None => recorder.insert(Recorder::start(s)?),
+        None => recorder.insert(Recorder::start(
+            s,
+            badge.map(|dir| dir.path().join("rank.png")).as_deref(),
+        )?),
     };
     let status = rec.ready();
     if matches!(status, Ok(false)) {
@@ -259,7 +293,7 @@ fn capture(
     rx: Receiver<Task>,
     work: SyncSender<Work>,
     ui: &Ui,
-    rank: SyncSender<Settings>,
+    rank: SyncSender<RankConfig>,
 ) -> Result<()> {
     let http = league::client()?;
     let mut tracker = Tracker::default();
@@ -272,7 +306,7 @@ fn capture(
     let mut launched = false;
     let mut test = None;
     let mut previous = String::new();
-    rank.send(s.clone())?;
+    let mut badge = configure_rank(&s, &rank)?;
     loop {
         match rx.recv_timeout(Duration::from_millis(750)) {
             Ok(Task::Quit) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
@@ -286,7 +320,7 @@ fn capture(
                 ready = false;
                 test = None;
                 s = next;
-                rank.send(s.clone())?;
+                badge = configure_rank(&s, &rank)?;
             }
             Ok(task @ (Task::SetupObs | Task::AddRank)) => {
                 let msg = if owned.is_some()
@@ -356,7 +390,15 @@ fn capture(
             if now < retry {
                 continue;
             }
-            let status = game_capture(&mut recorder, &mut tracker, &mut test, &work, &s, ui);
+            let status = game_capture(
+                badge.as_deref(),
+                &mut recorder,
+                &mut tracker,
+                &mut test,
+                &work,
+                &s,
+                ui,
+            );
             match status {
                 Ok(true) => format!("{}  /  Buffer active", champ.as_deref().unwrap_or("Game")),
                 Ok(false) => "Starting game capture".into(),

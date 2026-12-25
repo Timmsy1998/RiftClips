@@ -6,6 +6,8 @@ license = "MIT"
 publish = false
 
 [dependencies]
+ab_glyph = "0.2"
+epaint_default_fonts = "0.33.3"
 anyhow = "1"
 base64 = "0.22"
 eframe = { version = "0.33.3", default-features = false, features = ["default_fonts", "glow"] }

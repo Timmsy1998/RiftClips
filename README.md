@@ -88,6 +88,8 @@ The recorder targets 720p at 30 fps and 4 Mbps. It runs during detected matches 
 
 ## Troubleshooting
 
+If the checks below don't help, [search existing issues](https://github.com/Timmsy1998/RiftClips/issues) or [report a bug](https://github.com/Timmsy1998/RiftClips/issues/new). Include your RiftClips version, Windows version, recording mode and steps to reproduce. Leave out personal details, OBS credentials and the League lockfile. [Report security issues privately](SECURITY.md).
+
 | Problem | What to check |
 | --- | --- |
 | Test clip button is disabled | Save your recording choice first. |
@@ -95,8 +97,6 @@ The recorder targets 720p at 30 fps and 4 Mbps. It runs during detected matches 
 | OBS won’t connect | Open OBS, check that the WebSocket server is enabled, then import the settings again, save and check the connection. |
 | Ranked games appear as Classic | Set **League folder** and enable **Read exact queue from the local League client at match start** before your next match. Otherwise RiftClips uses the available game mode. Older clips may lack queue details. |
 | Disk space is running low | Check both your library and the OBS recording folder. OBS keeps full replays after RiftClips trims them. |
-
-Still stuck? [Search existing issues](https://github.com/Timmsy1998/RiftClips/issues) or [report a bug](https://github.com/Timmsy1998/RiftClips/issues/new). Include your RiftClips version, Windows version, recording mode and steps to reproduce. Leave out personal details, OBS credentials and the League lockfile. [Report security issues privately](SECURITY.md).
 
 ### Optional OBS rank overlay
 

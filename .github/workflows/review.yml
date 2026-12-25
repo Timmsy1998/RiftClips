@@ -28,16 +28,23 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
 
-  # Only the default branch may publish. Never load PR code, caches or artifacts here.
+  # Use only protected base code. Never load PR files, caches or artifacts here.
   comment:
     if: >-
-      github.event_name == 'workflow_run' && !github.event.repository.private &&
-      github.event.workflow_run.event == 'pull_request' &&
-      github.event.workflow_run.path == '.github/workflows/windows.yml'
+      github.event.repository.private == false && (
+        (github.event_name == 'pull_request' &&
+         github.event.pull_request.head.repo.id == github.event.repository.id &&
+         github.event.pull_request.base.ref == 'v1.1.0' &&
+         github.event.pull_request.base.sha &&
+         github.actor != 'dependabot[bot]' &&
+         github.event.pull_request.user.login != 'dependabot[bot]') ||
+        (github.event_name == 'workflow_run' &&
+         github.event.workflow_run.event == 'pull_request' &&
+         github.event.workflow_run.path == '.github/workflows/windows.yml'))
     runs-on: ubuntu-latest
     timeout-minutes: 5
     concurrency:
-      group: review-comment-${{ github.event.workflow_run.head_repository.id }}-${{ github.event.workflow_run.head_branch }}
+      group: review-comment-${{ github.event.workflow_run.head_repository.id || github.event.pull_request.head.repo.id }}-${{ github.event.workflow_run.head_branch || github.head_ref }}
       cancel-in-progress: false
     permissions:
       contents: read
@@ -46,8 +53,25 @@ jobs:
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
-          ref: ${{ github.sha }}
+          ref: ${{ github.event.pull_request.base.sha || github.sha }}
           persist-credentials: false
-      - run: python3 -B .github/scripts/review.py
+      - name: Publish the review from the trusted revision
+        working-directory: .github/scripts
+        run: |
+          python3 -B - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+          import review
+
+          # The Windows completion handler already publishes its CI report.
+          review.main()
+          if os.environ["GITHUB_EVENT_NAME"] == "pull_request":
+              event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))
+              summary = Path(os.environ["GITHUB_STEP_SUMMARY"])
+              text = summary.read_text(encoding="utf-8").strip() if summary.exists() else ""
+              if text.startswith(review.MARKER):
+                  review.publish(int(event["number"]), text, event["pull_request"]["head"]["sha"])
+          PY
         env:
           GH_TOKEN: ${{ github.token }}

@@ -1,6 +1,20 @@
 use super::*;
 
 pub(super) fn titlebar(ctx: &Context, logo: &TextureHandle, engine: Engine) {
+    let source = match engine {
+        Engine::Obs => "OBS Replay Buffer",
+        Engine::Amd => "Game capture   /   AMD",
+        Engine::Nvidia => "Game capture   /   NVIDIA",
+    };
+    let suffix = if cfg!(debug_assertions) {
+        "    ·    Development"
+    } else {
+        ""
+    };
+    window_bar(ctx, logo, &format!("{source}{suffix}"));
+}
+
+pub(super) fn window_bar(ctx: &Context, logo: &TextureHandle, caption: &str) {
     let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
     TopBottomPanel::top("chrome")
         .exact_height(44.)
@@ -23,27 +37,24 @@ pub(super) fn titlebar(ctx: &Context, logo: &TextureHandle, engine: Engine) {
                 FontId::proportional(19.),
                 WHITE,
             );
-            for x in [185., 191.] {
+            let shift = if bar.width() < 650. { 44. } else { 0. };
+            for x in [185. - shift, 191. - shift] {
                 p.line_segment(
                     [left + vec2(x, -8.), left + vec2(x - 7., 8.)],
                     Stroke::new(2_f32, GREEN),
                 );
             }
-            let source = match engine {
-                Engine::Obs => "OBS Replay Buffer",
-                Engine::Amd => "Game capture   /   AMD",
-                Engine::Nvidia => "Game capture   /   NVIDIA",
-            };
-            let suffix = if cfg!(debug_assertions) {
-                "    ·    Development"
-            } else {
-                ""
-            };
-            p.text(
-                left + vec2(230., 0.),
-                Align2::LEFT_CENTER,
-                format!("{source}{suffix}"),
+            let mut job = text::LayoutJob::simple_singleline(
+                caption.to_owned(),
                 FontId::proportional(14.),
+                SOFT,
+            );
+            job.wrap.max_width = (bar.width() - 375. + shift).max(1.);
+            job.wrap.max_rows = 1;
+            let galley = p.layout_job(job);
+            p.galley(
+                left + vec2(230. - shift, -galley.size().y / 2.),
+                galley,
                 SOFT,
             );
             let mut drag = bar.shrink(5.);

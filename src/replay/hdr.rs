@@ -98,21 +98,24 @@ fn transfer(white: f32) -> Vec<u8> {
 }
 
 fn convert(mut input: impl Read, mut output: impl Write, white: f32) -> io::Result<()> {
-    let lut = transfer(white);
+    let table = transfer(white);
+    let lut = table.as_slice();
     // Work in strips of 8 rows. Discard capture alpha before compositing the badge.
     let mut src = vec![0u8; 1280 * 8 * 8];
     let mut dst = vec![0u8; 1280 * 8 * 3];
     loop {
         input.read_exact(&mut src)?;
-        for (pixel, rgb) in src
-            .as_chunks::<8>()
-            .0
-            .iter()
-            .zip(dst.as_chunks_mut::<3>().0)
-        {
-            for (value, pair) in rgb.iter_mut().zip(pixel.as_chunks::<2>().0) {
-                *value = lut[u16::from_le_bytes(*pair) as usize];
-            }
+        // Decode the three little-endian indices directly. Nested channel iterators
+        // and per-channel conversions exceed the 33 ms frame budget in dev builds.
+        let pixels = src.as_chunks::<8>().0;
+        let rgb = dst.as_chunks_mut::<3>().0;
+        for (pixel, out) in pixels.iter().zip(rgb) {
+            let [r0, r1, g0, g1, b0, b1, _, _] = *pixel;
+            *out = [
+                lut[r0 as usize | ((r1 as usize) << 8)],
+                lut[g0 as usize | ((g1 as usize) << 8)],
+                lut[b0 as usize | ((b1 as usize) << 8)],
+            ];
         }
         output.write_all(&dst)?;
     }
@@ -207,6 +210,33 @@ mod tests {
         assert!(lut[..0x7c00].is_sorted());
         assert!(lut[0x4000] < lut[0x4400] && lut[0x4400] < lut[0x4800]);
         assert!(lut[0x7c00..].iter().all(|&v| v == 0));
+    }
+
+    #[test]
+    fn convert_matches_reference_across_frames() {
+        let lut = transfer(2.0);
+        let mut input = Vec::with_capacity(1280 * 720 * 8 * 2);
+        // Exercise every binary16 value, with different R, G, B and alpha values.
+        for i in 0..1280 * 720 * 2 {
+            let r = i as u16;
+            for channel in [r, r.rotate_left(5), !r, 0x3c00] {
+                input.extend_from_slice(&channel.to_le_bytes());
+            }
+        }
+        let mut output = Vec::new();
+        let err = convert(&input[..], &mut output, 2.0).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::UnexpectedEof);
+        assert_eq!(output.len(), 1280 * 720 * 3 * 2);
+        for (pixel, actual) in input
+            .as_chunks::<8>()
+            .0
+            .iter()
+            .zip(output.as_chunks::<3>().0)
+        {
+            let expected =
+                [0, 2, 4].map(|i| lut[u16::from_le_bytes([pixel[i], pixel[i + 1]]) as usize]);
+            assert_eq!(*actual, expected);
+        }
     }
 
     #[test]

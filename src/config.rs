@@ -11,6 +11,13 @@ const PROFILE: &str = if cfg!(debug_assertions) {
 } else {
     "RiftClips-Rust"
 };
+#[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Engine {
+    #[default]
+    Obs,
+    Amd,
+    Nvidia,
+}
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -21,6 +28,8 @@ pub struct Settings {
     pub port: u16,
     pub automatic: bool,
     pub rank: bool,
+    pub exact_queue: bool,
+    pub engine: Engine,
     pub auto_export: bool,
     pub cap: u32,
     pub rules: std::collections::BTreeMap<String, Rule>,
@@ -47,6 +56,8 @@ impl Default for Settings {
             port: 4455,
             automatic: false,
             rank: false,
+            exact_queue: false,
+            engine: Engine::Obs,
             auto_export: false,
             cap: 10,
             rules: defaults(),

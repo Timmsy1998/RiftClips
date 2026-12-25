@@ -70,6 +70,15 @@ Set **League folder**, enable **Show my rank in OBS** and save. Click **Sample**
 
 Ranked Flex shows Flex rank. Other modes show Solo/Duo. The optional lobby average counts at least two ranked players with visible names during a game. RiftClips checks the client every ten seconds. Only display fields are available on the local browser endpoint. Anyone on this PC can read them while enabled. The display hides when rank data is unavailable. For a plain text source, use **Copy text file path** with **Text (GDI+) → Read from file**.
 
+## Updates
+
+RiftClips checks [GitHub Releases](https://github.com/Timmsy1998/RiftClips/releases/latest) at startup and every 24 hours while running. To turn this off, clear the automatic update checkbox in **Settings** and click **Save settings**. **Check for updates** runs a check on demand.
+
+- **Installed app** — RiftClips downloads newer stable installers in the background. After your game, select **Update available → Quit and open setup** and follow the Windows prompts. Finish saving clips and settings first.
+- **Portable ZIP or standalone app** — Select **GitHub Releases** in Settings and download the matching package. Quit from the tray before replacing your copy.
+
+Update checks contact GitHub without sending clips, settings or League account details. RiftClips verifies the installer against the size and SHA-256 digest published by GitHub. Releases are currently unsigned. Keep Windows security checks enabled.
+
 ## Privacy and settings
 
 RiftClips connects to OBS and League on your PC. Exact queue lookup and the optional rank overlay read the local League client lockfile. Never share that file or your OBS configuration.

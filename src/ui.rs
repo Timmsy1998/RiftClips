@@ -4,6 +4,7 @@ use crate::{
     config::{self, Engine, Settings},
     events::EVENTS,
     media::{self, Clip},
+    updater::{self, Status, Updater},
     worker::{Task, Update, Work, Workers},
 };
 use eframe::egui::*;
@@ -175,6 +176,7 @@ impl Thumbs {
 }
 
 pub struct App {
+    updater: Updater,
     development: crate::development::Launcher,
     workers: Option<Workers>,
     page: Page,
@@ -223,6 +225,7 @@ impl App {
         let workers = Workers::start(settings.clone());
         let tray = tray(ctx, &icon).ok();
         let mut app = Self {
+            updater: Updater::default(),
             development: crate::development::Launcher::new(),
             workers: Some(workers),
             page: Page::Clips,
@@ -367,6 +370,11 @@ impl App {
                 ui.ctx().data_mut(|d| d.insert_temp(Id::new("quit"), true));
                 ui.ctx().send_viewport_cmd(ViewportCommand::Close);
             }
+            if matches!(self.updater.status, Some(Status::Available(..)))
+                && primary(ui, "Update available")
+            {
+                self.page = Page::Settings;
+            }
             if cfg!(debug_assertions) {
                 if let Some(name) = &self.development.branch {
                     ui.add(Label::new(name).truncate()).on_hover_text(name);
@@ -396,7 +404,58 @@ impl App {
             ui.separator();
         });
     }
+    fn updates(&mut self, ui: &mut Ui) {
+        ui.horizontal_wrapped(|ui| {
+            ui.strong(concat!("RiftClips v", env!("CARGO_PKG_VERSION")));
+            if ui
+                .add_enabled(!self.updater.busy(), Button::new("Check for updates"))
+                .clicked()
+            {
+                self.updater.start();
+            }
+            ui.hyperlink_to("GitHub Releases", updater::RELEASES);
+        });
+        ui.checkbox(
+            &mut self.draft.check_updates,
+            if Updater::installed() {
+                "Automatically check GitHub and download updates"
+            } else {
+                "Automatically check GitHub for updates"
+            },
+        );
+        if self.updater.busy() {
+            muted(
+                ui,
+                "Checking for updates and preparing any new installer...",
+            );
+        }
+        match &self.updater.status {
+            Some(Status::Available(version, Some(setup))) => {
+                ui.label(format!(
+                    "RiftClips {version} is ready. Finish your game and save settings first."
+                ));
+                if primary(ui, "Quit and open setup") {
+                    if setup.launch() {
+                        ui.ctx().data_mut(|d| d.insert_temp(Id::new("quit"), true));
+                        ui.ctx().send_viewport_cmd(ViewportCommand::Close);
+                    } else {
+                        self.notice = "Setup did not open. RiftClips is still running.".into();
+                    }
+                }
+            }
+            Some(Status::Available(version, None)) => {
+                ui.label(format!("RiftClips {version} is available. Download the portable ZIP or standalone app from GitHub Releases."));
+            }
+            Some(Status::Current) => muted(ui, "No newer stable release."),
+            Some(Status::Failed(message)) => {
+                ui.label(*message);
+            }
+            None => {}
+        }
+        ui.separator();
+    }
     fn settings(&mut self, ui: &mut Ui) {
+        self.updates(ui);
         ui.horizontal_wrapped(|ui| {
             ui.selectable_value(&mut self.draft.engine, Engine::Obs, "OBS Replay Buffer");
             ui.selectable_value(&mut self.draft.engine, Engine::Amd, "Lightweight / AMD");
@@ -809,6 +868,7 @@ impl eframe::App for App {
             ctx.send_viewport_cmd(ViewportCommand::Visible(false));
         }
         ctx.request_repaint_after(Duration::from_millis(300));
+        self.updater.poll(self.settings.check_updates);
         for msg in self.workers.as_ref().unwrap().rx.try_iter() {
             match msg {
                 Update::Notice(n) => {

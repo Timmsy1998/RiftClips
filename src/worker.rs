@@ -28,6 +28,12 @@ pub enum Source {
 pub enum Work {
     Trim(Source, Job, Settings),
     Export(PathBuf, Settings),
+    Match {
+        raw: PathBuf,
+        folder: String,
+        title: String,
+        settings: Settings,
+    },
     Scan(PathBuf),
 }
 pub enum Update {
@@ -88,6 +94,16 @@ type Ui = mpsc::Sender<Update>;
 fn process(job: Work, ui: &Ui) -> Result<()> {
     let root = match job {
         Work::Scan(root) => root,
+        Work::Match {
+            raw,
+            folder,
+            title,
+            settings,
+        } => {
+            media::finish_match(&settings, &raw, &folder, &title)?;
+            let _ = ui.send(Update::Notice("Full match saved".into()));
+            settings.library
+        }
         Work::Trim(raw, job, s) => {
             let clip = match raw {
                 Source::Obs(path) => media::trim(&s, &path, &job)
@@ -258,11 +274,18 @@ fn game_capture(
     s: &Settings,
     ui: &Ui,
 ) -> Result<bool> {
+    let folder = tracker.folder();
+    if recorder.as_ref().is_some_and(|r| r.folder != folder) {
+        *recorder = None;
+    }
     let rec = match recorder {
         Some(r) => r,
         None => recorder.insert(Recorder::start(
             s,
             badge.map(|dir| dir.path().join("rank.png")).as_deref(),
+            folder,
+            work,
+            ui,
         )?),
     };
     let status = rec.ready();
@@ -362,28 +385,26 @@ fn capture(
                     let _ = ui.send(Update::Notice("Save a valid FFmpeg path first.".into()));
                     continue;
                 }
-                let folder = if s.automatic {
-                    None
-                } else {
-                    league::live(&http).ok().and_then(|v| {
-                        crate::events::test_folder(&v, &s, || league::queue(&http, &s).ok())
-                    })
-                };
                 test = Some(TestRequest {
                     deadline: Instant::now() + Duration::from_secs(30),
-                    folder,
+                    folder: None,
                 });
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {}
         }
         let now = Instant::now();
-        let champ = if s.automatic {
-            league::live(&http)
-                .ok()
-                .and_then(|v| tracker.update(&v, &s, now, || league::queue(&http, &s).ok()))
-        } else {
-            None
-        };
+        let live = league::live(&http).ok();
+        let champ = live
+            .as_ref()
+            .and_then(|v| tracker.update(v, &s, now, || league::queue(&http, &s).ok()));
+        if champ.is_none()
+            && let Some(request) = &mut test
+            && request.folder.is_none()
+        {
+            request.folder = live
+                .as_ref()
+                .and_then(|v| crate::events::test_folder(v, &s, || league::queue(&http, &s).ok()));
+        }
         if champ.is_some() {
             last_seen = Some(now);
             if let Some(request) = &mut test {
@@ -397,7 +418,12 @@ fn capture(
             ));
         }
         let playing = last_seen.is_some_and(|t| now.duration_since(t) < Duration::from_secs(15));
-        let active = playing || test.is_some() || !tracker.pending.is_empty();
+        if !playing && test.is_none() && tracker.pending.is_empty() {
+            tracker = Tracker::default();
+        }
+        let active = (playing && (s.record_match() || s.events_enabled()))
+            || test.is_some()
+            || !tracker.pending.is_empty();
         let state = if active && s.engine != Engine::Obs {
             // Events from a gap cannot be recovered by the next encoder.
             if recorder.is_none() && !tracker.pending.is_empty() {
@@ -504,11 +530,10 @@ fn capture(
             recorder = None;
             ready = false;
             launched = false;
-            tracker = Tracker::default();
-            if s.automatic {
+            if s.events_enabled() || s.record_match() {
                 "Waiting for League"
             } else {
-                "Capture off"
+                "No events selected"
             }
             .into()
         };

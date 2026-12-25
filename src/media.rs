@@ -143,16 +143,28 @@ fn run(
 }
 
 pub fn trim(s: &Settings, src: &Path, job: &Job) -> Result<PathBuf> {
-    remux(s, src, job, &["-sseof", &format!("-{}", job.length)])
+    remux(
+        s,
+        src,
+        &job.folder,
+        &job.title,
+        &["-sseof", &format!("-{}", job.length)],
+    )
 }
 pub fn save_replay(s: &Settings, snap: crate::replay::Snapshot, job: &Job) -> Result<PathBuf> {
     let mut raw = NamedTempFile::new()?;
     snap.write(&mut raw)?;
     drop(snap);
-    remux(s, raw.path(), job, &["-f", "mpegts"])
+    remux(s, raw.path(), &job.folder, &job.title, &["-f", "mpegts"])
 }
-fn remux(s: &Settings, src: &Path, job: &Job, input: &[&str]) -> Result<PathBuf> {
-    let dir = s.library.join(&job.folder);
+pub fn finish_match(s: &Settings, src: &Path, folder: &str, title: &str) -> Result<PathBuf> {
+    let path = remux(s, src, folder, title, &["-f", "mpegts"])
+        .context("Match conversion failed. The original .ts is in the match folder.")?;
+    fs::remove_file(src).context("Match saved. Could not remove temporary .ts file.")?;
+    Ok(path)
+}
+fn remux(s: &Settings, src: &Path, folder: &str, title: &str, input: &[&str]) -> Result<PathBuf> {
+    let dir = s.library.join(folder);
     fs::create_dir_all(&dir)?;
     let tmp = NamedTempFile::new_in(&dir)?;
     run(
@@ -170,7 +182,7 @@ fn remux(s: &Settings, src: &Path, job: &Job, input: &[&str]) -> Result<PathBuf>
         } else {
             format!(" ({n})")
         };
-        let dst = dir.join(format!("{}{suffix}.mkv", job.title));
+        let dst = dir.join(format!("{title}{suffix}.mkv"));
         if !dst.try_exists()? {
             tmp.persist_noclobber(&dst)?;
             return Ok(dst);

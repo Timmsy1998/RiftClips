@@ -43,7 +43,7 @@ Hooks check whitespace, common private file names, formatting and commit subject
 3. Confirm the branch and choose **Open development build**. Leave the checkout on that branch while Cargo builds. The launcher runs `cargo run --locked --bin riftclips` in that folder without fetching, switching branches or creating commits. The first build can take several minutes.
 4. Look for **Development** and the branch name in the sidebar. Use **Quit RiftClips** in the development window or tray before rebuilding. Closing the window can leave it running. If the build fails, repeat the Cargo command in a terminal for diagnostics.
 
-Current debug builds share one development profile across branches, with separate settings, OBS credential and app lock. New profiles default to `%USERPROFILE%\Videos\RiftClips Dev`. Check the saved library path before testing, and keep automatic capture off in the installed app while testing OBS. Older checkouts control their own settings and may use the production profile. You can also run the Cargo command directly without installing RiftClips.
+Current debug builds share one development profile across branches, with separate settings, OBS credential and app lock. New profiles default to `%USERPROFILE%\Videos\RiftClips Dev`. Check the saved library path before testing, and quit the installed app while testing OBS. Older checkouts control their own settings and may use the production profile. You can also run the Cargo command directly without installing RiftClips.
 
 ## Where to change things
 

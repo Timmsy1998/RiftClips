@@ -17,6 +17,8 @@ pub enum Task {
     Configure(Settings),
     Test,
     Check,
+    SetupObs,
+    AddRank,
     Quit,
 }
 pub enum Source {
@@ -266,7 +268,7 @@ fn capture(
     let mut retry = Instant::now();
     let mut ready = false;
     let mut checked = Instant::now();
-    let mut last_seen = None;
+    let mut last_seen: Option<Instant> = None;
     let mut launched = false;
     let mut test = None;
     let mut previous = String::new();
@@ -285,6 +287,27 @@ fn capture(
                 test = None;
                 s = next;
                 rank.send(s.clone())?;
+            }
+            Ok(task @ (Task::SetupObs | Task::AddRank)) => {
+                let msg = if owned.is_some()
+                    || recorder.is_some()
+                    || test.is_some()
+                    || !tracker.pending.is_empty()
+                    || last_seen.is_some_and(|t| t.elapsed() < Duration::from_secs(15))
+                {
+                    "Wait until capture is idle before changing OBS.".to_owned()
+                } else {
+                    let result = Obs::connect(s.port).and_then(|mut obs| match task {
+                        Task::AddRank if s.rank => obs.add_rank(),
+                        Task::SetupObs if s.engine == Engine::Obs => obs.setup(s.rank),
+                        _ => anyhow::bail!("Save settings first."),
+                    });
+                    match result {
+                        Ok(message) => message.into(),
+                        Err(error) => format!("OBS setup stopped. {error}"),
+                    }
+                };
+                let _ = ui.send(Update::Notice(msg));
             }
             Ok(Task::Check) => {
                 let msg = match Obs::connect(s.port).and_then(|mut obs| obs.active()) {

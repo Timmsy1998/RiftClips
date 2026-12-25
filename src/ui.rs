@@ -501,6 +501,9 @@ impl App {
                     ui.ctx().copy_text(crate::overlay::URL.to_owned());
                 }
                 ui.add_enabled_ui(self.settings.rank && self.overlay_ready, |ui| {
+                    if ui.button("Add to OBS").clicked() {
+                        self.command(Task::AddRank, "Adding rank to the current scene...");
+                    }
                     if ui.button("Sample").clicked() {
                         ui.ctx().open_url(OpenUrl::new_tab(
                             crate::overlay::URL.replace("/rank", "/sample"),
@@ -525,6 +528,22 @@ impl App {
                     },
                 );
             });
+        }
+        if obs && self.settings.engine == Engine::Obs {
+            ui.add_space(10.);
+            muted(
+                ui,
+                "Setup switches to a new RiftClips profile and scene in OBS. Global audio devices stay active. Save connection settings first.",
+            );
+            if ui
+                .add_enabled(
+                    !self.settings.rank || self.overlay_ready,
+                    Button::new("Create OBS profile and scene"),
+                )
+                .clicked()
+            {
+                self.command(Task::SetupObs, "Configuring OBS...");
+            }
         }
         ui.add_space(12.);
         ui.horizontal_wrapped(|ui| {

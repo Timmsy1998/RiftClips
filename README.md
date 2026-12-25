@@ -21,6 +21,12 @@ RiftClips automatically saves short videos of your League of Legends highlights 
 
 ### OBS Replay Buffer
 
+**Quick setup** requires a recent OBS Studio for Windows with Browser Source and Window Capture installed. Enable authenticated WebSocket access in OBS and save your connection in RiftClips using steps 3 and 4 below. Stop all OBS outputs. Choose **Create OBS profile and scene**. This switches to a new RiftClips profile and creates a scene in your current collection with League window audio, a 90-second replay buffer and the rank overlay if enabled. Restart OBS, then check the recording folder, preview and mixer in Practice Tool. Global desktop and microphone sources stay as configured. Mute unwanted devices to avoid duplicate audio or recording private conversations.
+
+Existing names block setup. If setup stops partway through, check the new profile and scene before retrying. You can switch back using the OBS Profile menu and scene list.
+
+**Manual setup**
+
 1. In OBS, set up a scene that shows your League game. Check the preview and audio mixer for anything you want to keep private.
 2. Under **Settings → Output**, choose MKV or MP4 and a recording folder separate from your RiftClips library. Enable **Replay Buffer**, set it to 90 seconds and allow enough memory for your bitrate.
 3. Under **Tools → WebSocket Server Settings**, enable the server and authentication. Keep access restricted to your PC. The default port is `4455`.
@@ -60,7 +66,7 @@ The recorder targets 720p at 30 fps and 4 Mbps. It runs during detected matches 
 
 ### Optional OBS rank overlay
 
-Set **League folder**, enable **Show my rank in OBS** and save. Click **Sample** for a preview with example data or **Live preview** to check your rank. In OBS, add a **Browser** source, set the size to **460 × 128** and paste `http://127.0.0.1:17846/rank`. Keep RiftClips and the League client running. Only one copy of RiftClips can serve the overlay at a time.
+Set **League folder**, enable **Show my rank in OBS** and save. Click **Sample** for a preview with example data or **Live preview** to check your rank. With OBS idle and connected, click **Add to OBS** for the current scene. To add it manually, create a **Browser** source, set the size to **460 × 128** and paste `http://127.0.0.1:17846/rank`. Keep RiftClips and the League client running. Only one copy of RiftClips can serve the overlay at a time.
 
 Ranked Flex shows Flex rank. Other modes show Solo/Duo. The optional lobby average counts at least two ranked players with visible names during a game. RiftClips checks the client every ten seconds. Only display fields are available on the local browser endpoint. Anyone on this PC can read them while enabled. The display hides when rank data is unavailable. For a plain text source, use **Copy text file path** with **Text (GDI+) → Read from file**.
 

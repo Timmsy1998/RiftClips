@@ -1,6 +1,7 @@
 import unittest
+from unittest.mock import patch
 
-from release import merged_pr, route, version
+from release import check_topic_history, merged_pr, route, version
 
 
 class ReleasePolicy(unittest.TestCase):
@@ -24,6 +25,21 @@ class ReleasePolicy(unittest.TestCase):
             self.check("v1.0.0", repo="fork/app")
         with self.assertRaises(ValueError):
             self.check("v0.9.0", package="v0.9.0")
+
+    @patch("release.run")
+    def test_topic_history(self, run):
+        pr = {"base": {"ref": "v1.0.0", "sha": "base"}, "head": {"sha": "topic"}}
+        run.return_value = ""
+        check_topic_history(pr)
+        run.assert_called_once_with("git", "rev-list", "--merges", "--max-count=1", "base..topic")
+        run.return_value = "merge"
+        with self.assertRaisesRegex(ValueError, "linear"):
+            check_topic_history(pr)
+
+    @patch("release.run")
+    def test_release_allows_version_merges(self, run):
+        check_topic_history({"base": {"ref": "master"}})
+        run.assert_not_called()
 
     def test_exact_merge(self):
         pr = {"merged_at": "now", "base": {"ref": "master"},

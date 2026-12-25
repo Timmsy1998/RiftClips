@@ -4,7 +4,7 @@
 
 Open topic PRs against the active version branch. For example, `feat/game-replays` goes into `v1.0.0`, then `v1.0.0` goes into `master` once the whole release is ready.
 
-- GitHub allows merge commits only. Topic branches require linear history, which keeps them available for ordinary pushes and prevents PR merge commits.
+- GitHub allows merge commits only. Keep the topic ruleset active with force pushes blocked. The required **version-source** job rejects merge commits in the PR's `base..head` range. This lets new topics inherit version merges. Enabling GitHub's linear history rule on topic pushes can block branch creation after a version merge.
 - Both release destinations require PRs, resolved conversations and the Windows **verify** job. Force pushes and deletion are blocked. Version branches require **version-source**. Master requires **release-source** and a current branch. Keep these check names in sync with GitHub rulesets.
 - The policy checks the exact numeric branch name and Cargo package version. Only a newer version from this repository can enter master. Review workflow and policy edits carefully. Run `python -B .github/scripts/test_release.py` with Python 3.11 or later when changing them.
 - Only the publish job requests contents write access. The release environment allows deployments from master. Published version tags are protected against updates and deletion.

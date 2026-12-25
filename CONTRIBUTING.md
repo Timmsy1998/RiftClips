@@ -30,7 +30,9 @@ git diff --check
 git status --short
 ```
 
-Stage explicit paths and review `git diff --cached`. Use a Conventional Commit subject like `fix(obs): handle a restarted replay buffer`. Use the same format for the PR title. Push your topic branch with `git push -u origin HEAD` and open a PR with `v1.0.0` as the base. Include test evidence, sanitised screenshots for UI changes and migration notes for storage changes. Use a merge commit. Keep topic history linear. If your topic falls behind, start a fresh branch from the version tip and cherry-pick your commits to avoid rewriting published history.
+Stage explicit paths and review `git diff --cached`. Use a Conventional Commit subject like `fix(obs): handle a restarted replay buffer`. Use the same format for the PR title. Push your topic branch with `git push -u origin HEAD` and open a PR with `v1.0.0` as the base. Include test evidence, sanitised screenshots for UI changes and migration notes for storage changes. Use a merge commit.
+
+Keep topic history linear. The required **version-source** check rejects new merge commits and accepts merges inherited from the target branch. GitHub blocks force pushes. If your topic needs an update, start a fresh branch from the version tip and cherry-pick your commits.
 
 Hooks check whitespace, common private file names, formatting and commit subjects. Pre-push blocks writes to master/main and runs Clippy and fast tests. Hooks are local guardrails. CI runs the full checks and builds an installer. See [repository rules](RELEASING.md).
 
@@ -50,7 +52,8 @@ Current debug builds share one development profile across branches, with separat
 | main | Single instance lock, startup and native viewport |
 | ui | egui pages, tray, settings draft and thumbnail cache |
 | worker | Capture state, bounded work queues, rank polling and shutdown |
-| league | Local HTTPS, live snapshots, optional authenticated client rank |
+| league | Local HTTPS, live snapshots and League client access |
+| rank, overlay | Rank selection, visible-player averages and embedded OBS browser source |
 | events | Player identity, event classification, deduplication and timed jobs |
 | obs | OBS v5 authentication, requests and output events |
 | media | Library scan, FFmpeg, safe output naming and Explorer |

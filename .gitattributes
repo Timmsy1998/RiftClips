@@ -5,3 +5,4 @@
 *.ico binary
 *.png binary
 *.bmp binary
+assets/rank.html text eol=lf

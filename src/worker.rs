@@ -17,6 +17,8 @@ pub enum Task {
     Configure(Settings),
     Test,
     Check,
+    SetupObs,
+    AddRank,
     Quit,
 }
 pub enum Source {
@@ -33,6 +35,7 @@ pub enum Update {
     State(String),
     Library(Vec<media::Clip>),
     Rank(String),
+    Overlay(bool),
 }
 pub struct Workers {
     pub tx: SyncSender<Task>,
@@ -121,11 +124,57 @@ fn process(job: Work, ui: &Ui) -> Result<()> {
 fn rank_loop(rx: Receiver<Settings>, ui: Ui) {
     let Ok(http) = league::client() else { return };
     let mut last = None;
+    let mut feed = crate::rank::Feed::default();
+    let mut server = None;
     if let Ok(mut s) = rx.recv() {
         loop {
             let text = if s.rank {
-                league::rank(&http, &s).unwrap_or_default()
+                if server.is_none() {
+                    match crate::overlay::Server::start(17846) {
+                        Ok(listener) => {
+                            server = Some(listener);
+                            let _ = ui.send(Update::Overlay(true));
+                        }
+                        Err(_) => {
+                            let _ = ui.send(Update::Notice(
+                                "Rank overlay unavailable. Check port 17846.".into(),
+                            ));
+                        }
+                    }
+                }
+                let mut pending = None;
+                let (data, text) = feed.read(
+                    |path| {
+                        if pending.is_none() {
+                            let next = rx.try_recv();
+                            if !matches!(next, Err(mpsc::TryRecvError::Empty)) {
+                                pending = Some(next);
+                            }
+                        }
+                        if pending.is_some() {
+                            return serde_json::Value::Null;
+                        }
+                        league::lcu(&http, &s, path).unwrap_or_default()
+                    },
+                    s.rank_avg,
+                );
+                if let Some(next) = pending {
+                    if let Ok(next) = next {
+                        s = next;
+                        continue;
+                    }
+                    let _ = config::write("rank.txt", b"");
+                    return;
+                }
+                if let Some(listener) = &server {
+                    *listener.data.lock().unwrap() = data.to_string();
+                }
+                text
             } else {
+                if server.take().is_some() {
+                    let _ = ui.send(Update::Overlay(false));
+                }
+                feed = crate::rank::Feed::default();
                 String::new()
             };
             if last.as_ref() != Some(&text) {
@@ -219,7 +268,7 @@ fn capture(
     let mut retry = Instant::now();
     let mut ready = false;
     let mut checked = Instant::now();
-    let mut last_seen = None;
+    let mut last_seen: Option<Instant> = None;
     let mut launched = false;
     let mut test = None;
     let mut previous = String::new();
@@ -238,6 +287,27 @@ fn capture(
                 test = None;
                 s = next;
                 rank.send(s.clone())?;
+            }
+            Ok(task @ (Task::SetupObs | Task::AddRank)) => {
+                let msg = if owned.is_some()
+                    || recorder.is_some()
+                    || test.is_some()
+                    || !tracker.pending.is_empty()
+                    || last_seen.is_some_and(|t| t.elapsed() < Duration::from_secs(15))
+                {
+                    "Wait until capture is idle before changing OBS.".to_owned()
+                } else {
+                    let result = Obs::connect(s.port).and_then(|mut obs| match task {
+                        Task::AddRank if s.rank => obs.add_rank(),
+                        Task::SetupObs if s.engine == Engine::Obs => obs.setup(s.rank),
+                        _ => anyhow::bail!("Save settings first."),
+                    });
+                    match result {
+                        Ok(message) => message.into(),
+                        Err(error) => format!("OBS setup stopped. {error}"),
+                    }
+                };
+                let _ = ui.send(Update::Notice(msg));
             }
             Ok(Task::Check) => {
                 let msg = match Obs::connect(s.port).and_then(|mut obs| obs.active()) {

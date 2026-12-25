@@ -184,6 +184,7 @@ pub struct App {
     state: String,
     notice: String,
     rank: String,
+    overlay_ready: bool,
     logo: TextureHandle,
     sheets: HashMap<usize, TextureHandle>,
     tray: Option<TrayIcon>,
@@ -235,6 +236,7 @@ impl App {
                 String::new()
             },
             rank: String::new(),
+            overlay_ready: false,
             logo,
             sheets: HashMap::new(),
             tray,
@@ -408,7 +410,7 @@ impl App {
         if !obs {
             muted(
                 ui,
-                "League game window only   ·   720p / 30 fps   ·   Silent video   ·   Hardware H.264",
+                "League game window only   ·   720p / 30 fps   ·   Game audio   ·   Hardware H.264",
             );
         }
         ui.horizontal(|ui| {
@@ -485,8 +487,33 @@ impl App {
             "Read exact queue from the local League client at match start",
         );
         ui.add_space(8.);
-        ui.checkbox(&mut self.draft.rank, "Show my rank in an OBS text source");
+        ui.checkbox(
+            &mut self.draft.rank,
+            "Show my rank in OBS (460 \u{d7} 128 browser source)",
+        );
         if self.draft.rank {
+            ui.checkbox(
+                &mut self.draft.rank_avg,
+                "Include average rank of visible players during games",
+            );
+            ui.horizontal_wrapped(|ui| {
+                if ui.button("Copy browser URL").clicked() {
+                    ui.ctx().copy_text(crate::overlay::URL.to_owned());
+                }
+                ui.add_enabled_ui(self.settings.rank && self.overlay_ready, |ui| {
+                    if ui.button("Add to OBS").clicked() {
+                        self.command(Task::AddRank, "Adding rank to the current scene...");
+                    }
+                    if ui.button("Sample").clicked() {
+                        ui.ctx().open_url(OpenUrl::new_tab(
+                            crate::overlay::URL.replace("/rank", "/sample"),
+                        ));
+                    }
+                    if ui.button("Live preview").clicked() {
+                        ui.ctx().open_url(OpenUrl::new_tab(crate::overlay::URL));
+                    }
+                });
+            });
             ui.horizontal(|ui| {
                 if ui.button("Copy text file path").clicked() {
                     ui.ctx()
@@ -501,6 +528,22 @@ impl App {
                     },
                 );
             });
+        }
+        if obs && self.settings.engine == Engine::Obs {
+            ui.add_space(10.);
+            muted(
+                ui,
+                "Setup switches to a new RiftClips profile and scene in OBS. Global audio devices stay active. Save connection settings first.",
+            );
+            if ui
+                .add_enabled(
+                    !self.settings.rank || self.overlay_ready,
+                    Button::new("Create OBS profile and scene"),
+                )
+                .clicked()
+            {
+                self.command(Task::SetupObs, "Configuring OBS...");
+            }
         }
         ui.add_space(12.);
         ui.horizontal_wrapped(|ui| {
@@ -528,7 +571,7 @@ impl App {
             } else if self.settings.engine == Engine::Obs {
                 "Tests use saved settings and record the current OBS scene and audio."
             } else {
-                "Tests use saved settings. Start a Practice Tool game to test silent capture."
+                "Tests use saved settings. Start a Practice Tool game to test game video and sound."
             },
         );
     }
@@ -773,6 +816,7 @@ impl eframe::App for App {
                     self.loading = false;
                 }
                 Update::Rank(r) => self.rank = r,
+                Update::Overlay(ready) => self.overlay_ready = ready,
                 Update::State(s) => self.state = s,
                 Update::Library(c) => {
                     self.clips = c;

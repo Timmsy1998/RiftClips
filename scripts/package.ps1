@@ -13,12 +13,14 @@ try {
     $version = $meta.packages[0].version
     if ($version -notmatch '^\d+\.\d+\.\d+$') { throw "Expected a numeric release version" }
     $nsis = (Get-Command $Compiler -CommandType Application -ErrorAction Stop).Source
-    cargo build --locked --release --target x86_64-pc-windows-msvc
+    if ((rustc -vV) -notcontains 'host: x86_64-pc-windows-msvc' -or $env:CARGO_BUILD_TARGET) { throw 'Use native x64 Windows MSVC without a target override' }
+    & "$PSScriptRoot\ffmpeg.ps1"
+    cargo build --locked --release
     if ($LASTEXITCODE) { throw "Build failed" }
     New-Item -ItemType Directory -Force dist | Out-Null
     $app = "$pwd\dist\riftclips.exe"
     $installer = "$pwd\dist\RiftClips-$version-windows-x64.exe"
-    Copy-Item "$($meta.target_directory)\x86_64-pc-windows-msvc\release\riftclips.exe" $app
+    Copy-Item "$($meta.target_directory)\release\riftclips.exe" $app
     if ($SelfSign) {
         $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject 'CN=RiftClips Local Development' -KeyAlgorithm RSA -KeyLength 3072 -HashAlgorithm SHA256 -KeyExportPolicy NonExportable -CertStoreLocation Cert:\CurrentUser\My
         $Thumbprint = $cert.Thumbprint
@@ -42,7 +44,10 @@ try {
     & $nsis /V2 "/DVERSION=$version" installer\setup.nsi
     if ($LASTEXITCODE) { throw "NSIS failed" }
     Set-ReleaseSignature $installer
-    Get-FileHash -Algorithm SHA256 $app,$installer | ForEach-Object {
+    $portable = "$pwd\dist\RiftClips-$version-portable-x64.zip"
+    tar.exe -a -cf $portable -C "$pwd\dist" riftclips.exe -C "$pwd\target" media/ffmpeg.exe media/LICENSE media/README.txt -C "$pwd" LICENSE README.md
+    if ($LASTEXITCODE) { throw 'Portable packaging failed' }
+    Get-FileHash -Algorithm SHA256 $app,$installer,$portable | ForEach-Object {
         "$($_.Hash.ToLowerInvariant())  $(Split-Path $_.Path -Leaf)"
     } | Set-Content dist/SHA256SUMS -Encoding ascii
 } finally { Pop-Location }

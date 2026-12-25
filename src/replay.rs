@@ -1,5 +1,5 @@
-//! Silent, game-window-only capture. FFmpeg handles Windows Graphics Capture
-//! and hardware encoding. Only compressed transport packets cross the pipe.
+//! Game window and process audio capture. FFmpeg handles Windows Graphics Capture
+//! and hardware encoding. The ring stores compressed transport packets only.
 use crate::config::{Engine, Settings};
 use anyhow::{Context, Result, ensure};
 use std::{
@@ -16,7 +16,7 @@ const LIMIT: usize = 64 * 1024 * 1024;
 const HISTORY: Duration = Duration::from_secs(94);
 const PACKET: usize = 188;
 const FILTER: &str = concat!(
-    "gfxcapture=window_exe='^League of Legends[.]exe$':max_framerate=30:",
+    "gfxcapture=hwnd={window}:max_framerate=30:",
     "width=1280:height=720:resize_mode=scale_aspect:display_border=1,",
     "hwdownload,format=bgra,format=nv12[out]"
 );
@@ -69,7 +69,9 @@ impl Ring {
             }
             Arc::make_mut(&mut g.bytes).extend_from_slice(p);
             self.size += PACKET;
-            self.last = Some(now);
+            if p[1] & 0x1f == 1 && p[2] == 0 {
+                self.last = Some(now);
+            }
         }
     }
     fn snapshot(&self, length: u64) -> Result<Snapshot> {
@@ -116,6 +118,7 @@ fn receive(input: impl Read, ring: &Mutex<Ring>) {
 
 pub struct Recorder {
     child: Child,
+    audio: Option<JoinHandle<Result<()>>>,
     reader: Option<JoinHandle<()>>,
     ring: Arc<Mutex<Ring>>,
     started: Instant,
@@ -130,19 +133,38 @@ impl Recorder {
         };
         // Resize before readback. A single conversion thread avoids the
         // incompatible BGRA surfaces on some AMD D3D11 drivers.
+        let game = crate::audio::Game::find()?;
+        let filter = FILTER.replace("{window}", &game.hwnd.to_string());
         let mut child = Command::new(&s.ffmpeg)
             .creation_flags(0x08000000)
             .args([
                 "-nostdin",
                 "-v",
                 "error",
+                "-f",
+                "f32le",
+                "-ar",
+                "48000",
+                "-ac",
+                "2",
+                "-probesize",
+                "32",
+                "-analyzeduration",
+                "0",
+                "-i",
+                "pipe:0",
                 "-filter_complex_threads",
                 "1",
                 "-filter_complex",
-                FILTER,
+                &filter,
                 "-map",
                 "[out]",
-                "-an",
+                "-map",
+                "0:a:0",
+                "-c:a",
+                "aac",
+                "-b:a",
+                "128k",
                 "-c:v",
             ])
             .args(encoder)
@@ -169,24 +191,31 @@ impl Recorder {
                 "30",
             ])
             .args(MUX)
-            .stdin(Stdio::null())
+            .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()
             .context("Cannot start FFmpeg")?;
+        let audio = child.stdin.take().expect("piped stdin");
         let pipe = child.stdout.take().expect("piped stdout");
         let ring = Arc::new(Mutex::new(Ring::default()));
         let mut recorder = Self {
             child,
             reader: None,
+            audio: None,
             ring: ring.clone(),
             started: Instant::now(),
             outstanding: vec![],
         };
         recorder.reader = Some(thread::Builder::new().spawn(move || receive(pipe, &ring))?);
+        recorder.audio = Some(thread::Builder::new().spawn(move || game.stream(audio))?);
         Ok(recorder)
     }
     pub fn ready(&mut self) -> Result<bool> {
+        ensure!(
+            !self.audio.as_ref().unwrap().is_finished(),
+            "Game audio stopped. Check Windows process audio support and the game window."
+        );
         let last = self
             .ring
             .lock()
@@ -218,6 +247,9 @@ impl Drop for Recorder {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
+        if let Some(audio) = self.audio.take() {
+            let _ = audio.join();
+        }
         if let Some(reader) = self.reader.take() {
             let _ = reader.join();
         }
@@ -235,14 +267,17 @@ mod tests {
         p[1] = 0x40;
         for n in 0..100 {
             ring.push(&p, start + Duration::from_secs(n));
+            p[1] = 1;
+            ring.push(&p, start + Duration::from_secs(n));
+            p[1] = 0x40;
         }
-        assert_eq!(ring.size, 95 * PACKET);
+        assert_eq!(ring.size, 95 * 2 * PACKET);
         let saved = ring.snapshot(8).unwrap();
         p[1] = 1;
         ring.push(&p, start + Duration::from_secs(100));
         let mut data = vec![];
         saved.write(&mut data).unwrap();
-        assert_eq!(data.len(), 8 * PACKET);
+        assert_eq!(data.len(), 8 * 2 * PACKET);
     }
     #[test]
     #[ignore = "requires FFmpeg"]
@@ -260,6 +295,12 @@ mod tests {
                 "lavfi",
                 "-i",
                 "testsrc2=size=320x180:rate=30",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=440:sample_rate=48000",
+                "-c:a",
+                "aac",
                 "-t",
                 "6",
                 "-c:v",
@@ -284,6 +325,17 @@ mod tests {
         assert_eq!(
             crate::media::thumbnail(&s, &clip).unwrap().dimensions(),
             (320, 180)
+        );
+        let audio = Command::new(&s.ffmpeg)
+            .args(["-v", "error", "-i"])
+            .arg(&clip)
+            .args(["-map", "0:a:0", "-f", "s16le", "pipe:1"])
+            .output()
+            .unwrap();
+        assert!(
+            audio.status.success()
+                && audio.stdout.len() > 3 * 48000 * 2
+                && audio.stdout.iter().any(|x| *x != 0)
         );
         assert!(crate::media::export(&s, &clip).is_ok());
     }

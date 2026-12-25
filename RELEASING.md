@@ -4,7 +4,7 @@
 
 Open topic PRs against the active version branch. For example, `feat/game-replays` goes into `v1.0.0`, then `v1.0.0` goes into `master` once the whole release is ready.
 
-- GitHub allows merge commits only. Topic branches require linear history, which keeps them available for ordinary pushes and prevents PR merge commits.
+- GitHub allows merge commits only. Keep the topic ruleset active with force pushes blocked. The required **version-source** job rejects merge commits in the PR's `base..head` range. This lets new topics inherit version merges. Enabling GitHub's linear history rule on topic pushes can block branch creation after a version merge.
 - Both release destinations require PRs, resolved conversations and the Windows **verify** job. Force pushes and deletion are blocked. Version branches require **version-source**. Master requires **release-source** and a current branch. Keep these check names in sync with GitHub rulesets.
 - The policy checks the exact numeric branch name and Cargo package version. Only a newer version from this repository can enter master. Review workflow and policy edits carefully. Run `python -B .github/scripts/test_release.py` with Python 3.11 or later when changing them.
 - Only the publish job requests contents write access. The release environment allows deployments from master. Published version tags are protected against updates and deletion.
@@ -20,7 +20,9 @@ Get-FileHash dist/*.exe -Algorithm SHA256
 Get-Content dist/SHA256SUMS
 ```
 
-The script builds the locked x86_64-pc-windows-msvc target, stages riftclips.exe, embeds it in the per-user installer and hashes both final files. Use a clean checkout for distribution. Pick only the two current binaries and SHA256SUMS. Older builds may remain in dist.
+The script builds the locked x86_64-pc-windows-msvc target, stages riftclips.exe, embeds it in the per-user installer and hashes the app, installer and portable ZIP. Use a clean checkout for distribution. Pick only the two current binaries, portable ZIP and SHA256SUMS. Older builds may remain in dist.
+
+Before distribution, verify corresponding source availability for the GPL build including linked libraries and build scripts. When updating FFmpeg, verify the upstream archive digest in scripts/ffmpeg.ps1 and executable digest in src/config.rs, then update source links in README and the release workflow.
 
 ### Signing
 
@@ -32,7 +34,7 @@ A self-signed key does not establish public trust. Windows may report UnknownErr
 
 1. Merge the selected topic PRs into the version branch. Review user-facing version references, migration notes, known issues and third-party licences. Run manual acceptance on the Windows artifact before approving the release.
 2. Open a PR from the version branch into master. For example, run `gh pr create --base master --head v1.0.0 --title "chore(release): publish v1.0.0" --web`. Merge only when ready for public distribution.
-3. Windows CI verifies the master merge against its merged PR and both Git parents, checks the version, runs validation and rebuilds the installer. The publish job checks both hashes, creates the matching lightweight tag at the merge commit and publishes a GitHub Release with generated notes, links to included PRs, the unsigned installer, portable executable and SHA256SUMS. Branch creation and tag pushes never publish a release.
+3. Windows CI verifies the master merge against its merged PR and both Git parents, checks the version, runs validation and rebuilds the installer. The publish job checks all three hashes, creates the matching lightweight tag at the merge commit and publishes a GitHub Release with generated notes, links to included PRs, the unsigned installer, portable ZIP, standalone executable and SHA256SUMS. Branch creation and tag pushes never publish a release.
 4. Verify the published files against the checksums. If publishing fails, inspect Actions, the tag and any partial draft before retrying the failed job. A retry can reuse a tag pointing at this exact commit. Never move a published tag. For a regression, explain the risk and ship a new patch version.
 
 ## Start the next version

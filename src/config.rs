@@ -28,6 +28,7 @@ pub struct Settings {
     pub port: u16,
     pub automatic: bool,
     pub rank: bool,
+    pub rank_avg: bool,
     pub exact_queue: bool,
     pub engine: Engine,
     pub auto_export: bool,
@@ -35,12 +36,30 @@ pub struct Settings {
     pub rules: std::collections::BTreeMap<String, Rule>,
 }
 
+fn bundled_ffmpeg() -> Option<PathBuf> {
+    use sha2::{Digest, Sha256};
+    static PATH: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    PATH.get_or_init(|| {
+        let path = env::current_exe().ok()?.parent()?.join("media/ffmpeg.exe");
+        let mut file = fs::File::open(&path).ok()?;
+        let mut hash = Sha256::new();
+        std::io::copy(&mut file, &mut hash).ok()?;
+        (format!("{:x}", hash.finalize())
+            == "ed8f66cb877087a96f5bbb40a2944f0e764f2ad8870d5cb647360d912e62bc07")
+            .then_some(path)
+    })
+    .clone()
+}
+
 impl Default for Settings {
     fn default() -> Self {
-        let ffmpeg = env::split_paths(&env::var_os("PATH").unwrap_or_default())
-            .filter(|p| p.is_absolute())
-            .map(|p| p.join("ffmpeg.exe"))
-            .find(|p| p.is_file())
+        let ffmpeg = bundled_ffmpeg()
+            .or_else(|| {
+                env::split_paths(&env::var_os("PATH").unwrap_or_default())
+                    .filter(|p| p.is_absolute())
+                    .map(|p| p.join("ffmpeg.exe"))
+                    .find(|p| p.is_file())
+            })
             .unwrap_or_default();
         Self {
             library: PathBuf::from(env::var_os("USERPROFILE").unwrap_or_default()).join(
@@ -56,6 +75,7 @@ impl Default for Settings {
             port: 4455,
             automatic: false,
             rank: false,
+            rank_avg: false,
             exact_queue: false,
             engine: Engine::Obs,
             auto_export: false,
@@ -114,6 +134,11 @@ impl Settings {
             return Ok(Self::default());
         }
         let mut s: Self = serde_json::from_slice(&fs::read(p)?)?;
+        if (s.ffmpeg.as_os_str().is_empty() || (local(&s.ffmpeg) && !s.ffmpeg.is_file()))
+            && let Some(path) = bundled_ffmpeg()
+        {
+            s.ffmpeg = path;
+        }
         for (k, r) in defaults() {
             s.rules.entry(k).or_insert(r);
         }

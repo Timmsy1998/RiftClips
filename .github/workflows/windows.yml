@@ -8,6 +8,10 @@ permissions:
   contents: read
   pull-requests: read
 
+concurrency:
+  group: windows-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   route:
     name: ${{ github.event_name == 'push' && 'release-metadata' || github.base_ref == 'master' && 'release-source' || 'version-source' }}
@@ -34,7 +38,6 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
-          fetch-depth: 0
       - name: Check pull request title
         if: github.event_name == 'pull_request'
         shell: bash
@@ -43,19 +46,30 @@ jobs:
         run: |
           printf '%s\n' "$TITLE" > "$RUNNER_TEMP/subject"
           sh .githooks/commit-msg "$RUNNER_TEMP/subject"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - name: Install build tools
         run: |
-          choco install nsis ffmpeg -y --no-progress
-          if ($LASTEXITCODE) { throw "Tool installation failed" }
-          cargo install cargo-audit --locked --version 0.23.0
+          if (!(Test-Path "${env:ProgramFiles(x86)}\NSIS\makensis.exe")) {
+            choco install nsis -y --no-progress
+            if ($LASTEXITCODE) { throw "NSIS installation failed" }
+          }
+          $name = 'cargo-audit-x86_64-pc-windows-msvc-v0.23.0'
+          $zip = "$env:RUNNER_TEMP\$name.zip"
+          Invoke-WebRequest "https://github.com/rustsec/rustsec/releases/download/cargo-audit/v0.23.0/$name.zip" -OutFile $zip -TimeoutSec 120
+          if ((Get-FileHash $zip).Hash -ne 'aafeb61206730029601a72e669a12231f8674427e6248d02f6cb382cb36d56b4') { throw 'Invalid cargo-audit archive' }
+          Expand-Archive $zip $env:RUNNER_TEMP
+          "$env:RUNNER_TEMP\$name" >> $env:GITHUB_PATH
       - name: Validate
-        run: ./scripts/check.ps1
+        run: |
+          ./scripts/ffmpeg.ps1
+          ./scripts/check.ps1
       - name: Build installer
         run: ./scripts/package.ps1 -Compiler "${env:ProgramFiles(x86)}\NSIS\makensis.exe"
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: windows-x64
           path: dist/
+          compression-level: 0
           if-no-files-found: error
 
   publish:
@@ -79,11 +93,12 @@ jobs:
           set -euo pipefail
           [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
           installer="RiftClips-${TAG#v}-windows-x64.exe"
+          portable="RiftClips-${TAG#v}-portable-x64.zip"
           sed -i 's/\r$//' SHA256SUMS
           sha256sum --strict --check SHA256SUMS
-          diff -u <(printf '%s\n' riftclips.exe "$installer" | sort) <(awk '{print $2}' SHA256SUMS | sort)
+          diff -u <(printf '%s\n' riftclips.exe "$installer" "$portable" | sort) <(awk '{print $2}' SHA256SUMS | sort)
           # List the feature PRs even when GitHub groups them under the release PR.
-          echo "Windows x64 · Unsigned builds. Download \`$installer\` for setup or \`riftclips.exe\` to run directly." > notes.md
+          echo "Windows x64 · Unsigned builds. Download \`$installer\` for setup or extract \`$portable\`. Both include FFmpeg 9.1 (GPLv3, [source](https://github.com/FFmpeg/FFmpeg/tree/74e4393595))." > notes.md
           gh api --paginate "repos/$GITHUB_REPOSITORY/pulls?state=closed&base=$TAG&per_page=100" \
             --jq '.[] | select(.merged_at != null) | "- #\(.number)"' > changes.md
           if [[ -s changes.md ]]; then
@@ -97,4 +112,4 @@ jobs:
           fi
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag \
             --title "RiftClips $TAG" --generate-notes --notes-file notes.md \
-            riftclips.exe "$installer" SHA256SUMS
+            riftclips.exe "$installer" "$portable" SHA256SUMS

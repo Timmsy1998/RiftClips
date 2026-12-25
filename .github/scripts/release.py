@@ -35,6 +35,16 @@ def route(pr, repo, package, previous):
     return target
 
 
+def check_topic_history(pr):
+    # Version branches inherit release merges. Inspect only commits added by
+    # the topic, excluding GitHub's synthetic pull request merge commit.
+    if pr["base"]["ref"] == "master":
+        return
+    commits = f'{pr["base"]["sha"]}..{pr["head"]["sha"]}'
+    if run("git", "rev-list", "--merges", "--max-count=1", commits):
+        raise ValueError("Keep topic history linear. Cherry-pick changes onto a fresh version checkout.")
+
+
 def merged_pr(prs, sha, head):
     matches = [pr for pr in prs if pr["merged_at"] and pr["base"]["ref"] == "master"
                and pr["merge_commit_sha"] == sha and pr["head"]["sha"] == head]
@@ -50,6 +60,7 @@ def main():
     if os.environ["GITHUB_EVENT_NAME"] == "pull_request":
         pr = event["pull_request"]
         base = pr["base"]["sha"]
+        check_topic_history(pr)
     else:
         if event["ref"] != "refs/heads/master" or event["after"] != sha:
             raise ValueError("Expected a master push")

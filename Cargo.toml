@@ -13,7 +13,8 @@ anyhow = "1"
 base64 = "0.22"
 eframe = { version = "0.33.3", default-features = false, features = ["default_fonts", "glow"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
-reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls-manual-roots"] }
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls-webpki-roots"] }
+semver = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
@@ -25,7 +26,7 @@ arboard = { version = "3.7", default-features = false }
 keyring = { version = "3.6", features = ["windows-native"] }
 jiff = "0.2"
 wasapi = "0.28"
-windows-sys = { version = "0.61", features = ["Win32_UI_WindowsAndMessaging", "Win32_System_Threading", "Win32_Foundation"] }
+windows-sys = { version = "0.61", features = ["Win32_UI_WindowsAndMessaging", "Win32_UI_Shell", "Win32_System_Threading", "Win32_Foundation"] }
 
 [build-dependencies]
 tauri-winres = "0.3"

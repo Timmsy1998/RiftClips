@@ -11,6 +11,7 @@ mod overlay;
 mod rank;
 mod replay;
 mod ui;
+mod updater;
 mod worker;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {

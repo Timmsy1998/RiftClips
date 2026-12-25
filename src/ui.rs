@@ -191,6 +191,7 @@ pub struct App {
     sheets: HashMap<usize, TextureHandle>,
     tray: Option<TrayIcon>,
     clips: Vec<Clip>,
+    applications: Vec<crate::audio::Source>,
     search: String,
     filter: usize,
     reverse: bool,
@@ -244,6 +245,7 @@ impl App {
             sheets: HashMap::new(),
             tray,
             clips: vec![],
+            applications: vec![],
             search: String::new(),
             filter: 0,
             reverse: false,
@@ -448,6 +450,62 @@ impl App {
         }
         ui.separator();
     }
+    fn audio_settings(&mut self, ui: &mut Ui) {
+        use crate::audio::{LIMIT, Source};
+        let sources = &mut self.draft.audio_sources;
+        ui.horizontal_wrapped(|ui| {
+            ui.strong("Audio");
+            muted(
+                ui,
+                format!("Game audio on, {} of {LIMIT} added", sources.len()),
+            );
+            ui.add_enabled_ui(sources.len() < LIMIT, |ui| {
+                let menu = ui.menu_button("Add source", |ui| {
+                    if !sources.contains(&Source::Microphone)
+                        && ui.button("Default microphone").clicked()
+                    {
+                        sources.push(Source::Microphone);
+                        ui.close();
+                    }
+                    ui.separator();
+                    ui.set_max_width(320.);
+                    ScrollArea::vertical().max_height(205.).show(ui, |ui| {
+                        for app in &self.applications {
+                            if let Source::Application(path) = app
+                                && !sources.contains(app)
+                                && ui
+                                    .button(app.label())
+                                    .on_hover_text(path.display().to_string())
+                                    .clicked()
+                            {
+                                sources.push(app.clone());
+                                ui.close();
+                            }
+                        }
+                    });
+                });
+                if menu.response.clicked() {
+                    self.applications = crate::audio::applications();
+                }
+            });
+        });
+        let mut remove = None;
+        for (i, source) in sources.iter().enumerate() {
+            ui.horizontal(|ui| {
+                ui.label(format!("{}. {}", i + 1, source.label()));
+                if ui.small_button("Remove").clicked() {
+                    remove = Some(i);
+                }
+            });
+        }
+        if let Some(i) = remove {
+            sources.remove(i);
+        }
+        muted(
+            ui,
+            "Open an app before adding it. Selected audio is mixed into recordings and Discord copies.",
+        );
+    }
     fn settings(&mut self, ui: &mut Ui) {
         self.updates(ui);
         ui.horizontal_wrapped(|ui| {
@@ -545,6 +603,10 @@ impl App {
                 ui.end_row();
             }
         });
+        if !obs {
+            ui.add_space(10.);
+            self.audio_settings(ui);
+        }
         ui.add_space(10.);
         ui.horizontal(|ui| {
             ui.checkbox(

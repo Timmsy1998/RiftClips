@@ -292,6 +292,12 @@ fn game_capture(
     if matches!(status, Ok(false)) {
         return Ok(false);
     }
+    for i in rec.audio_warnings.try_iter() {
+        let _ = ui.send(Update::Notice(format!(
+            "Audio source {} unavailable. Game audio continues.",
+            i + 1
+        )));
+    }
     if status.is_ok()
         && let Some(request) = test.take()
     {

@@ -204,6 +204,7 @@ pub struct Recorder {
     ring: Arc<Mutex<Ring>>,
     started: Instant,
     outstanding: Vec<Weak<Chunks>>,
+    pub audio_warnings: std::sync::mpsc::Receiver<usize>,
 }
 fn video_filter(
     cmd: &mut Command,
@@ -247,7 +248,8 @@ impl Recorder {
         };
         // Resize before readback. A single conversion thread avoids the
         // incompatible BGRA surfaces on some AMD D3D11 drivers.
-        let game = crate::audio::Game::find()?;
+        let (warning, audio_warnings) = std::sync::mpsc::channel();
+        let game = crate::audio::Game::find(&s.audio_sources, warning)?;
         let source = FILTER.replace("{window}", &game.hwnd.to_string());
         let mut cmd = Command::new(&s.ffmpeg);
         cmd.creation_flags(0x08000000).args([
@@ -333,6 +335,7 @@ impl Recorder {
             ring: ring.clone(),
             started: Instant::now(),
             outstanding: vec![],
+            audio_warnings,
         };
         if let Some((white, writer)) = hdr {
             recorder.hdr = Some(hdr::Capture::start(&s.ffmpeg, &source, white, writer)?);

@@ -35,6 +35,7 @@ pub struct Settings {
     pub engine: Engine,
     pub auto_export: bool,
     pub cap: u32,
+    pub audio_sources: Vec<crate::audio::Source>,
     pub rules: std::collections::BTreeMap<String, Rule>,
 }
 
@@ -84,6 +85,7 @@ impl Default for Settings {
             engine: Engine::Obs,
             auto_export: false,
             cap: 10,
+            audio_sources: vec![],
             rules: defaults(),
         }
     }
@@ -170,6 +172,7 @@ impl Settings {
             self.port > 0 && matches!(self.cap, 10 | 50 | 500),
             "Check port and upload limit"
         );
+        crate::audio::validate(&self.audio_sources)?;
         for (path, exe) in [(&self.ffmpeg, "ffmpeg.exe"), (&self.obs, "obs64.exe")] {
             ensure!(
                 path.as_os_str().is_empty()

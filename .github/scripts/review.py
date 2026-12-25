@@ -139,6 +139,11 @@ def publish(number, text, sha):
     if current["state"] != "open" or current["head"]["sha"] != sha:
         return
     if existing:
+        # An edit or rerun can arrive after Windows has already reported on this SHA.
+        previous = existing["body"]
+        if previous == text or ("[Windows CI]" in previous and "[Windows CI]" not in text
+                                and previous.splitlines()[:2] == text.splitlines()[:2]):
+            return
         api(f"issues/comments/{int(existing['id'])}", "PATCH", {"body": text})
     else:
         api(path, "POST", {"body": text})

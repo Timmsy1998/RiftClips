@@ -70,15 +70,11 @@ pub fn scan(root: &Path) -> Result<Vec<Clip>> {
     Ok(clips)
 }
 
-pub fn launch(path: &Path, folder: bool) -> Result<()> {
+pub fn open_folder(path: &Path) -> Result<()> {
     ensure!(local(path) && path.exists(), "Path unavailable");
     let explorer = PathBuf::from(std::env::var_os("SystemRoot").context("Windows folder missing")?)
         .join("explorer.exe");
-    let target = if folder {
-        path.parent().context("No parent")?
-    } else {
-        path
-    };
+    let target = path.parent().context("No parent")?;
     Command::new(explorer).arg(target).spawn()?;
     Ok(())
 }

@@ -71,6 +71,8 @@ Existing names block setup. If setup stops partway through, check the new profil
 
 The recorder targets 720p at 30 fps and 4 Mbps. It runs during detected matches or tests and keeps up to 94 seconds or 64 MiB of compressed video in memory, plus overhead and pending saves. It saves clips without re-encoding. Leave **Prepare Discord copies automatically** off to reduce CPU use.
 
+With Windows HDR enabled, Lightweight recording tone maps the game to SDR before adding the rank overlay. This uses extra CPU. Restart recording after changing HDR, adjusting SDR brightness or moving the game to another display. Existing clips and OBS recordings are unchanged.
+
 ## Save your first highlight
 
 1. With your game visible, click **Save test clip** in Settings. Wait about eight seconds, then open **Clips** and click the **thumbnail**. Check the sound too.

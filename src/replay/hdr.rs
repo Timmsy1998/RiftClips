@@ -1,0 +1,271 @@
+//! Windows Graphics Capture delivers linear scRGB on HDR displays.
+use super::*;
+use std::io::{self, PipeWriter};
+use windows_sys::Win32::{Devices::Display::*, Graphics::Gdi::*};
+
+/// Windows expresses SDR white in thousandths of one scRGB unit (80 nits).
+pub(super) fn white_level(hwnd: usize) -> Option<f32> {
+    let mut monitor = MONITORINFOEXW::default();
+    monitor.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
+    let (mut paths, mut modes) = (0, 0);
+    // SAFETY: the monitor structure has the extended size and all count pointers are live.
+    unsafe {
+        let handle = MonitorFromWindow(hwnd as _, MONITOR_DEFAULTTONULL);
+        if handle.is_null()
+            || GetMonitorInfoW(handle, &mut monitor.monitorInfo) == 0
+            || GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &mut paths, &mut modes) != 0
+        {
+            return None;
+        }
+    }
+    let mut active = vec![DISPLAYCONFIG_PATH_INFO::default(); paths as usize];
+    let mut info = vec![DISPLAYCONFIG_MODE_INFO::default(); modes as usize];
+    // SAFETY: both arrays have the advertised lengths. A display change may fail the query.
+    if unsafe {
+        QueryDisplayConfig(
+            QDC_ONLY_ACTIVE_PATHS,
+            &mut paths,
+            active.as_mut_ptr(),
+            &mut modes,
+            info.as_mut_ptr(),
+            std::ptr::null_mut(),
+        )
+    } != 0
+    {
+        return None;
+    }
+    for path in &active[..paths as usize] {
+        let mut name = DISPLAYCONFIG_SOURCE_DEVICE_NAME::default();
+        name.header.r#type = DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME;
+        name.header.size = size_of_val(&name) as u32;
+        name.header.adapterId = path.sourceInfo.adapterId;
+        name.header.id = path.sourceInfo.id;
+        // SAFETY: each request starts with the header and matches its size and type.
+        unsafe {
+            if DisplayConfigGetDeviceInfo(&mut name.header) != 0
+                || name.viewGdiDeviceName.split(|&v| v == 0).next()
+                    != monitor.szDevice.split(|&v| v == 0).next()
+            {
+                continue;
+            }
+            let mut color = DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO::default();
+            color.header.r#type = DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO;
+            color.header.size = size_of_val(&color) as u32;
+            color.header.adapterId = path.targetInfo.adapterId;
+            color.header.id = path.targetInfo.id;
+            const ADVANCED_COLOR_ENABLED: u32 = 2;
+            if DisplayConfigGetDeviceInfo(&mut color.header) != 0
+                || color.Anonymous.value & ADVANCED_COLOR_ENABLED == 0
+            {
+                continue;
+            }
+            let mut white = DISPLAYCONFIG_SDR_WHITE_LEVEL {
+                header: color.header,
+                ..Default::default()
+            };
+            white.header.r#type = DISPLAYCONFIG_DEVICE_INFO_GET_SDR_WHITE_LEVEL;
+            white.header.size = size_of_val(&white) as u32;
+            if DisplayConfigGetDeviceInfo(&mut white.header) == 0 && white.SDRWhiteLevel >= 1000 {
+                return Some(white.SDRWhiteLevel as f32 / 1000.0);
+            }
+        }
+    }
+    None
+}
+
+// The bundled swscale clips packed half floats above 1.0 before its tonemap
+// filter sees them. Map each binary16 channel directly, once per recording.
+fn transfer(white: f32) -> Vec<u8> {
+    (0..=u16::MAX)
+        .map(|bits| {
+            // Negative values, NaNs and subnormals are black at 8-bit precision.
+            if !(0x0400..0x7c00).contains(&bits) {
+                return 0;
+            }
+            let exponent = i32::from(bits >> 10) - 15;
+            let linear = (1.0 + f32::from(bits & 1023) / 1024.0) * 2f32.powi(exponent) / white;
+            // Keep shadows and midtones linear, then smoothly roll highlights toward white.
+            let excess = (linear - 0.65).max(0.0);
+            let mapped = linear.min(0.65) + 0.35 * excess / (0.35 + excess);
+            let srgb = if mapped <= 0.0031308 {
+                12.92 * mapped
+            } else {
+                1.055 * mapped.powf(1.0 / 2.4) - 0.055
+            };
+            (srgb * 255.0).round() as u8
+        })
+        .collect()
+}
+
+fn convert(mut input: impl Read, mut output: impl Write, white: f32) -> io::Result<()> {
+    let lut = transfer(white);
+    // Work in strips of 8 rows. Discard capture alpha before compositing the badge.
+    let mut src = vec![0u8; 1280 * 8 * 8];
+    let mut dst = vec![0u8; 1280 * 8 * 3];
+    loop {
+        input.read_exact(&mut src)?;
+        for (pixel, rgb) in src
+            .as_chunks::<8>()
+            .0
+            .iter()
+            .zip(dst.as_chunks_mut::<3>().0)
+        {
+            for (value, pair) in rgb.iter_mut().zip(pixel.as_chunks::<2>().0) {
+                *value = lut[u16::from_le_bytes(*pair) as usize];
+            }
+        }
+        output.write_all(&dst)?;
+    }
+}
+
+pub(super) fn video_input(cmd: &mut Command) -> io::Result<PipeWriter> {
+    let (reader, writer) = std::io::pipe()?;
+    // Audio uses stdin and encoded packets use stdout. Pass the anonymous
+    // video pipe as the remaining inherited handle, with logging disabled.
+    cmd.stderr(reader).args([
+        "-v",
+        "quiet",
+        "-f",
+        "rawvideo",
+        "-pixel_format",
+        "rgb24",
+        "-video_size",
+        "1280x720",
+        "-framerate",
+        "30",
+        "-i",
+        "pipe:2",
+    ]);
+    Ok(writer)
+}
+
+pub(super) struct Capture {
+    child: Child,
+    worker: Option<JoinHandle<io::Result<()>>>,
+}
+
+impl Capture {
+    pub(super) fn start(
+        ffmpeg: &std::path::Path,
+        source: &str,
+        white: f32,
+        sink: PipeWriter,
+    ) -> Result<Self> {
+        let filter = format!(
+            "{source}:output_fmt=rgbaf16,hwdownload,format=rgbaf16le,setpts=PTS-STARTPTS,fps=30"
+        );
+        let child = Command::new(ffmpeg)
+            .creation_flags(0x08000000)
+            .args([
+                "-nostdin",
+                "-v",
+                "error",
+                "-filter_complex",
+                &filter,
+                "-f",
+                "rawvideo",
+                "pipe:1",
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()?;
+        let mut capture = Self {
+            child,
+            worker: None,
+        };
+        let input = capture.child.stdout.take().expect("piped stdout");
+        capture.worker = Some(thread::Builder::new().spawn(move || convert(input, sink, white))?);
+        Ok(capture)
+    }
+    pub(super) fn stopped(&self) -> bool {
+        self.worker.as_ref().is_none_or(JoinHandle::is_finished)
+    }
+}
+
+impl Drop for Capture {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalize_scrgb_and_preserve_highlights() {
+        let lut = transfer(2.0);
+        assert_eq!(lut[0], 0);
+        assert_eq!(lut[0x3800], 137);
+        assert_eq!(lut[0x3c00], 188);
+        assert_eq!(lut[0x3c00], transfer(1.0)[0x3800]);
+        assert!(lut[..0x7c00].is_sorted());
+        assert!(lut[0x4000] < lut[0x4400] && lut[0x4400] < lut[0x4800]);
+        assert!(lut[0x7c00..].iter().all(|&v| v == 0));
+    }
+
+    #[test]
+    #[ignore = "requires FFmpeg"]
+    fn hdr_pipe_preserves_detail_under_rank_overlay() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("rank.png");
+        crate::overlay::card::publish(
+            &path,
+            &serde_json::json!({"tier":"PLATINUM","division":"IV","queue":"League client","basis":"Solo/Duo","lp":0}),
+        )?;
+        let mut cmd = Command::new(Settings::default().ffmpeg);
+        cmd.args([
+            "-nostdin",
+            "-f",
+            "lavfi",
+            "-i",
+            "anullsrc=r=48000:cl=stereo",
+        ]);
+        let writer = video_input(&mut cmd)?;
+        let filter = video_filter(&mut cmd, "[1:v]format=bgra".into(), 2, Some(&path));
+        let child = cmd
+            .args([
+                "-filter_complex_threads",
+                "1",
+                "-filter_complex",
+                &filter,
+                "-map",
+                "[out]",
+                "-frames:v",
+                "1",
+                "-f",
+                "rawvideo",
+                "pipe:1",
+            ])
+            .stdout(Stdio::piped())
+            .spawn()?;
+        drop(cmd);
+        let worker = thread::spawn(move || {
+            // Six horizontal bands from black through four times SDR white.
+            let mut frame = Vec::new();
+            for bits in [0u16, 0x3800, 0x3c00, 0x4000, 0x4400, 0x4800] {
+                let [a, b] = bits.to_le_bytes();
+                frame.extend([a, b, a, b, a, b, 0, 0x3c].repeat(1280 * 120));
+            }
+            convert(&frame[..], writer, 2.0)
+        });
+        let output = child.wait_with_output()?;
+        assert_eq!(
+            worker.join().unwrap().unwrap_err().kind(),
+            io::ErrorKind::UnexpectedEof
+        );
+        assert!(output.status.success());
+        let frame = output.stdout;
+        assert_eq!(frame.len(), 1280 * 720 * 3 / 2);
+        let levels = [60, 180, 300, 420, 540, 660].map(|y| frame[y * 1280 + 640]);
+        assert!(levels.windows(2).all(|w| w[0] < w[1]), "{levels:?}");
+        assert!(frame[630 * 1280 + 14] < 100);
+        assert!(frame[630 * 1280 + 10] > 220);
+        Ok(())
+    }
+}

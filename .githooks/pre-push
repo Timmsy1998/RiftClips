@@ -1,0 +1,11 @@
+#!/bin/sh
+set -eu
+while read -r local_ref local_sha remote_ref remote_sha; do
+  case "$remote_ref" in
+    refs/heads/master|refs/heads/main)
+      echo "Open a pull request for the default branch." >&2
+      exit 1 ;;
+  esac
+done
+cargo clippy --release --locked --all-targets -- -D warnings
+cargo test --release --locked

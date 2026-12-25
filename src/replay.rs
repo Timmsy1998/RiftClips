@@ -412,9 +412,12 @@ mod tests {
         let mut ring = ring.into_inner().unwrap();
         assert_eq!(ring.groups.len(), 3);
         ring.groups.pop_front();
-        let clip =
-            crate::media::save_replay(&s, ring.snapshot(8).unwrap(), &crate::events::Job::test())
-                .unwrap();
+        let clip = crate::media::save_replay(
+            &s,
+            ring.snapshot(8).unwrap(),
+            &crate::events::Job::test(None, "Game capture"),
+        )
+        .unwrap();
         assert_eq!(
             crate::media::thumbnail(&s, &clip).unwrap().dimensions(),
             (320, 180)

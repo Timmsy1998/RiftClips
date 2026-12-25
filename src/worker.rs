@@ -244,11 +244,16 @@ fn stop(owned: &mut Option<Obs>, ui: &Ui) {
     }
 }
 
+struct TestRequest {
+    deadline: Instant,
+    folder: Option<String>,
+}
+
 fn game_capture(
     badge: Option<&tempfile::TempDir>,
     recorder: &mut Option<Recorder>,
     tracker: &mut Tracker,
-    test: &mut Option<Instant>,
+    test: &mut Option<TestRequest>,
     work: &SyncSender<Work>,
     s: &Settings,
     ui: &Ui,
@@ -264,11 +269,12 @@ fn game_capture(
     if matches!(status, Ok(false)) {
         return Ok(false);
     }
-    if status.is_ok() && test.take().is_some() {
-        let mut job = Job::test();
-        job.title = job.title.replace(" - OBS", " - Game capture");
-        job.due = Instant::now() + Duration::from_secs(8);
-        tracker.pending.push(job);
+    if status.is_ok()
+        && let Some(request) = test.take()
+    {
+        tracker
+            .pending
+            .push(Job::test(request.folder, "Game capture"));
     }
     // Save partial tails when the game closes before post-roll completes.
     while let Some(i) = tracker
@@ -356,7 +362,17 @@ fn capture(
                     let _ = ui.send(Update::Notice("Save a valid FFmpeg path first.".into()));
                     continue;
                 }
-                test = Some(Instant::now() + Duration::from_secs(30));
+                let folder = if s.automatic {
+                    None
+                } else {
+                    league::live(&http).ok().and_then(|v| {
+                        crate::events::test_folder(&v, &s, || league::queue(&http, &s).ok())
+                    })
+                };
+                test = Some(TestRequest {
+                    deadline: Instant::now() + Duration::from_secs(30),
+                    folder,
+                });
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {}
         }
@@ -369,9 +385,12 @@ fn capture(
             None
         };
         if champ.is_some() {
-            last_seen = Some(now)
+            last_seen = Some(now);
+            if let Some(request) = &mut test {
+                request.folder = Some(tracker.folder().to_owned());
+            }
         }
-        if test.is_some_and(|t| now >= t) {
+        if test.as_ref().is_some_and(|t| now >= t.deadline) {
             test = None;
             let _ = ui.send(Update::Notice(
                 "Test timed out. Check capture settings.".into(),
@@ -465,10 +484,8 @@ fn capture(
                     continue;
                 }
             }
-            if test.take().is_some() {
-                let mut job = Job::test();
-                job.due = Instant::now() + Duration::from_secs(8);
-                tracker.pending.push(job);
+            if let Some(request) = test.take() {
+                tracker.pending.push(Job::test(request.folder, "OBS"));
             }
             while let Some(i) = tracker.pending.iter().position(|j| j.due <= Instant::now()) {
                 let job = tracker.pending.remove(i);

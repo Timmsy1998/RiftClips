@@ -51,6 +51,25 @@ class ReviewTests(unittest.TestCase):
         self.assertEqual(api.call_count, 2)
 
     @patch("review.api")
+    def test_preview_preserves_completed_ci_for_same_revision(self, api):
+        final = review.report(PR, [], {"id": 42, "conclusion": "success"})
+        bot = {"user": {"login": "github-actions[bot]"}, "id": 11, "body": final}
+        api.side_effect = [[bot], PR, [bot], PR]
+        review.publish(7, review.report(PR, []), SHA)
+        review.publish(7, final, SHA)
+        self.assertEqual(api.call_count, 4)
+
+    @patch("review.api")
+    def test_preview_replaces_previous_revision(self, api):
+        old = dict(PR, head={"sha": "b" * 40})
+        final = review.report(old, [], {"id": 42, "conclusion": "success"})
+        bot = {"user": {"login": "github-actions[bot]"}, "id": 11, "body": final}
+        api.side_effect = [[bot], PR, {}]
+        text = review.report(PR, [])
+        review.publish(7, text, SHA)
+        api.assert_called_with("issues/comments/11", "PATCH", {"body": text})
+
+    @patch("review.api")
     def test_comment_ownership(self, api):
         fake = {"user": {"login": "contributor"}, "id": 10, "body": review.MARKER}
         bot = dict(fake, id=11, user={"login": "github-actions[bot]"})

@@ -1,6 +1,6 @@
 # Contributing
 
-Use 64-bit Windows, Git for Windows, Visual Studio Build Tools with Desktop development with C++ and the Windows SDK, and stable Rust MSVC with rustfmt and Clippy. Put a trusted FFmpeg build on PATH for media tests.
+Use 64-bit Windows, Git for Windows, Visual Studio Build Tools with Desktop development with C++ and the Windows SDK, and stable Rust MSVC with rustfmt and Clippy. Run `./scripts/ffmpeg.ps1` before media tests to extract the pinned FFmpeg and FFplay binaries and add them to PATH for this session.
 
 ## Work on a change
 

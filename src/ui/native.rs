@@ -119,7 +119,7 @@ fn create_player(window: HWND, file: &Path) -> Result<IMFPMediaPlayer> {
     }
 }
 
-fn validate(file: &Path) -> Result<()> {
+pub(super) fn validate(file: &Path) -> Result<()> {
     ensure!(
         local(file)
             && file.is_file()
@@ -268,6 +268,12 @@ impl Video {
                 return Ok(None);
             }
             if self.bounds != bounds && rect.is_positive() {
+                // Media Foundation may accept only the audio track.
+                let mut selected = BOOL::default();
+                self.player
+                    .GetMediaItem()?
+                    .HasVideo(None, Some(&mut selected))?;
+                ensure!(selected.as_bool(), "No playable video track");
                 SetWindowPos(
                     self.surface,
                     None,

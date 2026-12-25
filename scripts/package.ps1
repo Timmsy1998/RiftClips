@@ -45,7 +45,7 @@ try {
     if ($LASTEXITCODE) { throw "NSIS failed" }
     Set-ReleaseSignature $installer
     $portable = "$pwd\dist\RiftClips-$version-portable-x64.zip"
-    tar.exe -a -cf $portable -C "$pwd\dist" riftclips.exe -C "$pwd\target" media/ffmpeg.exe media/LICENSE media/README.txt -C "$pwd" LICENSE README.md
+    tar.exe -a -cf $portable -C "$pwd\dist" riftclips.exe -C "$pwd\target" media/ffmpeg.exe media/ffplay.exe media/LICENSE media/README.txt -C "$pwd" LICENSE README.md
     if ($LASTEXITCODE) { throw 'Portable packaging failed' }
     Get-FileHash -Algorithm SHA256 $app,$installer,$portable | ForEach-Object {
         "$($_.Hash.ToLowerInvariant())  $(Split-Path $_.Path -Leaf)"

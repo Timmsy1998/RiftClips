@@ -1014,16 +1014,15 @@ impl eframe::App for App {
                 }
             }
         }
-        if self.player.as_ref().is_some_and(player::Player::finished)
-            && let Some(player) = self.player.take()
-            && !player.success()
-        {
-            self.notice =
-                "Windows could not play this recording. Check its format and installed codecs."
-                    .into();
-        }
-        if let Some(player) = &self.player {
-            player.show(ctx, &self.logo);
+        if let Some(player) = &mut self.player {
+            match player.poll(ctx, &self.logo) {
+                Ok(false) => {}
+                Ok(true) => self.player = None,
+                Err(_) => {
+                    self.player = None;
+                    self.notice = "Cannot play this recording. Check the file and restore the media folder from the installer or portable ZIP.".into();
+                }
+            }
         }
         chrome::titlebar(ctx, &self.logo, self.settings.engine);
         SidePanel::left("nav")

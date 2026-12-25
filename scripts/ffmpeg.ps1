@@ -11,7 +11,7 @@ if (!(Test-Path -LiteralPath $zip) -or (Get-FileHash $zip).Hash -ne $sha) {
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $archive = [IO.Compression.ZipFile]::OpenRead($zip)
 try {
-    foreach ($file in 'bin/ffmpeg.exe','LICENSE','README.txt') {
+    foreach ($file in 'bin/ffmpeg.exe','bin/ffplay.exe','LICENSE','README.txt') {
         $entry = $archive.GetEntry("$name/$file")
         if (!$entry) { throw "Missing FFmpeg file $file" }
         [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, "$root\$($entry.Name)", $true)

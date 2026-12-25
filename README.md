@@ -29,7 +29,7 @@ Record with a compatible AMD or NVIDIA GPU on Windows 11, or use your existing O
 1. Open the [latest release](https://github.com/Timmsy1998/RiftClips/releases/latest) and expand **Assets**.
    - **Installer** (recommended) — Run the file ending in `-windows-x64.exe` to install for your Windows account.
    - **Portable** — Extract the file ending in `-portable-x64.zip` and keep the `media` folder beside the app.
-2. Both packages include FFmpeg. The standalone `riftclips.exe` requires your own FFmpeg installation.
+2. Both packages include FFmpeg and FFplay. The standalone `riftclips.exe` requires your own FFmpeg installation and lacks the compatibility player without the matching `media` folder.
 3. Open **Settings** and use **Browse** to select folders or executables. Check that **Library** points to the folder where you want your clips saved. The default is `%USERPROFILE%\Videos\League of Legends`.
 
 ## Choose how to record
@@ -87,7 +87,8 @@ With Windows HDR enabled, Lightweight recording tone maps the game to SDR before
 ## Find and share clips
 
 - **Clips** groups recordings by local day and match start. Search by champion, queue or date. Champion portraits work offline. Dates and times are local.
-- Click a thumbnail to play in a separate RiftClips window. Drag the timeline to seek or use the left and right arrows to skip five seconds. Click the video or press **Space** to pause or resume. Adjust volume with the speaker slider, press **M** to mute or **F** for fullscreen. **Esc** leaves fullscreen or closes the player. Playback requires Windows Media Foundation and a compatible codec. Use **Folder** to open files in Explorer and **Refresh** after moving files.
+- Click a thumbnail to play in a separate RiftClips window. Drag the timeline to seek or use the left and right arrows to skip five seconds. Click the video or press **Space** to pause or resume. Adjust volume with the speaker slider, press **M** to mute or **F** for fullscreen. **Esc** leaves fullscreen or closes the player. If Windows cannot decode a recording, RiftClips automatically retries in the bundled FFplay window. Use **Space** to pause, arrow keys to seek, **F** for fullscreen and **Q** to close. No system codec installation is needed for this player.
+- Use **Folder** to open files in Explorer and **Refresh** after moving files.
 - **Copy for Discord** creates an MP4 in a local Discord subfolder and puts the file on your clipboard. Paste it into a chat when you’re ready. Check the first audio track for voice chat before sharing. RiftClips doesn’t post anything for you.
 - In **Settings**, choose a 10, 50 or 500 MB export limit. RiftClips tries lower resolutions if needed. Automatic preparation creates copies without changing your clipboard.
 
@@ -142,4 +143,4 @@ RiftClips isn't endorsed by Riot Games and doesn't reflect the views or opinions
 
 ### Bundled software
 
-RiftClips code is MIT licensed. The installer and portable ZIP include a separate, unmodified [FFmpeg 9.1 Essentials executable](https://github.com/GyanD/codexffmpeg/releases/tag/9.1) under GPLv3. See [FFmpeg source](https://github.com/FFmpeg/FFmpeg/tree/74e4393595), `media/LICENSE` and `media/README.txt` for the licence and build details.
+RiftClips code is MIT licensed. The installer and portable ZIP include separate, unmodified [FFmpeg and FFplay 9.1 Essentials executables](https://github.com/GyanD/codexffmpeg/releases/tag/9.1) under GPLv3. See [FFmpeg source](https://github.com/FFmpeg/FFmpeg/tree/74e4393595), `media/LICENSE` and `media/README.txt` for the licence and build details.

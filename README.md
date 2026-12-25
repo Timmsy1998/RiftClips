@@ -10,7 +10,7 @@ RiftClips automatically saves short videos of your League of Legends highlights 
 
 1. Open [GitHub Releases](https://github.com/Timmsy1998/RiftClips/releases). Under **Assets**, choose `RiftClips-<version>-windows-x64.exe` to install for your Windows account, or extract `RiftClips-<version>-portable-x64.zip` and keep its `media` folder beside the app. If no release is available, [build from source](CONTRIBUTING.md).
 2. Both packages include FFmpeg. The standalone `riftclips.exe` requires your own FFmpeg installation.
-3. Open **Settings** and check that **Library** points to the folder where you want your clips saved. The default is `%USERPROFILE%\Videos\League of Legends`.
+3. Open **Settings** and use **Browse** to select folders or executables. Check that **Library** points to the folder where you want your clips saved. The default is `%USERPROFILE%\Videos\League of Legends`.
 
 ## Choose how to record
 
@@ -41,7 +41,7 @@ The recorder targets 720p at 30 fps and 4 Mbps. It runs during detected matches 
 
 ## Save your first highlight
 
-1. With your game visible, click **Save test clip** in Settings. Wait about eight seconds, then open **Clips → Play**. Check the sound too.
+1. With your game visible, click **Save test clip** in Settings. Wait about eight seconds, then open **Clips** and click the **thumbnail**. Check the sound too.
 2. Open **Capture events**. Choose kills, multikills, deaths, assists or dragon and Baron steals. Set how many seconds to keep before and after each event. For example, 15 seconds before a kill and 5 seconds after gives you roughly 20 seconds of footage.
 3. In **Settings**, tick **Automatically capture League events** and click **Save settings**. Leave RiftClips running while you play. Closing the window normally keeps capture running in the system tray. Right-click the tray icon to reopen or quit.
 
@@ -49,8 +49,8 @@ The recorder targets 720p at 30 fps and 4 Mbps. It runs during detected matches 
 
 ## Find and share clips
 
-- **Clips** lets you search by champion, queue or date. Champion portraits work offline. Dates and times are local.
-- **Matches** groups clips by champion and estimated match start. Use **Folder** to open files in Explorer and **Refresh** after moving files.
+- **Clips** groups recordings by local day and match start. Search by champion, queue or date. Champion portraits work offline. Dates and times are local.
+- Click a thumbnail to play in a separate RiftClips window. Click the video or press **Space** to pause or resume, **M** to mute and **Esc** to close. Playback requires Windows Media Foundation and a compatible codec. Use **Folder** to open files in Explorer and **Refresh** after moving files.
 - **Copy for Discord** creates an MP4 in a local Discord subfolder and puts the file on your clipboard. Paste it into a chat when you’re ready. Check the first audio track for voice chat before sharing. RiftClips doesn’t post anything for you.
 - In **Settings**, choose a 10, 50 or 500 MB export limit. RiftClips tries lower resolutions if needed. Automatic preparation creates copies without changing your clipboard.
 

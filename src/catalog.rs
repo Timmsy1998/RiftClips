@@ -108,6 +108,7 @@ pub struct Details {
     pub match_name: String,
     pub queue: String,
     pub captured: String,
+    pub day: String,
     pub started: String,
     pub sort: Option<DateTime>,
 }
@@ -169,7 +170,12 @@ impl Details {
                 .map(format_time)
                 .or_else(|| clock.map(|c| c.to_string()))
                 .unwrap_or_default(),
-            started: start.map(format_time).unwrap_or_default(),
+            day: date
+                .map(|d| d.strftime("%A, %d %B %Y").to_string())
+                .unwrap_or_else(|| "Unknown date".into()),
+            started: start
+                .map(|t| t.strftime("%H:%M:%S").to_string())
+                .unwrap_or_default(),
             sort: captured.or(start),
         }
     }
@@ -198,6 +204,7 @@ mod tests {
             "00-01-03 - Kaisa - Kill",
         );
         assert_eq!(d.captured, "Fri, 01 Jan 2027    00:01:03");
+        assert_eq!(d.day, "Thursday, 31 December 2026");
         assert_eq!(d.queue, "Ranked Solo/Duo");
         assert_eq!(d.headline, "Kai'Sa   /   Kill");
         assert_eq!(

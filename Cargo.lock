@@ -2687,6 +2687,7 @@ dependencies = [
  "tungstenite",
  "walkdir",
  "wasapi",
+ "windows",
  "windows-sys 0.61.2",
 ]
 

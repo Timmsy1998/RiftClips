@@ -95,7 +95,7 @@ If the checks below don't help, [search existing issues](https://github.com/Timm
 | Test clip button is disabled | Save your recording choice first. |
 | Lightweight capture won’t start | Open a practice game and check your GPU drivers. Run `ffmpeg -hide_banner -h filter=gfxcapture` and `ffmpeg -hide_banner -encoders` from the FFmpeg folder in CMD. Look for `gfxcapture` and either `h264_amf` (AMD) or `h264_nvenc` (NVIDIA). |
 | OBS won’t connect | Open OBS, check that the WebSocket server is enabled, then import the settings again, save and check the connection. |
-| Ranked games appear as Classic | Set **League folder** and enable **Read exact queue from the local League client at match start** before your next match. Otherwise RiftClips uses the available game mode. Older clips may lack queue details. |
+| Ranked games appear as Classic | Set **League folder** and enable **Read exact queue from the local League client at match start** before your next match. Otherwise RiftClips uses the available game mode. Test clips use live match details when available, even with automatic clipping off. Date-only recordings appear under **Ungrouped clips** because no match details were saved. |
 | Disk space is running low | Check both your library and the OBS recording folder. OBS keeps full replays after RiftClips trims them. |
 
 ### Optional rank overlay

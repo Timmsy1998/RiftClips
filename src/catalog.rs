@@ -45,15 +45,18 @@ pub fn champion(s: &str) -> Option<&'static Champion> {
 }
 
 pub fn queue_id(data: &Value) -> Option<u64> {
-    if data["isCustomGame"] == true || data["queue"]["type"] == "CUSTOM" {
+    if data["isCustomGame"] == true
+        || data["queue"]["isCustomGame"] == true
+        || data["queue"]["type"] == "CUSTOM"
+    {
         return Some(0);
     }
-    data["queue"]["id"]
-        .as_u64()
-        .or_else(|| data["queueId"].as_u64())
+    [&data["queue"]["id"], &data["queueId"]]
+        .into_iter()
+        .find_map(|id| id.as_u64().or_else(|| id.as_str()?.parse().ok()))
 }
-pub fn token(data: &Value, client: Option<u64>) -> String {
-    if let Some(id) = queue_id(data).or(client) {
+pub fn token(data: &Value, client: impl FnOnce() -> Option<u64>) -> String {
+    if let Some(id) = queue_id(data).or_else(client) {
         return format!("Q{id}");
     }
     data["gameMode"]
@@ -67,6 +70,7 @@ pub fn token(data: &Value, client: Option<u64>) -> String {
 fn queue(s: &str) -> String {
     match s {
         "Q0" => "Custom game",
+        "Q313" => "Practice Tool",
         "Q400" => "Draft Pick",
         "Q420" => "Ranked Solo/Duo",
         "Q430" => "Blind Pick",
@@ -144,7 +148,8 @@ impl Details {
         };
         let portrait = champion(raw);
         let name = portrait.map_or(raw, |c| c.name.as_str());
-        let headline = if !name.is_empty()
+        let headline = if who != "Test"
+            && !name.is_empty()
             && (who.is_empty() || key(who) == key(raw) || champion(who).is_some())
         {
             format!("{name}   /   {event}")
@@ -156,16 +161,18 @@ impl Details {
             headline,
             match_name: if start.is_some() && !name.is_empty() {
                 name.into()
+            } else if start.is_none() && date.is_some() && group == stamp {
+                "Ungrouped clips".into()
             } else if group.is_empty() {
                 "Library".into()
             } else {
                 group.into()
             },
-            queue: queue(if start.is_some() {
-                fields.next().unwrap_or_default()
+            queue: if start.is_some() {
+                queue(fields.next().unwrap_or_default())
             } else {
-                ""
-            }),
+                String::new()
+            },
             captured: captured
                 .map(format_time)
                 .or_else(|| clock.map(|c| c.to_string()))
@@ -196,6 +203,14 @@ mod tests {
                 .name,
             "Wukong"
         );
+    }
+    #[test]
+    fn date_only_clips_do_not_claim_a_match() {
+        let d = Details::parse("2026-12-25", "14-00-00 - Test - Game capture");
+        assert_eq!(d.day, "Friday, 25 December 2026");
+        assert_eq!(d.match_name, "Ungrouped clips");
+        assert!(d.queue.is_empty());
+        assert_eq!(d.headline, "Test - Game capture");
     }
     #[test]
     fn local_midnight_and_legacy_names() {

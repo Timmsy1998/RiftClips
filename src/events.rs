@@ -135,13 +135,13 @@ pub struct Job {
     kind: usize,
 }
 impl Job {
-    pub fn test() -> Self {
+    pub fn test(folder: Option<String>, source: &str) -> Self {
         let now = Zoned::now();
         Self {
-            folder: now.strftime("%Y/%m/%d").to_string(),
-            title: format!("{} - Test - OBS", now.strftime("%H-%M-%S")),
+            folder: folder.unwrap_or_else(|| now.strftime("%Y/%m/%d").to_string()),
+            title: format!("{} - Test - {source}", now.strftime("%H-%M-%S")),
             length: 8,
-            due: Instant::now(),
+            due: Instant::now() + Duration::from_secs(8),
             at: Instant::now(),
             kind: 9,
         }
@@ -154,7 +154,46 @@ pub struct Tracker {
     folder: String,
     pub pending: Vec<Job>,
 }
+
+fn game_time(v: &Value) -> Option<f64> {
+    v["gameData"]["gameTime"]
+        .as_f64()
+        .filter(|t| (0.0..86400.).contains(t))
+}
+
+fn match_folder(
+    stamp: &Zoned,
+    game: f64,
+    champ: &str,
+    v: &Value,
+    s: &Settings,
+    lookup: impl FnOnce() -> Option<u64>,
+) -> Option<String> {
+    let start = stamp.checked_sub(Duration::from_secs_f64(game)).ok()?;
+    let token = crate::catalog::token(
+        &v["gameData"],
+        || if s.exact_queue { lookup() } else { None },
+    );
+    Some(format!(
+        "{} - {champ} - {token}",
+        start.strftime("%Y/%m/%d/%H-%M-%S")
+    ))
+}
+
+// Manual tests need match metadata without processing any automatic events.
+pub fn test_folder(
+    v: &Value,
+    s: &Settings,
+    lookup: impl FnOnce() -> Option<u64>,
+) -> Option<String> {
+    match_folder(&Zoned::now(), game_time(v)?, &player(v)?.0, v, s, lookup)
+}
+
 impl Tracker {
+    pub fn folder(&self) -> &str {
+        &self.folder
+    }
+
     pub fn update(
         &mut self,
         v: &Value,
@@ -163,21 +202,12 @@ impl Tracker {
         lookup: impl FnOnce() -> Option<u64>,
     ) -> Option<String> {
         let (champ, ids) = player(v)?;
-        let game = v["gameData"]["gameTime"].as_f64()?;
-        if !(0.0..86400.).contains(&game) {
-            return None;
-        }
+        let game = game_time(v)?;
         let events = v["events"]["Events"].as_array()?;
         let stamp = Zoned::now();
         if self.folder.is_empty() || game + 3. < self.game {
             *self = Self::default();
-            let start = stamp.checked_sub(Duration::from_secs_f64(game)).ok()?;
-            let token =
-                crate::catalog::token(&v["gameData"], if s.exact_queue { lookup() } else { None });
-            self.folder = format!(
-                "{} - {champ} - {token}",
-                start.strftime("%Y/%m/%d/%H-%M-%S")
-            );
+            self.folder = match_folder(&stamp, game, &champ, v, s, lookup)?;
             self.last = events
                 .iter()
                 .filter(|e| e["EventTime"].as_f64().is_some_and(|t| t < game - 2.))
@@ -264,6 +294,30 @@ mod tests {
             .update(&v, &s, Instant::now(), || panic!("duplicate lookup"))
             .unwrap();
         assert!(tracker.folder.ends_with("Wukong - Q440"));
+    }
+    #[test]
+    fn manual_test_uses_live_metadata_without_events() {
+        let mut v = json!({"activePlayer":{"riotId":"a"},"allPlayers":[{"riotId":"a","championName":"Jinx"}],"gameData":{"gameTime":40,"gameMode":"CLASSIC"}});
+        let mut s = Settings::default();
+        let folder = test_folder(&v, &s, || panic!("unauthorized lookup")).unwrap();
+        assert!(folder.ends_with("Jinx - CLASSIC"));
+        s.exact_queue = true;
+        let folder = test_folder(&v, &s, || Some(420)).unwrap();
+        for source in ["OBS", "Game capture"] {
+            let job = Job::test(Some(folder.clone()), source);
+            let d = crate::catalog::Details::parse(&job.folder.replace('/', "-"), &job.title);
+            assert_eq!(d.queue, "Ranked Solo/Duo");
+            assert_eq!(d.match_name, "Jinx");
+            assert_eq!(d.headline, format!("Test - {source}"));
+        }
+        v["gameData"]["queueId"] = json!("450");
+        assert!(
+            test_folder(&v, &s, || panic!("unnecessary lookup"))
+                .unwrap()
+                .ends_with("Jinx - Q450")
+        );
+        v["gameData"]["gameTime"] = json!(-1);
+        assert!(test_folder(&v, &s, || panic!()).is_none());
     }
     #[test]
     fn ambiguous_names_and_steals() {

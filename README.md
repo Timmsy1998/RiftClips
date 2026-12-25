@@ -60,7 +60,9 @@ The recorder targets 720p at 30 fps and 4 Mbps. It runs during detected matches 
 
 ### Optional OBS rank overlay
 
-Set **League folder**, enable **Show my rank in an OBS text source** and save. Click **Copy text file path**. In OBS, add a **Text (GDI+)** source, select **Read from file** and paste the path. The source shows Flex rank in Ranked Flex and Solo/Duo otherwise. If rank data is unavailable, the source stays blank.
+Set **League folder**, enable **Show my rank in OBS** and save. Click **Sample** for a preview with example data or **Live preview** to check your rank. In OBS, add a **Browser** source, set the size to **460 × 128** and paste `http://127.0.0.1:17846/rank`. Keep RiftClips and the League client running. Only one copy of RiftClips can serve the overlay at a time.
+
+Ranked Flex shows Flex rank. Other modes show Solo/Duo. The optional lobby average counts at least two ranked players with visible names during a game. RiftClips checks the client every ten seconds. Only display fields are available on the local browser endpoint. Anyone on this PC can read them while enabled. The display hides when rank data is unavailable. For a plain text source, use **Copy text file path** with **Text (GDI+) → Read from file**.
 
 ## Privacy and settings
 

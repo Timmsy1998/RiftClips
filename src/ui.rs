@@ -184,6 +184,7 @@ pub struct App {
     state: String,
     notice: String,
     rank: String,
+    overlay_ready: bool,
     logo: TextureHandle,
     sheets: HashMap<usize, TextureHandle>,
     tray: Option<TrayIcon>,
@@ -235,6 +236,7 @@ impl App {
                 String::new()
             },
             rank: String::new(),
+            overlay_ready: false,
             logo,
             sheets: HashMap::new(),
             tray,
@@ -485,8 +487,30 @@ impl App {
             "Read exact queue from the local League client at match start",
         );
         ui.add_space(8.);
-        ui.checkbox(&mut self.draft.rank, "Show my rank in an OBS text source");
+        ui.checkbox(
+            &mut self.draft.rank,
+            "Show my rank in OBS (460 \u{d7} 128 browser source)",
+        );
         if self.draft.rank {
+            ui.checkbox(
+                &mut self.draft.rank_avg,
+                "Include average rank of visible players during games",
+            );
+            ui.horizontal_wrapped(|ui| {
+                if ui.button("Copy browser URL").clicked() {
+                    ui.ctx().copy_text(crate::overlay::URL.to_owned());
+                }
+                ui.add_enabled_ui(self.settings.rank && self.overlay_ready, |ui| {
+                    if ui.button("Sample").clicked() {
+                        ui.ctx().open_url(OpenUrl::new_tab(
+                            crate::overlay::URL.replace("/rank", "/sample"),
+                        ));
+                    }
+                    if ui.button("Live preview").clicked() {
+                        ui.ctx().open_url(OpenUrl::new_tab(crate::overlay::URL));
+                    }
+                });
+            });
             ui.horizontal(|ui| {
                 if ui.button("Copy text file path").clicked() {
                     ui.ctx()
@@ -773,6 +797,7 @@ impl eframe::App for App {
                     self.loading = false;
                 }
                 Update::Rank(r) => self.rank = r,
+                Update::Overlay(ready) => self.overlay_ready = ready,
                 Update::State(s) => self.state = s,
                 Update::Library(c) => {
                     self.clips = c;

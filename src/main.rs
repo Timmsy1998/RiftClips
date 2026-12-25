@@ -7,6 +7,8 @@ mod events;
 mod league;
 mod media;
 mod obs;
+mod overlay;
+mod rank;
 mod replay;
 mod ui;
 mod worker;

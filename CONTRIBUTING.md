@@ -50,7 +50,8 @@ Current debug builds share one development profile across branches, with separat
 | main | Single instance lock, startup and native viewport |
 | ui | egui pages, tray, settings draft and thumbnail cache |
 | worker | Capture state, bounded work queues, rank polling and shutdown |
-| league | Local HTTPS, live snapshots, optional authenticated client rank |
+| league | Local HTTPS, live snapshots and League client access |
+| rank, overlay | Rank selection, visible-player averages and embedded OBS browser source |
 | events | Player identity, event classification, deduplication and timed jobs |
 | obs | OBS v5 authentication, requests and output events |
 | media | Library scan, FFmpeg, safe output naming and Explorer |

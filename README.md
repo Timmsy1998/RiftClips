@@ -17,7 +17,7 @@ RiftClips automatically saves short videos of your League of Legends highlights 
 | If you want… | Choose in Settings | What you need |
 | --- | --- | --- |
 | Game audio, voice chat or overlays | [OBS Replay Buffer](#obs-replay-buffer) | [OBS Studio](https://obsproject.com/download) with WebSocket v5 |
-| Silent video of the game window with low CPU use | [Lightweight / AMD or NVIDIA](#lightweight-recording) | A compatible AMD or NVIDIA GPU and FFmpeg with Windows Graphics Capture |
+| Game window and game audio with low CPU use | [Lightweight / AMD or NVIDIA](#lightweight-recording) | Windows 11 and a compatible AMD or NVIDIA GPU |
 
 ### OBS Replay Buffer
 
@@ -29,13 +29,13 @@ RiftClips automatically saves short videos of your League of Legends highlights 
 ### Lightweight recording
 
 1. Select **Lightweight / AMD** or **Lightweight / NVIDIA** to match your GPU, then click **Save settings**. You can leave OBS closed.
-2. Start a **Practice Tool** game. Wait until you can see your champion on the map. This recorder captures only the League game window and saves **silent video**.
+2. Start a **Practice Tool** game. Wait until you can see your champion on the map. Keep the game visible. RiftClips captures the League game window and sound from its process tree. It never switches to desktop audio or a microphone. In-game voice chat played by the game may still be audible.
 
 The recorder targets 720p at 30 fps and 4 Mbps. It runs during detected matches or tests and keeps up to 94 seconds or 64 MiB of compressed video in memory, plus overhead and pending saves. It saves clips without re-encoding. Leave **Prepare Discord copies automatically** off to reduce CPU use.
 
 ## Save your first highlight
 
-1. With your game visible, click **Save test clip** in Settings. Wait about eight seconds, then open **Clips → Play**. If you chose OBS, check the sound too.
+1. With your game visible, click **Save test clip** in Settings. Wait about eight seconds, then open **Clips → Play**. Check the sound too.
 2. Open **Capture events**. Choose kills, multikills, deaths, assists or dragon and Baron steals. Set how many seconds to keep before and after each event. For example, 15 seconds before a kill and 5 seconds after gives you roughly 20 seconds of footage.
 3. In **Settings**, tick **Automatically capture League events** and click **Save settings**. Leave RiftClips running while you play. Closing the window normally keeps capture running in the system tray. Right-click the tray icon to reopen or quit.
 

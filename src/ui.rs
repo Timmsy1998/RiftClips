@@ -408,7 +408,7 @@ impl App {
         if !obs {
             muted(
                 ui,
-                "League game window only   ·   720p / 30 fps   ·   Silent video   ·   Hardware H.264",
+                "League game window only   ·   720p / 30 fps   ·   Game audio   ·   Hardware H.264",
             );
         }
         ui.horizontal(|ui| {
@@ -528,7 +528,7 @@ impl App {
             } else if self.settings.engine == Engine::Obs {
                 "Tests use saved settings and record the current OBS scene and audio."
             } else {
-                "Tests use saved settings. Start a Practice Tool game to test silent capture."
+                "Tests use saved settings. Start a Practice Tool game to test game video and sound."
             },
         );
     }

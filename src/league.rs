@@ -30,8 +30,7 @@ pub fn live(http: &Client) -> Result<Value> {
     json(http.get("https://127.0.0.1:2999/liveclientdata/allgamedata"))
 }
 
-// OBS reads this plain text directly. No listener or session token in the overlay.
-pub fn rank(http: &Client, s: &Settings) -> Result<String> {
+fn lcu(http: &Client, s: &Settings, path: &str) -> Result<Value> {
     let lock = std::fs::read_to_string(s.league.join("lockfile"))?;
     let parts = lock.trim().split(':').collect::<Vec<_>>();
     ensure!(
@@ -39,20 +38,24 @@ pub fn rank(http: &Client, s: &Settings) -> Result<String> {
         "Invalid League lockfile"
     );
     let port = parts[2].parse::<u16>()?;
-    let get = |path: &str| {
-        json(
-            http.get(format!("https://127.0.0.1:{port}{path}"))
-                .basic_auth("riot", Some(parts[3])),
-        )
-    };
-    let session = get("/lol-gameflow/v1/session")?;
-    let flex = session["gameData"]["queue"]["id"] == 440 || session["gameData"]["queueId"] == 440;
+    json(
+        http.get(format!("https://127.0.0.1:{port}{path}"))
+            .basic_auth("riot", Some(parts[3])),
+    )
+}
+pub fn queue(http: &Client, s: &Settings) -> Result<u64> {
+    let session = lcu(http, s, "/lol-gameflow/v1/session")?;
+    crate::catalog::queue_id(&session["gameData"]).context("No queue")
+}
+// OBS reads this plain text directly. No listener or session token in the overlay.
+pub fn rank(http: &Client, s: &Settings) -> Result<String> {
+    let flex = queue(http, s)? == 440;
     let (key, label) = if flex {
         ("RANKED_FLEX_SR", "Flex")
     } else {
         ("RANKED_SOLO_5x5", "Solo/Duo")
     };
-    let stats = get("/lol-ranked/v1/current-ranked-stats")?;
+    let stats = lcu(http, s, "/lol-ranked/v1/current-ranked-stats")?;
     let q = stats["queueMap"]
         .get(key)
         .or_else(|| {

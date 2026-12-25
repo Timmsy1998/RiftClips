@@ -1,8 +1,9 @@
 use crate::{
-    config::{self, Settings},
+    config::{self, Engine, Settings},
     events::{Job, Tracker},
     league, media,
     obs::Obs,
+    replay::{Recorder, Snapshot},
 };
 use anyhow::{Context, Result};
 use std::{
@@ -18,8 +19,12 @@ pub enum Task {
     Check,
     Quit,
 }
+pub enum Source {
+    Obs(PathBuf),
+    Game(Snapshot),
+}
 pub enum Work {
-    Trim(PathBuf, Job, Settings),
+    Trim(Source, Job, Settings),
     Export(PathBuf, Settings),
     Scan(PathBuf),
 }
@@ -81,8 +86,12 @@ fn process(job: Work, ui: &Ui) -> Result<()> {
     let root = match job {
         Work::Scan(root) => root,
         Work::Trim(raw, job, s) => {
-            let clip = media::trim(&s, &raw, &job)
-                .context("Trim failed. The original is in the OBS recording folder.")?;
+            let clip = match raw {
+                Source::Obs(path) => media::trim(&s, &path, &job)
+                    .context("Trim failed. The original is in the OBS recording folder.")?,
+                Source::Game(snapshot) => media::save_replay(&s, snapshot, &job)
+                    .context("Cannot save game replay. Check FFmpeg and free space.")?,
+            };
             let _ = ui.send(Update::Notice(format!("Saved {}", job.title)));
             if s.auto_export
                 && let Err(e) = media::export(&s, &clip)
@@ -143,7 +152,7 @@ fn rank_loop(rx: Receiver<Settings>, ui: Ui) {
 
 fn save(port: u16, job: Job, work: &SyncSender<Work>, s: &Settings) -> Result<()> {
     let path = Obs::connect(port)?.save()?;
-    work.try_send(Work::Trim(path, job, s.clone()))
+    work.try_send(Work::Trim(Source::Obs(path), job, s.clone()))
         .map_err(|_| anyhow::anyhow!("Queue full. Replay kept in OBS folder."))
 }
 fn stop(owned: &mut Option<Obs>, ui: &Ui) {
@@ -156,6 +165,46 @@ fn stop(owned: &mut Option<Obs>, ui: &Ui) {
     }
 }
 
+fn game_capture(
+    recorder: &mut Option<Recorder>,
+    tracker: &mut Tracker,
+    test: &mut Option<Instant>,
+    work: &SyncSender<Work>,
+    s: &Settings,
+    ui: &Ui,
+) -> Result<bool> {
+    let rec = match recorder {
+        Some(r) => r,
+        None => recorder.insert(Recorder::start(s)?),
+    };
+    let status = rec.ready();
+    if matches!(status, Ok(false)) {
+        return Ok(false);
+    }
+    if status.is_ok() && test.take().is_some() {
+        let mut job = Job::test();
+        job.title = job.title.replace(" - OBS", " - Game capture");
+        job.due = Instant::now() + Duration::from_secs(8);
+        tracker.pending.push(job);
+    }
+    // Save partial tails when the game closes before post-roll completes.
+    while let Some(i) = tracker
+        .pending
+        .iter()
+        .position(|j| status.is_err() || j.due <= Instant::now())
+    {
+        let job = tracker.pending.remove(i);
+        let result = rec.snapshot(job.length).and_then(|data| {
+            work.try_send(Work::Trim(Source::Game(data), job, s.clone()))
+                .map_err(|_| anyhow::anyhow!("Media queue full"))
+        });
+        if let Err(err) = result {
+            let _ = ui.send(Update::Notice(format!("Save failed. {err}")));
+        }
+    }
+    status
+}
+
 fn capture(
     mut s: Settings,
     rx: Receiver<Task>,
@@ -166,6 +215,8 @@ fn capture(
     let http = league::client()?;
     let mut tracker = Tracker::default();
     let mut owned = None;
+    let mut recorder = None;
+    let mut retry = Instant::now();
     let mut ready = false;
     let mut checked = Instant::now();
     let mut last_seen = None;
@@ -178,6 +229,8 @@ fn capture(
             Ok(Task::Quit) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
             Ok(Task::Configure(next)) => {
                 stop(&mut owned, ui);
+                recorder = None;
+                retry = Instant::now();
                 tracker = Tracker::default();
                 last_seen = None;
                 launched = false;
@@ -207,7 +260,7 @@ fn capture(
         let champ = if s.automatic {
             league::live(&http)
                 .ok()
-                .and_then(|v| tracker.update(&v, &s, now))
+                .and_then(|v| tracker.update(&v, &s, now, || league::queue(&http, &s).ok()))
         } else {
             None
         };
@@ -216,10 +269,43 @@ fn capture(
         }
         if test.is_some_and(|t| now >= t) {
             test = None;
-            let _ = ui.send(Update::Notice("Test timed out. Check OBS settings.".into()));
+            let _ = ui.send(Update::Notice(
+                "Test timed out. Check capture settings.".into(),
+            ));
         }
         let playing = last_seen.is_some_and(|t| now.duration_since(t) < Duration::from_secs(15));
-        let state = if playing || test.is_some() || !tracker.pending.is_empty() {
+        let active = playing || test.is_some() || !tracker.pending.is_empty();
+        let state = if active && s.engine != Engine::Obs {
+            // Events from a gap cannot be recovered by the next encoder.
+            if recorder.is_none() && !tracker.pending.is_empty() {
+                tracker.pending.clear();
+                let _ = ui.send(Update::Notice(
+                    "Skipped an event while game capture was unavailable.".into(),
+                ));
+            }
+            if now < retry {
+                continue;
+            }
+            let status = game_capture(&mut recorder, &mut tracker, &mut test, &work, &s, ui);
+            match status {
+                Ok(true) => format!("{}  /  Buffer active", champ.as_deref().unwrap_or("Game")),
+                Ok(false) => "Starting game capture".into(),
+                Err(err) => {
+                    recorder = None;
+                    retry = now + Duration::from_secs(12);
+                    if test.take().is_some() {
+                        let _ = ui.send(Update::Notice(format!("Test failed. {err}")));
+                    }
+                    if !tracker.pending.is_empty() {
+                        tracker.pending.clear();
+                        let _ = ui.send(Update::Notice(
+                            "Game capture unavailable. Pending clips could not be saved.".into(),
+                        ));
+                    }
+                    err.to_string()
+                }
+            }
+        } else if active {
             if ready && checked.elapsed() >= Duration::from_secs(5) {
                 checked = now;
                 ready = match &mut owned {
@@ -286,6 +372,7 @@ fn capture(
             }
         } else {
             stop(&mut owned, ui);
+            recorder = None;
             ready = false;
             launched = false;
             tracker = Tracker::default();

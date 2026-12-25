@@ -1,9 +1,11 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+mod catalog;
 mod config;
 mod events;
 mod league;
 mod media;
 mod obs;
+mod replay;
 mod ui;
 mod worker;
 
@@ -18,7 +20,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/mark.png"))?;
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
-            .with_title("RiftClips")
+            .with_title(if cfg!(debug_assertions) {
+                "RiftClips Dev"
+            } else {
+                "RiftClips"
+            })
+            .with_decorations(false)
             .with_icon(icon.clone())
             .with_inner_size([1050., 700.])
             .with_min_inner_size([860., 560.]),

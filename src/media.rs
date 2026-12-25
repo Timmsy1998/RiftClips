@@ -13,6 +13,7 @@ use std::{
 use tempfile::NamedTempFile;
 
 pub struct Clip {
+    pub details: crate::catalog::Details,
     pub file: PathBuf,
     pub title: String,
     pub group: String,
@@ -45,22 +46,27 @@ pub fn scan(root: &Path) -> Result<Vec<Clip>> {
         } else {
             parent
         };
+        let group = group
+            .strip_prefix(root)?
+            .to_string_lossy()
+            .replace('\\', "-");
+        let title = p
+            .file_stem()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
         clips.push(Clip {
+            details: crate::catalog::Details::parse(&group, &title),
+            group,
+            title,
             file: p.to_owned(),
-            title: p
-                .file_stem()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .into_owned(),
             bytes: e.metadata()?.len(),
             export,
-            group: group
-                .strip_prefix(root)?
-                .to_string_lossy()
-                .replace('\\', "-"),
         });
     }
-    clips.sort_by(|a, b| (&b.group, &b.title).cmp(&(&a.group, &a.title)));
+    clips.sort_by(|a, b| {
+        (&b.group, b.details.sort, &b.title).cmp(&(&a.group, a.details.sort, &a.title))
+    });
     Ok(clips)
 }
 
@@ -106,7 +112,11 @@ fn run(
             "-protocol_whitelist",
             "file",
             "-format_whitelist",
-            "matroska,webm,mov,mp4,m4a,3gp,3g2,mj2",
+            if input == ["-f", "mpegts"] {
+                "mpegts"
+            } else {
+                "matroska,webm,mov,mp4,m4a,3gp,3g2,mj2"
+            },
         ])
         .args(input)
         .arg("-i")
@@ -137,6 +147,15 @@ fn run(
 }
 
 pub fn trim(s: &Settings, src: &Path, job: &Job) -> Result<PathBuf> {
+    remux(s, src, job, &["-sseof", &format!("-{}", job.length)])
+}
+pub fn save_replay(s: &Settings, snap: crate::replay::Snapshot, job: &Job) -> Result<PathBuf> {
+    let mut raw = NamedTempFile::new()?;
+    snap.write(&mut raw)?;
+    drop(snap);
+    remux(s, raw.path(), job, &["-f", "mpegts"])
+}
+fn remux(s: &Settings, src: &Path, job: &Job, input: &[&str]) -> Result<PathBuf> {
     let dir = s.library.join(&job.folder);
     fs::create_dir_all(&dir)?;
     let tmp = NamedTempFile::new_in(&dir)?;
@@ -144,7 +163,7 @@ pub fn trim(s: &Settings, src: &Path, job: &Job) -> Result<PathBuf> {
         s,
         src,
         &tmp,
-        &["-sseof", &format!("-{}", job.length)],
+        input,
         &[
             "-map", "0:v:0", "-map", "0:a?", "-c", "copy", "-f", "matroska",
         ],

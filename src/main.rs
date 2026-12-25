@@ -14,6 +14,12 @@ mod ui;
 mod updater;
 mod worker;
 
+const TITLE: &str = if cfg!(debug_assertions) {
+    "RiftClips Dev"
+} else {
+    "RiftClips"
+};
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let dir = config::data();
     std::fs::create_dir_all(&dir)?;
@@ -28,11 +34,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/mark.png"))?;
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
-            .with_title(if cfg!(debug_assertions) {
-                "RiftClips Dev"
-            } else {
-                "RiftClips"
-            })
+            .with_title(TITLE)
             .with_decorations(false)
             .with_icon(icon.clone())
             .with_inner_size([1050., 700.])

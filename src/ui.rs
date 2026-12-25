@@ -89,22 +89,30 @@ fn tray(ctx: &Context, icon: &IconData) -> anyhow::Result<TrayIcon> {
     let open_id = open.id().clone();
     let quit_id = quit.id().clone();
     MenuEvent::set_event_handler(Some(std::sync::Arc::new(move |event: MenuEvent| {
-        if event.id == open_id {
-            ctx.send_viewport_cmd(ViewportCommand::Visible(true));
-            ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
-            ctx.send_viewport_cmd(ViewportCommand::Focus);
-        } else if event.id == quit_id {
-            ctx.data_mut(|d| d.insert_temp(Id::new("quit"), true));
-            ctx.send_viewport_cmd(ViewportCommand::Visible(true));
-            ctx.send_viewport_cmd(ViewportCommand::Close);
+        let quit = event.id == quit_id;
+        if !quit && event.id != open_id {
+            return;
         }
+        if quit {
+            ctx.data_mut(|d| d.insert_temp(Id::new("quit"), true));
+        }
+        if native::tray_action(quit).is_err() {
+            for cmd in [
+                ViewportCommand::Visible(true),
+                ViewportCommand::Minimized(false),
+                if quit {
+                    ViewportCommand::Close
+                } else {
+                    ViewportCommand::Focus
+                },
+            ] {
+                ctx.send_viewport_cmd_to(ViewportId::ROOT, cmd);
+            }
+        }
+        ctx.request_repaint_of(ViewportId::ROOT);
     })));
     Ok(TrayIconBuilder::new()
-        .with_tooltip(if cfg!(debug_assertions) {
-            "RiftClips Dev"
-        } else {
-            "RiftClips"
-        })
+        .with_tooltip(crate::TITLE)
         .with_icon(tray_icon::Icon::from_rgba(
             icon.rgba.clone(),
             icon.width,

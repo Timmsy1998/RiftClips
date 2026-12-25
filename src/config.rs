@@ -43,8 +43,13 @@ impl Default for Settings {
             .find(|p| p.is_file())
             .unwrap_or_default();
         Self {
-            library: PathBuf::from(env::var_os("USERPROFILE").unwrap_or_default())
-                .join(r"Videos\League of Legends"),
+            library: PathBuf::from(env::var_os("USERPROFILE").unwrap_or_default()).join(
+                if cfg!(debug_assertions) {
+                    r"Videos\RiftClips Dev"
+                } else {
+                    r"Videos\League of Legends"
+                },
+            ),
             ffmpeg,
             obs: r"C:\Program Files\obs-studio\bin\64bit\obs64.exe".into(),
             league: r"C:\Riot Games\League of Legends".into(),

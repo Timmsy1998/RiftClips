@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod catalog;
 mod config;
+mod development;
 mod events;
 mod league;
 mod media;
@@ -14,6 +15,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     std::fs::create_dir_all(&dir)?;
     let lock = std::fs::File::create(dir.join("app.lock"))?;
     if lock.try_lock().is_err() {
+        if cfg!(debug_assertions) {
+            return Err("RiftClips Dev is already running. Quit it from the tray first.".into());
+        }
         return Ok(());
     }
     let settings = config::Settings::load()?;

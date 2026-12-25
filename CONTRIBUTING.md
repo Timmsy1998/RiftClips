@@ -34,6 +34,15 @@ Stage explicit paths and review `git diff --cached`. Use a Conventional Commit s
 
 Hooks check whitespace, common private file names, formatting and commit subjects. Pre-push blocks writes to master/main and runs Clippy and fast tests. Hooks are local guardrails. CI runs the full checks and builds an installer. See [repository rules](RELEASING.md).
 
+## Preview your local branch
+
+1. Check out the branch in Git and save your edits. Review the checkout, including Cargo configuration and build scripts, before running it. Use a standard Windows account.
+2. In an installed or release build, open **Settings → Developer tools**. Paste the absolute path to the repository root, then choose **Check branch**. Linked worktrees are supported. A detached HEAD needs a local branch.
+3. Confirm the branch and choose **Open development build**. Leave the checkout on that branch while Cargo builds. The launcher runs `cargo run --locked --bin riftclips` in that folder without fetching, switching branches or creating commits. The first build can take several minutes.
+4. Look for **Development** and the branch name in the sidebar. Use **Quit RiftClips** in the development window or tray before rebuilding. Closing the window can leave it running. If the build fails, repeat the Cargo command in a terminal for diagnostics.
+
+Current debug builds share one development profile across branches, with separate settings, OBS credential and app lock. New profiles default to `%USERPROFILE%\Videos\RiftClips Dev`. Check the saved library path before testing, and keep automatic capture off in the installed app while testing OBS. Older checkouts control their own settings and may use the production profile. You can also run the Cargo command directly without installing RiftClips.
+
 ## Where to change things
 
 | Module | Responsibility |

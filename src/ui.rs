@@ -99,7 +99,11 @@ fn tray(ctx: &Context, icon: &IconData) -> anyhow::Result<TrayIcon> {
         }
     })));
     Ok(TrayIconBuilder::new()
-        .with_tooltip("RiftClips")
+        .with_tooltip(if cfg!(debug_assertions) {
+            "RiftClips Dev"
+        } else {
+            "RiftClips"
+        })
         .with_icon(tray_icon::Icon::from_rgba(
             icon.rgba.clone(),
             icon.width,
@@ -171,6 +175,7 @@ impl Thumbs {
 }
 
 pub struct App {
+    development: crate::development::Launcher,
     workers: Option<Workers>,
     page: Page,
     settings: Settings,
@@ -217,6 +222,7 @@ impl App {
         let workers = Workers::start(settings.clone());
         let tray = tray(ctx, &icon).ok();
         let mut app = Self {
+            development: crate::development::Launcher::new(),
             workers: Some(workers),
             page: Page::Clips,
             draft: settings.clone(),
@@ -358,6 +364,12 @@ impl App {
             if ui.button("Quit RiftClips").clicked() {
                 ui.ctx().data_mut(|d| d.insert_temp(Id::new("quit"), true));
                 ui.ctx().send_viewport_cmd(ViewportCommand::Close);
+            }
+            if cfg!(debug_assertions) {
+                if let Some(name) = &self.development.branch {
+                    ui.add(Label::new(name).truncate()).on_hover_text(name);
+                }
+                ui.label(RichText::new("Development").strong().color(GREEN));
             }
             ui.add_space(6.);
             muted(
@@ -809,7 +821,10 @@ impl eframe::App for App {
                         ScrollArea::vertical().show(ui, |ui| self.events(ui));
                     }
                     Page::Settings => {
-                        ScrollArea::vertical().show(ui, |ui| self.settings(ui));
+                        ScrollArea::vertical().show(ui, |ui| {
+                            self.settings(ui);
+                            self.development.show(ui);
+                        });
                     }
                     _ => self.gallery(ui),
                 }

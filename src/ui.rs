@@ -526,6 +526,10 @@ impl App {
         }
         ui.horizontal(|ui| {
             if !obs {
+                ui.checkbox(&mut self.draft.force_hdr, "Force HDR tone mapping")
+                    .on_hover_text(
+                        "Use only when Windows HDR is on and automatic detection fails.",
+                    );
                 ui.checkbox(&mut self.draft.full_match, "Record full matches");
                 if self.draft.full_match {
                     ui.checkbox(&mut self.draft.match_clips, "Save event clips too");

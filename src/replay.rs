@@ -229,7 +229,8 @@ fn video_filter(
             "[game];[game][{index}:v]overlay=x=12:y=H-h-12:format=rgb"
         ));
     }
-    source.push_str(",format=nv12[out]");
+    // Convert RGB using the same SDR matrix and range we signal to both hardware encoders.
+    source.push_str(",scale=out_color_matrix=bt709:out_range=tv,format=nv12[out]");
     source
 }
 
@@ -269,7 +270,7 @@ impl Recorder {
             "-i",
             "pipe:0",
         ]);
-        let (filter, hdr) = if let Some(white) = hdr::white_level(game.hwnd) {
+        let (filter, hdr) = if let Some(white) = hdr::white_level(game.hwnd, s.force_hdr) {
             let writer = hdr::video_input(&mut cmd)?;
             let filter = video_filter(&mut cmd, "[1:v]format=bgra".into(), 2, badge);
             (filter, Some((white, writer)))
@@ -295,6 +296,16 @@ impl Recorder {
                 "-c:v",
             ])
             .args(encoder)
+            .args([
+                "-colorspace",
+                "bt709",
+                "-color_primaries",
+                "bt709",
+                "-color_trc",
+                "bt709",
+                "-color_range",
+                "tv",
+            ])
             .args([
                 "-b:v",
                 "4M",

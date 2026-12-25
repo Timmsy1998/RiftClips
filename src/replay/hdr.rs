@@ -3,8 +3,36 @@ use super::*;
 use std::io::{self, PipeWriter};
 use windows_sys::Win32::{Devices::Display::*, Graphics::Gdi::*};
 
+// Windows SDK 26100, wingdi.h. The current windows-sys bindings only
+// include the legacy query, which cannot distinguish wide gamut from HDR.
+#[repr(C)]
+#[derive(Default)]
+struct ColorInfo2 {
+    header: DISPLAYCONFIG_DEVICE_INFO_HEADER,
+    flags: u32,
+    encoding: i32,
+    bits: u32,
+    active_mode: i32,
+}
+
+fn hdr_enabled(mode: Option<i32>, legacy: bool) -> bool {
+    const HDR: i32 = 2;
+    mode.map_or(legacy, |m| m == HDR)
+}
+
+fn reference_white(level: Option<u32>) -> f32 {
+    // Use 200 nits when an HDR target has no usable brightness report.
+    level
+        .filter(|n| *n >= 1000)
+        .map_or(2.5, |n| n as f32 / 1000.)
+}
+
+pub(super) fn white_level(hwnd: usize, force: bool) -> Option<f32> {
+    display_white(hwnd, force).or_else(|| force.then(|| reference_white(None)))
+}
+
 /// Windows expresses SDR white in thousandths of one scRGB unit (80 nits).
-pub(super) fn white_level(hwnd: usize) -> Option<f32> {
+fn display_white(hwnd: usize, force: bool) -> Option<f32> {
     let mut monitor = MONITORINFOEXW::default();
     monitor.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
     let (mut paths, mut modes) = (0, 0);
@@ -54,9 +82,19 @@ pub(super) fn white_level(hwnd: usize) -> Option<f32> {
             color.header.adapterId = path.targetInfo.adapterId;
             color.header.id = path.targetInfo.id;
             const ADVANCED_COLOR_ENABLED: u32 = 2;
-            if DisplayConfigGetDeviceInfo(&mut color.header) != 0
-                || color.Anonymous.value & ADVANCED_COLOR_ENABLED == 0
-            {
+            let mut current = ColorInfo2 {
+                header: color.header,
+                ..Default::default()
+            };
+            const GET_ADVANCED_COLOR_INFO_2: i32 = 15;
+            current.header.r#type = GET_ADVANCED_COLOR_INFO_2;
+            current.header.size = size_of_val(&current) as u32;
+            let mode = (DisplayConfigGetDeviceInfo(&mut current.header) == 0)
+                .then_some(current.active_mode);
+            let legacy = mode.is_none()
+                && DisplayConfigGetDeviceInfo(&mut color.header) == 0
+                && color.Anonymous.value & ADVANCED_COLOR_ENABLED != 0;
+            if !force && !hdr_enabled(mode, legacy) {
                 continue;
             }
             let mut white = DISPLAYCONFIG_SDR_WHITE_LEVEL {
@@ -65,9 +103,9 @@ pub(super) fn white_level(hwnd: usize) -> Option<f32> {
             };
             white.header.r#type = DISPLAYCONFIG_DEVICE_INFO_GET_SDR_WHITE_LEVEL;
             white.header.size = size_of_val(&white) as u32;
-            if DisplayConfigGetDeviceInfo(&mut white.header) == 0 && white.SDRWhiteLevel >= 1000 {
-                return Some(white.SDRWhiteLevel as f32 / 1000.0);
-            }
+            let level =
+                (DisplayConfigGetDeviceInfo(&mut white.header) == 0).then_some(white.SDRWhiteLevel);
+            return Some(reference_white(level));
         }
     }
     None
@@ -199,6 +237,19 @@ impl Drop for Capture {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn detect_active_hdr_and_keep_mapping_without_white_report() {
+        assert!(hdr_enabled(Some(2), false));
+        assert!(!hdr_enabled(Some(1), true));
+        assert!(!hdr_enabled(Some(0), true));
+        assert!(hdr_enabled(None, true));
+        assert!(!hdr_enabled(None, false));
+        assert_eq!(reference_white(Some(1750)), 1.75);
+        assert_eq!(reference_white(Some(0)), 2.5);
+        assert_eq!(white_level(0, true), Some(2.5));
+        assert_eq!(white_level(0, false), None);
+    }
 
     #[test]
     fn normalize_scrgb_and_preserve_highlights() {

@@ -8,9 +8,9 @@ RiftClips automatically saves short videos of your League of Legends highlights 
 
 ## Install RiftClips
 
-1. Open [GitHub Releases](https://github.com/Timmsy1998/RiftClips/releases). Under **Assets**, choose `RiftClips-<version>-windows-x64.exe` to install for your Windows account, or `riftclips.exe` to run without installing. If there’s no release listed yet, you can [build the preview from source](CONTRIBUTING.md).
-2. Download a [Windows build of FFmpeg](https://ffmpeg.org/download.html#build-windows) with H.264 (libx264) and AAC support. Extract it to a folder you’ll keep. Look for `ffmpeg.exe` inside the `bin` folder.
-3. Open RiftClips → **Settings**. Check that **FFmpeg** points to that file and **Library** points to the folder where you want your clips saved. The default is `%USERPROFILE%\Videos\League of Legends`.
+1. Open [GitHub Releases](https://github.com/Timmsy1998/RiftClips/releases). Under **Assets**, choose `RiftClips-<version>-windows-x64.exe` to install for your Windows account, or extract `RiftClips-<version>-portable-x64.zip` and keep its `media` folder beside the app. If no release is available, [build from source](CONTRIBUTING.md).
+2. Both packages include FFmpeg. The standalone `riftclips.exe` requires your own FFmpeg installation.
+3. Open **Settings** and check that **Library** points to the folder where you want your clips saved. The default is `%USERPROFILE%\Videos\League of Legends`.
 
 ## Choose how to record
 
@@ -77,3 +77,7 @@ See [building and contributing](CONTRIBUTING.md), [packaging and releases](RELEA
 Original RiftClips code and artwork are under [MIT](LICENSE). Third-party software retains its own licences. The bundled [Riot CA certificate](https://static.developer.riotgames.com/docs/lol/riotgames.pem) is used for [local League API verification](https://developer.riotgames.com/docs/lol#game-client-api). Champion names and portraits from [Data Dragon](https://developer.riotgames.com/docs/lol#data-dragon) and [queue data](https://static.developer.riotgames.com/docs/lol/queues.json) belong to Riot Games and are excluded from the MIT licence.
 
 RiftClips isn't endorsed by Riot Games and doesn't reflect the views or opinions of Riot Games or anyone officially involved in producing or managing Riot Games properties. Riot Games, and all associated properties are trademarks or registered trademarks of Riot Games, Inc. OBS and Discord do not endorse RiftClips.
+
+### Bundled software
+
+RiftClips code is MIT licensed. The installer and portable ZIP include a separate, unmodified [FFmpeg 9.1 Essentials executable](https://github.com/GyanD/codexffmpeg/releases/tag/9.1) under GPLv3. See [FFmpeg source](https://github.com/FFmpeg/FFmpeg/tree/74e4393595), `media/LICENSE` and `media/README.txt` for the licence and build details.

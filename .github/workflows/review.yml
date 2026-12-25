@@ -10,6 +10,9 @@ permissions: {}
 
 jobs:
   preview:
+    concurrency:
+      group: preview-${{ github.event.pull_request.number || github.run_id }}
+      cancel-in-progress: true
     if: github.event_name == 'pull_request' && !github.event.repository.private
     runs-on: ubuntu-latest
     timeout-minutes: 5

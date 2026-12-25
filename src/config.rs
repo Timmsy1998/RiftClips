@@ -6,6 +6,18 @@ use std::{
     path::{Path, PathBuf},
 };
 
+const PROFILE: &str = if cfg!(debug_assertions) {
+    "RiftClips-Rust-Dev"
+} else {
+    "RiftClips-Rust"
+};
+#[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Engine {
+    #[default]
+    Obs,
+    Amd,
+    Nvidia,
+}
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -16,6 +28,8 @@ pub struct Settings {
     pub port: u16,
     pub automatic: bool,
     pub rank: bool,
+    pub exact_queue: bool,
+    pub engine: Engine,
     pub auto_export: bool,
     pub cap: u32,
     pub rules: std::collections::BTreeMap<String, Rule>,
@@ -37,6 +51,8 @@ impl Default for Settings {
             port: 4455,
             automatic: false,
             rank: false,
+            exact_queue: false,
+            engine: Engine::Obs,
             auto_export: false,
             cap: 10,
             rules: defaults(),
@@ -45,8 +61,7 @@ impl Default for Settings {
 }
 
 pub fn data() -> PathBuf {
-    PathBuf::from(env::var_os("LOCALAPPDATA").expect("Windows Local AppData"))
-        .join("RiftClips-Rust")
+    PathBuf::from(env::var_os("LOCALAPPDATA").expect("Windows Local AppData")).join(PROFILE)
 }
 
 pub fn local(p: &Path) -> bool {
@@ -69,7 +84,7 @@ pub fn write(name: &str, bytes: &[u8]) -> Result<()> {
 }
 
 pub fn credential() -> Result<keyring::Entry> {
-    Ok(keyring::Entry::new("RiftClips-Rust", "OBS")?)
+    Ok(keyring::Entry::new(PROFILE, "OBS")?)
 }
 
 pub fn import() -> Result<(u16, String)> {
@@ -119,7 +134,10 @@ impl Settings {
                 "Use a local path to {exe}"
             );
         }
-        ensure!(!self.rank || local(&self.league), "Check League folder");
+        ensure!(
+            !(self.rank || self.exact_queue) || local(&self.league),
+            "Check League folder"
+        );
         ensure!(
             self.rules.values().all(|r| r.before <= 75
                 && r.after <= 30
@@ -132,13 +150,13 @@ impl Settings {
         self.validate()?;
         if self.automatic {
             ensure!(self.ffmpeg.is_file(), "Set the FFmpeg executable first");
-            if password.is_empty() {
+            if self.engine == Engine::Obs && password.is_empty() {
                 credential()?
                     .get_password()
                     .context("Enter an OBS password")?;
             }
         }
-        if !password.is_empty() {
+        if self.engine == Engine::Obs && !password.is_empty() {
             credential()?
                 .set_password(password)
                 .context("Cannot save OBS credential")?;

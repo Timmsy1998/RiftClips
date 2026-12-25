@@ -11,8 +11,14 @@ git switch master
 git pull --ff-only
 git config --local core.hooksPath .githooks
 git switch -c feat/assist-window
-cargo run --locked
+./dev.cmd
 ```
+
+Debug builds use a separate profile but share the default video library. When testing capture, quit the installed app, use a separate library folder and verify a test clip in each supported mode on available hardware. Check CPU, GPU video encode and memory in Task Manager during a game and after leaving it. Record the GPU model and FFmpeg version with results.
+
+### Updating champion art and queues
+
+Run `./scripts/portraits.ps1 -Patch 16.24.1` with the desired Data Dragon version. Check the generated roster and all six sprite sheets together, review any layout changes in `src/catalog.rs` and run the catalog tests. Update queue labels against [Riot's queue list](https://static.developer.riotgames.com/docs/lol/queues.json). Keep unknown modes distinguishable from ranked queues.
 
 Use short-lived branches such as feat/assist-window, fix/obs-reconnect or docs/setup. Keep one purpose per pull request. Commit Cargo.lock with dependency changes and review new packages, licences and build scripts.
 

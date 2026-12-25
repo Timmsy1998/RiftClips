@@ -31,6 +31,7 @@ const WHITE: Color32 = Color32::from_rgb(238, 241, 244);
 #[derive(Clone, Copy, PartialEq)]
 enum Page {
     Clips,
+    Matches,
     Events,
     Settings,
 }
@@ -38,6 +39,7 @@ impl Page {
     fn title(self) -> &'static str {
         match self {
             Self::Clips => "Clips",
+            Self::Matches => "Full matches",
             Self::Events => "Capture events",
             Self::Settings => "Settings",
         }
@@ -285,7 +287,7 @@ impl App {
     }
     fn sidebar(&mut self, ui: &mut Ui) {
         ui.add_space(6.);
-        for page in [Page::Clips, Page::Events, Page::Settings] {
+        for page in [Page::Clips, Page::Matches, Page::Events, Page::Settings] {
             if page == Page::Events {
                 ui.add_space(8.);
                 ui.separator();
@@ -321,6 +323,19 @@ impl App {
                             );
                         }
                     }
+                }
+                Page::Matches => {
+                    p.rect_stroke(
+                        Rect::from_center_size(c, vec2(18., 14.)),
+                        2,
+                        pen,
+                        StrokeKind::Middle,
+                    );
+                    p.add(Shape::convex_polygon(
+                        vec![c + vec2(-2., -3.5), c + vec2(4., 0.), c + vec2(-2., 3.5)],
+                        color,
+                        Stroke::NONE,
+                    ));
                 }
                 Page::Events => {
                     p.circle_stroke(c, 8., pen);
@@ -675,24 +690,27 @@ impl App {
         }
     }
     fn gallery(&mut self, ui: &mut Ui) {
+        let matches = self.page == Page::Matches;
         ui.horizontal_wrapped(|ui| {
             ui.add(
                 TextEdit::singleline(&mut self.search)
                     .desired_width(210.)
                     .hint_text("Champion, queue, date..."),
             );
-            ComboBox::from_id_salt("filter")
-                .selected_text(if self.filter == 0 {
-                    "All events"
-                } else {
-                    EVENTS[self.filter - 1]
-                })
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut self.filter, 0, "All events");
-                    for (i, e) in EVENTS.iter().enumerate() {
-                        ui.selectable_value(&mut self.filter, i + 1, *e);
-                    }
-                });
+            if !matches {
+                ComboBox::from_id_salt("filter")
+                    .selected_text(if self.filter == 0 {
+                        "All events"
+                    } else {
+                        EVENTS[self.filter - 1]
+                    })
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut self.filter, 0, "All events");
+                        for (i, e) in EVENTS.iter().enumerate() {
+                            ui.selectable_value(&mut self.filter, i + 1, *e);
+                        }
+                    });
+            }
             if ui
                 .button(if self.reverse {
                     "Oldest first"
@@ -711,7 +729,9 @@ impl App {
             .iter()
             .filter(|c| {
                 !c.export
-                    && (self.filter == 0
+                    && c.is_match() == matches
+                    && (matches
+                        || self.filter == 0
                         || c.title.contains(&format!(" - {}", EVENTS[self.filter - 1])))
                     && (c.title.to_lowercase().contains(&query)
                         || c.details.queue.to_lowercase().contains(&query)
@@ -730,11 +750,13 @@ impl App {
                     ui.spinner();
                     return;
                 }
-                if !query.is_empty() || self.filter != 0 {
+                if !query.is_empty() || (!matches && self.filter != 0) {
                     ui.heading("No matches found");
                     if ui.button("Clear filters").clicked() {
                         self.search.clear();
-                        self.filter = 0;
+                        if !matches {
+                            self.filter = 0;
+                        }
                     }
                 } else {
                     let (r, _) = ui.allocate_exact_size(vec2(164., 58.), Sense::hover());
@@ -752,17 +774,28 @@ impl App {
                         );
                     }
                     ui.add_space(8.);
-                    ui.label(RichText::new("Ready for your first clip").size(21.));
-                    muted(ui, "Choose a capture source and save a test replay.");
+                    if matches {
+                        ui.label(RichText::new("No full matches yet").size(21.));
+                        muted(ui, "Full matches appear here after recording ends.");
+                    } else {
+                        ui.label(RichText::new("Ready for your first clip").size(21.));
+                        muted(ui, "Choose a capture source and save a test replay.");
+                    }
                     ui.add_space(6.);
-                    if primary(ui, "Set up capture") {
+                    let action = if matches {
+                        "Recording settings"
+                    } else {
+                        "Set up capture"
+                    };
+                    if primary(ui, action) {
                         self.page = Page::Settings;
                     }
                 }
             });
             return;
         }
-        ScrollArea::vertical().id_salt("clips").show(ui, |ui| {
+        let id = self.page.title();
+        ScrollArea::vertical().id_salt(id).show(ui, |ui| {
             let mut previous: Option<&Clip> = None;
             for clip in rows {
                 let d = &clip.details;
@@ -807,10 +840,13 @@ impl App {
                                 StrokeKind::Inside,
                             );
                         }
-                        if response.on_hover_text("Play clip").clicked() {
+                        if response
+                            .on_hover_text(if matches { "Play match" } else { "Play clip" })
+                            .clicked()
+                        {
                             if self.player.is_some() {
                                 self.notice =
-                                    "Close the current player to open another clip.".into();
+                                    "Close the current player to open another recording.".into();
                             } else {
                                 self.player = Some(player::Player::new(
                                     clip.file.clone(),
@@ -852,7 +888,7 @@ impl App {
                             {
                                 self.notice = "Cannot open folder".into();
                             }
-                            if ui.button("Copy for Discord").clicked() {
+                            if !matches && ui.button("Copy for Discord").clicked() {
                                 self.notice = if self
                                     .workers
                                     .as_ref()
@@ -909,7 +945,8 @@ impl eframe::App for App {
             && !player.success()
         {
             self.notice =
-                "Windows could not play this clip. Check its format and installed codecs.".into();
+                "Windows could not play this recording. Check its format and installed codecs."
+                    .into();
         }
         if let Some(player) = &self.player {
             player.show(ctx, &self.logo);
@@ -934,7 +971,9 @@ impl eframe::App for App {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(self.page.title()).size(25.).strong());
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if self.page == Page::Clips && ui.button("Refresh").clicked() {
+                        if matches!(self.page, Page::Clips | Page::Matches)
+                            && ui.button("Refresh").clicked()
+                        {
                             self.refresh();
                         }
                     });

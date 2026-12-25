@@ -20,6 +20,20 @@ pub struct Clip {
     pub bytes: u64,
     pub export: bool,
 }
+impl Clip {
+    pub fn is_match(&self) -> bool {
+        let Some((stamp, label)) = self.title.split_once(" - ") else {
+            return false;
+        };
+        (label == "Full match"
+            || label
+                .strip_prefix("Full match (")
+                .and_then(|s| s.strip_suffix(')'))
+                .and_then(|s| s.parse::<u16>().ok())
+                .is_some_and(|n| (2..=999).contains(&n)))
+            && jiff::civil::Time::strptime("%H-%M-%S", stamp).is_ok()
+    }
+}
 pub fn scan(root: &Path) -> Result<Vec<Clip>> {
     let mut clips = vec![];
     if !root.try_exists()? {
@@ -275,6 +289,23 @@ pub fn export(s: &Settings, src: &Path) -> Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn library_separates_matches_and_clips() {
+        let root = tempfile::tempdir().unwrap();
+        for name in [
+            "12-00-01 - Full match.mkv",
+            "12-00-01 - Full match (2).mkv",
+            "12-00-02 - Jinx - Kill.mkv",
+            "My video - Full match.mp4",
+            "Match-abc.ts",
+        ] {
+            fs::write(root.path().join(name), []).unwrap();
+        }
+        let items = scan(root.path()).unwrap();
+        assert_eq!(items.len(), 4);
+        assert_eq!(items.iter().filter(|item| item.is_match()).count(), 2);
+    }
+
     #[test]
     fn reject_nonlocal_paths() {
         for p in [

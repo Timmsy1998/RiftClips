@@ -1,0 +1,307 @@
+use crate::{
+    config::{Settings, local},
+    events::Job,
+};
+use anyhow::{Context, Result, bail, ensure};
+use std::{
+    fs,
+    os::windows::process::CommandExt,
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    time::{Duration, Instant},
+};
+use tempfile::NamedTempFile;
+
+pub struct Clip {
+    pub file: PathBuf,
+    pub title: String,
+    pub group: String,
+    pub bytes: u64,
+    pub export: bool,
+}
+pub fn scan(root: &Path) -> Result<Vec<Clip>> {
+    let mut clips = vec![];
+    if !root.try_exists()? {
+        return Ok(clips);
+    }
+    for entry in walkdir::WalkDir::new(root)
+        .follow_root_links(false)
+        .max_depth(6)
+    {
+        let e = entry?;
+        let p = e.path();
+        if !e.file_type().is_file()
+            || !local(p)
+            || !p
+                .extension()
+                .is_some_and(|x| x.eq_ignore_ascii_case("mkv") || x.eq_ignore_ascii_case("mp4"))
+        {
+            continue;
+        }
+        let parent = p.parent().context("Missing parent")?;
+        let export = parent.ends_with("Discord");
+        let group = if export {
+            parent.parent().unwrap_or(parent)
+        } else {
+            parent
+        };
+        clips.push(Clip {
+            file: p.to_owned(),
+            title: p
+                .file_stem()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned(),
+            bytes: e.metadata()?.len(),
+            export,
+            group: group
+                .strip_prefix(root)?
+                .to_string_lossy()
+                .replace('\\', "-"),
+        });
+    }
+    clips.sort_by(|a, b| (&b.group, &b.title).cmp(&(&a.group, &a.title)));
+    Ok(clips)
+}
+
+pub fn launch(path: &Path, folder: bool) -> Result<()> {
+    ensure!(local(path) && path.exists(), "Path unavailable");
+    let explorer = PathBuf::from(std::env::var_os("SystemRoot").context("Windows folder missing")?)
+        .join("explorer.exe");
+    let target = if folder {
+        path.parent().context("No parent")?
+    } else {
+        path
+    };
+    Command::new(explorer).arg(target).spawn()?;
+    Ok(())
+}
+
+pub fn start_obs(s: &Settings) -> Result<()> {
+    ensure!(s.obs.is_file(), "Check OBS executable");
+    Command::new(&s.obs)
+        .current_dir(s.obs.parent().context("OBS folder missing")?)
+        .spawn()?;
+    Ok(())
+}
+
+fn run(
+    s: &Settings,
+    src: &Path,
+    tmp: &NamedTempFile,
+    input: &[&str],
+    output: &[&str],
+) -> Result<()> {
+    ensure!(
+        local(src) && src.is_file() && s.ffmpeg.is_file(),
+        "Check clip and FFmpeg paths"
+    );
+    let mut child = Command::new(&s.ffmpeg)
+        .creation_flags(0x08000000)
+        .args([
+            "-nostdin",
+            "-v",
+            "error",
+            "-y",
+            "-protocol_whitelist",
+            "file",
+            "-format_whitelist",
+            "matroska,webm,mov,mp4,m4a,3gp,3g2,mj2",
+        ])
+        .args(input)
+        .arg("-i")
+        .arg(src)
+        .args(output)
+        .arg(tmp.path())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .stdin(Stdio::null())
+        .spawn()?;
+    let start = Instant::now();
+    loop {
+        if let Some(status) = child.try_wait()? {
+            ensure!(
+                status.success() && tmp.as_file().metadata()?.len() > 128,
+                "FFmpeg failed. Check codecs and disk space."
+            );
+            return Ok(());
+        }
+        if start.elapsed() > Duration::from_secs(if output.contains(&"libx264") { 600 } else { 90 })
+        {
+            child.kill()?;
+            child.wait()?;
+            bail!("FFmpeg timed out");
+        }
+        std::thread::sleep(Duration::from_millis(60));
+    }
+}
+
+pub fn trim(s: &Settings, src: &Path, job: &Job) -> Result<PathBuf> {
+    let dir = s.library.join(&job.folder);
+    fs::create_dir_all(&dir)?;
+    let tmp = NamedTempFile::new_in(&dir)?;
+    run(
+        s,
+        src,
+        &tmp,
+        &["-sseof", &format!("-{}", job.length)],
+        &[
+            "-map", "0:v:0", "-map", "0:a?", "-c", "copy", "-f", "matroska",
+        ],
+    )?;
+    for n in 1..=999 {
+        let suffix = if n == 1 {
+            String::new()
+        } else {
+            format!(" ({n})")
+        };
+        let dst = dir.join(format!("{}{suffix}.mkv", job.title));
+        if !dst.try_exists()? {
+            tmp.persist_noclobber(&dst)?;
+            return Ok(dst);
+        }
+    }
+    bail!("Too many duplicate clip names")
+}
+
+pub fn thumbnail(s: &Settings, path: &Path) -> Result<image::RgbaImage> {
+    let tmp = NamedTempFile::new()?;
+    run(
+        s,
+        path,
+        &tmp,
+        &["-ss", "0.5"],
+        &[
+            "-frames:v",
+            "1",
+            "-vf",
+            "scale=320:180:force_original_aspect_ratio=decrease,pad=320:180:(ow-iw)/2:(oh-ih)/2",
+            "-c:v",
+            "png",
+            "-f",
+            "image2",
+        ],
+    )?;
+    Ok(image::load_from_memory(&fs::read(tmp.path())?)?.into_rgba8())
+}
+
+pub fn export(s: &Settings, src: &Path) -> Result<PathBuf> {
+    let dir = src.parent().context("Missing parent")?.join("Discord");
+    fs::create_dir_all(&dir)?;
+    let stem = src.file_stem().context("Missing name")?.to_string_lossy();
+    let target = dir.join(format!("{stem} [{} MB max].mp4", s.cap));
+    let cap = s.cap as u64 * 1_000_000;
+    if target.try_exists()? {
+        ensure!(
+            target.is_file()
+                && (129..=cap).contains(&target.metadata()?.len())
+                && target.metadata()?.modified()? >= src.metadata()?.modified()?,
+            "Move stale export out of Discord folder first"
+        );
+        return Ok(target);
+    }
+    let tmp = NamedTempFile::new_in(&dir)?;
+    for (quality, height) in [("21", 1080), ("26", 720), ("31", 540), ("36", 360)] {
+        let scale = format!("scale=-2:trunc(min(ih\\,{height})/2)*2");
+        run(
+            s,
+            src,
+            &tmp,
+            &[],
+            &[
+                "-map",
+                "0:v:0",
+                "-map",
+                "0:a:0?",
+                "-map_metadata",
+                "-1",
+                "-vf",
+                &scale,
+                "-c:v",
+                "libx264",
+                "-threads",
+                "4",
+                "-preset",
+                "fast",
+                "-crf",
+                quality,
+                "-pix_fmt",
+                "yuv420p",
+                "-c:a",
+                "aac",
+                "-b:a",
+                "96k",
+                "-movflags",
+                "+faststart",
+                "-f",
+                "mp4",
+            ],
+        )?;
+        if tmp.as_file().metadata()?.len() <= cap {
+            tmp.persist_noclobber(&target)?;
+            return Ok(target);
+        }
+    }
+    bail!("Export too large. Increase the upload limit.")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn reject_nonlocal_paths() {
+        for p in [
+            r"\\server\share\a.mkv",
+            r"C:\clips\..\other",
+            r"C:\clips\a:stream",
+            "relative",
+        ] {
+            assert!(!local(Path::new(p)));
+        }
+    }
+    #[test]
+    #[ignore = "requires FFmpeg"]
+    fn round_trip() {
+        let root = tempfile::tempdir().unwrap();
+        let s = Settings {
+            library: root.path().join("library"),
+            ..Settings::default()
+        };
+        let raw = root.path().join("raw.mkv");
+        assert!(
+            Command::new(&s.ffmpeg)
+                .args([
+                    "-v",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "testsrc2=size=320x180:rate=15",
+                    "-t",
+                    "9",
+                    "-c:v",
+                    "libx264"
+                ])
+                .arg(&raw)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let j = Job::test();
+        let first = trim(&s, &raw, &j).unwrap();
+        assert_ne!(first, trim(&s, &raw, &j).unwrap());
+        assert_eq!(thumbnail(&s, &first).unwrap().dimensions(), (320, 180));
+        let mp4 = export(&s, &first).unwrap();
+        assert!(mp4.metadata().unwrap().len() <= 10_000_000);
+        assert_eq!(mp4, export(&s, &first).unwrap());
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&mp4)
+            .unwrap()
+            .set_len(10_000_001)
+            .unwrap();
+        assert!(export(&s, &first).is_err());
+        assert_eq!(scan(&s.library).unwrap().len(), 3);
+        assert!(raw.exists());
+    }
+}

@@ -1,0 +1,33 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+mod config;
+mod events;
+mod league;
+mod media;
+mod obs;
+mod ui;
+mod worker;
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let dir = config::data();
+    std::fs::create_dir_all(&dir)?;
+    let lock = std::fs::File::create(dir.join("app.lock"))?;
+    if lock.try_lock().is_err() {
+        return Ok(());
+    }
+    let settings = config::Settings::load()?;
+    let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/mark.png"))?;
+    let options = eframe::NativeOptions {
+        viewport: eframe::egui::ViewportBuilder::default()
+            .with_title("RiftClips")
+            .with_icon(icon.clone())
+            .with_inner_size([1050., 700.])
+            .with_min_inner_size([860., 560.]),
+        ..Default::default()
+    };
+    eframe::run_native(
+        "RiftClips",
+        options,
+        Box::new(move |cc| Ok(Box::new(ui::App::new(&cc.egui_ctx, icon, settings)))),
+    )?;
+    Ok(())
+}

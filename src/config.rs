@@ -1,0 +1,175 @@
+use crate::events::{Rule, defaults};
+use anyhow::{Context, Result, ensure};
+use serde::{Deserialize, Serialize};
+use std::{
+    env, fs,
+    path::{Path, PathBuf},
+};
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    pub library: PathBuf,
+    pub ffmpeg: PathBuf,
+    pub obs: PathBuf,
+    pub league: PathBuf,
+    pub port: u16,
+    pub automatic: bool,
+    pub rank: bool,
+    pub auto_export: bool,
+    pub cap: u32,
+    pub rules: std::collections::BTreeMap<String, Rule>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        let ffmpeg = env::split_paths(&env::var_os("PATH").unwrap_or_default())
+            .filter(|p| p.is_absolute())
+            .map(|p| p.join("ffmpeg.exe"))
+            .find(|p| p.is_file())
+            .unwrap_or_default();
+        Self {
+            library: PathBuf::from(env::var_os("USERPROFILE").unwrap_or_default())
+                .join(r"Videos\League of Legends"),
+            ffmpeg,
+            obs: r"C:\Program Files\obs-studio\bin\64bit\obs64.exe".into(),
+            league: r"C:\Riot Games\League of Legends".into(),
+            port: 4455,
+            automatic: false,
+            rank: false,
+            auto_export: false,
+            cap: 10,
+            rules: defaults(),
+        }
+    }
+}
+
+pub fn data() -> PathBuf {
+    PathBuf::from(env::var_os("LOCALAPPDATA").expect("Windows Local AppData"))
+        .join("RiftClips-Rust")
+}
+
+pub fn local(p: &Path) -> bool {
+    use std::path::{Component, Prefix};
+    let mut parts = p.components();
+    matches!(parts.next(),Some(Component::Prefix(c)) if matches!(c.kind(),Prefix::Disk(_)))
+        && p.is_absolute()
+        && parts.all(|c| {
+            !matches!(c, Component::ParentDir) && !c.as_os_str().to_string_lossy().contains(':')
+        })
+}
+
+pub fn write(name: &str, bytes: &[u8]) -> Result<()> {
+    use std::io::Write;
+    let mut tmp = tempfile::NamedTempFile::new_in(data())?;
+    tmp.write_all(bytes)?;
+    tmp.as_file().sync_all()?;
+    tmp.persist(data().join(name))?;
+    Ok(())
+}
+
+pub fn credential() -> Result<keyring::Entry> {
+    Ok(keyring::Entry::new("RiftClips-Rust", "OBS")?)
+}
+
+pub fn import() -> Result<(u16, String)> {
+    let raw = fs::read_to_string(
+        PathBuf::from(env::var_os("APPDATA").context("Missing AppData")?)
+            .join(r"obs-studio\plugin_config\obs-websocket\config.json"),
+    )?;
+    let v: serde_json::Value = serde_json::from_str(raw.trim_start_matches('\u{feff}'))?;
+    let port = v["server_port"].as_u64().unwrap_or(4455);
+    let password = v["server_password"].as_str().context("No OBS password")?;
+    ensure!(
+        (1..=65535).contains(&port) && !password.is_empty(),
+        "Check OBS WebSocket settings"
+    );
+    Ok((port as u16, password.to_owned()))
+}
+
+impl Settings {
+    pub fn load() -> Result<Self> {
+        let p = data().join("settings.json");
+        if !p.try_exists()? {
+            return Ok(Self::default());
+        }
+        let mut s: Self = serde_json::from_slice(&fs::read(p)?)?;
+        for (k, r) in defaults() {
+            s.rules.entry(k).or_insert(r);
+        }
+        s.validate()?;
+        Ok(s)
+    }
+    fn validate(&self) -> Result<()> {
+        ensure!(
+            local(&self.library) && self.library.parent().is_some(),
+            "Choose a local library folder"
+        );
+        ensure!(
+            self.port > 0 && matches!(self.cap, 10 | 50 | 500),
+            "Check port and upload limit"
+        );
+        for (path, exe) in [(&self.ffmpeg, "ffmpeg.exe"), (&self.obs, "obs64.exe")] {
+            ensure!(
+                path.as_os_str().is_empty()
+                    || (local(path)
+                        && path
+                            .file_name()
+                            .is_some_and(|n| n.eq_ignore_ascii_case(exe))),
+                "Use a local path to {exe}"
+            );
+        }
+        ensure!(!self.rank || local(&self.league), "Check League folder");
+        ensure!(
+            self.rules.values().all(|r| r.before <= 75
+                && r.after <= 30
+                && (1..=90).contains(&(r.before + r.after))),
+            "Each clip must last 1 to 90 seconds"
+        );
+        Ok(())
+    }
+    pub fn save(&self, password: &str) -> Result<()> {
+        self.validate()?;
+        if self.automatic {
+            ensure!(self.ffmpeg.is_file(), "Set the FFmpeg executable first");
+            if password.is_empty() {
+                credential()?
+                    .get_password()
+                    .context("Enter an OBS password")?;
+            }
+        }
+        if !password.is_empty() {
+            credential()?
+                .set_password(password)
+                .context("Cannot save OBS credential")?;
+        }
+        write("settings.json", &serde_json::to_vec_pretty(self)?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reject_unsafe_or_inconsistent_settings() {
+        for data in [
+            r#"{"port":0}"#,
+            r#"{"library":"C:\\"}"#,
+            r#"{"ffmpeg":"C:\\Tools\\other.exe"}"#,
+            r#"{"rules":{"Kill":{"enabled":true,"before":75,"after":30}}}"#,
+        ] {
+            let s: Settings = serde_json::from_str(data).unwrap();
+            assert!(s.validate().is_err());
+        }
+    }
+
+    #[test]
+    fn credentials_are_separate() {
+        let s: Settings = serde_json::from_str(r#"{"password":"test-only"}"#).unwrap();
+        let json = serde_json::to_string(&s).unwrap();
+        assert!(!json.contains("test-only"));
+        assert_eq!(s.rules.len(), crate::events::EVENTS.len());
+        assert!(!s.automatic && !s.rank);
+    }
+}

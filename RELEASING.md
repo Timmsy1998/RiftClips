@@ -43,7 +43,8 @@ Create the new branch from the latest released master commit, for example with `
 
 ## Manual acceptance
 
-- On a fresh standard Windows account test welcome, install, Start menu, tray reopen, quit, upgrade and uninstall. Check scaling at 100% and 150%. Confirm settings, credentials, unrelated files and footage survive.
+- On a fresh standard Windows account test welcome, install, Start menu, upgrade and uninstall. Check scaling at 100% and 150%. Confirm settings, credentials, unrelated files and footage survive.
+- Close the window to the tray and select Open RiftClips twice in succession, closing the window after each reopen. Confirm it hides each time. Select Quit RiftClips while hidden and verify the process exits.
 - Check missing FFmpeg, invalid OBS password, disabled replay buffer and reconnection. Test an already running buffer and one started by RiftClips.
 - Use a private practice game to check one kill, multikill, death, delayed capture, match grouping and rank text. Verify automatic capture stays off by default.
 - Play trimmed footage, review audio, prepare a capped MP4 and paste into a private unsent draft. Verify originals remain when export fails. Check low disk space and duplicate names.

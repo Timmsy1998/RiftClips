@@ -96,7 +96,9 @@ fn tray(ctx: &Context, icon: &IconData) -> anyhow::Result<TrayIcon> {
         if quit {
             ctx.data_mut(|d| d.insert_temp(Id::new("quit"), true));
         }
-        if native::tray_action(quit).is_err() {
+        // Native restore wakes the hidden window, but winit also needs to
+        // record that it is visible or it skips the next hide request.
+        if native::tray_action(quit).is_err() || !quit {
             for cmd in [
                 ViewportCommand::Visible(true),
                 ViewportCommand::Minimized(false),

@@ -1,6 +1,6 @@
 [package]
 name = "riftclips"
-version = "1.1.0"
+version = "1.1.1"
 edition = "2024"
 license = "MIT"
 publish = false
@@ -8,7 +8,7 @@ publish = false
 [dependencies]
 ab_glyph = "0.2"
 epaint_default_fonts = "0.33.3"
-windows = { version = "0.62", features = ["Win32_Graphics_Gdi", "Win32_System_LibraryLoader", "Win32_Media_MediaFoundation", "Win32_System_Com", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell_Common", "Win32_UI_WindowsAndMessaging"] }
+windows = { version = "0.62", features = ["Win32_Graphics_Gdi", "Win32_System_LibraryLoader", "Win32_Media_MediaFoundation", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Variant", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell_Common", "Win32_UI_WindowsAndMessaging"] }
 anyhow = "1"
 base64 = "0.22"
 eframe = { version = "0.33.3", default-features = false, features = ["default_fonts", "glow"] }
@@ -26,7 +26,7 @@ arboard = { version = "3.7", default-features = false }
 keyring = { version = "3.6", features = ["windows-native"] }
 jiff = "0.2"
 wasapi = "0.28"
-windows-sys = { version = "0.61", features = ["Win32_UI_WindowsAndMessaging", "Win32_UI_Shell", "Win32_System_Threading", "Win32_Foundation"] }
+windows-sys = { version = "0.61", features = ["Win32_Devices_Display", "Win32_Graphics_Gdi", "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell", "Win32_System_Threading", "Win32_Foundation"] }
 
 [build-dependencies]
 tauri-winres = "0.3"

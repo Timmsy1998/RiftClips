@@ -71,6 +71,8 @@ Existing names block setup. If setup stops partway through, check the new profil
 
 The recorder targets 720p at 30 fps and 4 Mbps. It runs during detected matches or tests and keeps up to 94 seconds or 64 MiB of compressed video in memory, plus overhead and pending saves. It saves clips without re-encoding. Leave **Prepare Discord copies automatically** off to reduce CPU use.
 
+With Windows HDR enabled, Lightweight recording tone maps the game to SDR before adding the rank overlay. This uses extra CPU. Restart recording after changing HDR, adjusting SDR brightness or moving the game to another display. Existing clips and OBS recordings are unchanged.
+
 ## Save your first highlight
 
 1. With your game visible, click **Save test clip** in Settings. Wait about eight seconds, then open **Clips** and click the **thumbnail**. Check the sound too.
@@ -82,7 +84,7 @@ The recorder targets 720p at 30 fps and 4 Mbps. It runs during detected matches 
 ## Find and share clips
 
 - **Clips** groups recordings by local day and match start. Search by champion, queue or date. Champion portraits work offline. Dates and times are local.
-- Click a thumbnail to play in a separate RiftClips window. Click the video or press **Space** to pause or resume, **M** to mute and **Esc** to close. Playback requires Windows Media Foundation and a compatible codec. Use **Folder** to open files in Explorer and **Refresh** after moving files.
+- Click a thumbnail to play in a separate RiftClips window. Drag the timeline to seek or use the left and right arrows to skip five seconds. Click the video or press **Space** to pause or resume. Adjust volume with the speaker slider, press **M** to mute or **F** for fullscreen. **Esc** leaves fullscreen or closes the player. Playback requires Windows Media Foundation and a compatible codec. Use **Folder** to open files in Explorer and **Refresh** after moving files.
 - **Copy for Discord** creates an MP4 in a local Discord subfolder and puts the file on your clipboard. Paste it into a chat when you’re ready. Check the first audio track for voice chat before sharing. RiftClips doesn’t post anything for you.
 - In **Settings**, choose a 10, 50 or 500 MB export limit. RiftClips tries lower resolutions if needed. Automatic preparation creates copies without changing your clipboard.
 

@@ -1,17 +1,10 @@
 //! Native dialogs and local video playback. COM objects stay on their creating thread.
 use crate::config::local;
 use anyhow::{Context, Result, ensure};
-use std::{
-    path::{Path, PathBuf},
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
-    thread,
-};
+use std::path::{Path, PathBuf};
 use windows::{
     Win32::{
-        Foundation::{ERROR_CANCELLED, HWND, LPARAM, LRESULT, RECT, WPARAM},
+        Foundation::{ERROR_CANCELLED, HWND, LPARAM, RECT},
         Media::MediaFoundation::*,
         System::{Com::*, LibraryLoader::*},
         UI::{
@@ -83,37 +76,6 @@ pub(super) fn browse(exe: Option<&str>) -> Result<Option<PathBuf>> {
     }
 }
 
-pub(super) struct Player {
-    stop: Arc<AtomicBool>,
-    handle: Option<thread::JoinHandle<Result<()>>>,
-}
-impl Player {
-    pub fn finished(&self) -> bool {
-        self.handle.as_ref().is_none_or(|h| h.is_finished())
-    }
-    pub fn success(mut self) -> bool {
-        self.handle
-            .take()
-            .is_some_and(|h| matches!(h.join(), Ok(Ok(()))))
-    }
-}
-impl Drop for Player {
-    fn drop(&mut self) {
-        self.stop.store(true, Ordering::Release);
-        if let Some(h) = self.handle.take() {
-            let _ = h.join();
-        }
-    }
-}
-pub(super) fn play(file: PathBuf) -> Player {
-    let stop = Arc::new(AtomicBool::new(false));
-    let signal = stop.clone();
-    Player {
-        stop,
-        handle: Some(thread::spawn(move || popup(&file, &signal))),
-    }
-}
-
 // Delay loading so Windows editions without the Media Feature Pack can
 // still start RiftClips. Keep the system module loaded for the process lifetime.
 type CreatePlayer = unsafe extern "system" fn(
@@ -157,11 +119,7 @@ fn create_player(window: HWND, file: &Path) -> Result<IMFPMediaPlayer> {
     }
 }
 
-unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
-    unsafe { DefWindowProcW(hwnd, msg, w, l) }
-}
-
-fn popup(file: &Path, stop: &AtomicBool) -> Result<()> {
+fn validate(file: &Path) -> Result<()> {
     ensure!(
         local(file)
             && file.is_file()
@@ -170,121 +128,198 @@ fn popup(file: &Path, stop: &AtomicBool) -> Result<()> {
                 .is_some_and(|x| x.eq_ignore_ascii_case("mkv") || x.eq_ignore_ascii_case("mp4")),
         "Invalid clip"
     );
-    let _com = Apartment::enter()?;
-    // SAFETY: this thread owns the window and pumps messages until playback
-    // ends or the user closes it. Shut the player down before releasing COM.
-    unsafe {
-        let class = w!("RiftClipsPlayer");
-        let instance = GetModuleHandleW(None)?.into();
-        let descriptor = WNDCLASSW {
-            lpfnWndProc: Some(window_proc),
-            hInstance: instance,
-            hCursor: LoadCursorW(None, IDC_ARROW)?,
-            lpszClassName: class,
-            ..Default::default()
-        };
-        ensure!(RegisterClassW(&descriptor) != 0, "Cannot register player");
-        let window = CreateWindowExW(
-            WS_EX_APPWINDOW,
-            class,
-            w!(
-                "RiftClips    |    Click or Space to pause / play    |    M to mute    |    Esc to close"
-            ),
-            WS_OVERLAPPEDWINDOW | WS_VISIBLE,
-            CW_USEDEFAULT,
-            CW_USEDEFAULT,
-            960,
-            580,
-            None,
-            None,
-            Some(instance),
-            None,
-        );
-        let result = (|| {
-            let window = window?;
-            let result = play_window(window, file, stop);
-            if IsWindow(Some(window)).as_bool() {
-                DestroyWindow(window)?;
+    Ok(())
+}
+
+pub(super) const TITLE: &str = "RiftClips - Clip player";
+
+// eframe does not expose handles for secondary viewports. Only consider
+// windows created by this UI thread, never another instance of RiftClips.
+fn viewport() -> Result<HWND> {
+    unsafe extern "system" fn find(hwnd: HWND, data: LPARAM) -> BOOL {
+        let mut title = [0; 64];
+        unsafe {
+            let len = GetWindowTextW(hwnd, &mut title);
+            if title[..len as usize]
+                .iter()
+                .copied()
+                .eq(TITLE.encode_utf16())
+            {
+                *(data.0 as *mut HWND) = hwnd;
+                return false.into();
             }
-            result
-        })();
-        UnregisterClassW(class, Some(instance))?;
-        result
+        }
+        true.into()
+    }
+    let mut hwnd = HWND::default();
+    // SAFETY: enumeration is synchronous, so the output pointer stays valid.
+    unsafe {
+        let _ = EnumThreadWindows(
+            windows_sys::Win32::System::Threading::GetCurrentThreadId(),
+            Some(find),
+            LPARAM(std::ptr::addr_of_mut!(hwnd) as isize),
+        );
+    }
+    ensure!(!hwnd.is_invalid(), "Missing playback window");
+    Ok(hwnd)
+}
+
+// During cross-thread synchronous resize messages COM rejects outgoing
+// calls (RPC_E_CANTCALLOUT_ININPUTSYNCCALL). Resume on the next repaint.
+pub(super) fn in_send_message() -> bool {
+    // SAFETY: queries the current thread only.
+    unsafe { InSendMessage().as_bool() }
+}
+
+pub(super) struct Video {
+    player: IMFPMediaPlayer,
+    surface: HWND,
+    bounds: RECT,
+    started: std::time::Instant,
+    _com: Apartment,
+}
+
+impl Video {
+    pub fn open(file: &Path) -> Result<Self> {
+        validate(file)?;
+        let com = Apartment::enter()?;
+        let parent = viewport()?;
+        // SAFETY: the child belongs to this viewport. Disable its input so
+        // the parent continues receiving video clicks and resize gestures.
+        unsafe {
+            let surface = CreateWindowExW(
+                Default::default(),
+                w!("STATIC"),
+                None,
+                WS_CHILD | WS_DISABLED | WS_CLIPSIBLINGS,
+                0,
+                0,
+                1,
+                1,
+                Some(parent),
+                None,
+                None,
+                None,
+            )?;
+            let player = create_player(surface, file).inspect_err(|_| {
+                let _ = DestroyWindow(surface);
+            })?;
+            Ok(Self {
+                player,
+                surface,
+                bounds: RECT::default(),
+                started: std::time::Instant::now(),
+                _com: com,
+            })
+        }
+    }
+
+    pub fn update(
+        &mut self,
+        rect: eframe::egui::Rect,
+        scale: f32,
+    ) -> Result<Option<super::player::Controls>> {
+        let rect = rect * scale;
+        let bounds = RECT {
+            left: rect.left().round() as _,
+            top: rect.top().round() as _,
+            right: rect.right().round() as _,
+            bottom: rect.bottom().round() as _,
+        };
+        // SAFETY: all calls stay on the viewport STA with a live surface.
+        unsafe {
+            let state = self.player.GetState()?;
+            if !matches!(
+                state,
+                MFP_MEDIAPLAYER_STATE_PLAYING
+                    | MFP_MEDIAPLAYER_STATE_PAUSED
+                    | MFP_MEDIAPLAYER_STATE_STOPPED
+            ) {
+                ensure!(self.started.elapsed().as_secs() < 10, "Cannot load clip");
+                return Ok(None);
+            }
+            if self.bounds != bounds && rect.is_positive() {
+                SetWindowPos(
+                    self.surface,
+                    None,
+                    bounds.left,
+                    bounds.top,
+                    bounds.right - bounds.left,
+                    bounds.bottom - bounds.top,
+                    SWP_SHOWWINDOW | SWP_NOACTIVATE,
+                )?;
+                self.player.UpdateVideo()?;
+                self.bounds = bounds;
+            }
+            let seconds = |value: StructuredStorage::PROPVARIANT| {
+                i64::try_from(&value).map(|ticks| ticks as f64 / 10_000_000.)
+            };
+            Ok(Some(super::player::Controls {
+                playing: state == MFP_MEDIAPLAYER_STATE_PLAYING,
+                position: self
+                    .player
+                    .GetPosition(&MFP_POSITIONTYPE_100NS)
+                    .and_then(seconds)
+                    .unwrap_or_default(),
+                duration: self
+                    .player
+                    .GetDuration(&MFP_POSITIONTYPE_100NS)
+                    .and_then(seconds)
+                    .unwrap_or_default(),
+                volume: self.player.GetVolume().ok(),
+                muted: self.player.GetMute().is_ok_and(|v| v.as_bool()),
+            }))
+        }
+    }
+
+    pub fn apply(
+        &self,
+        before: &super::player::Controls,
+        after: &super::player::Controls,
+    ) -> Result<()> {
+        // SAFETY: commands are issued on the owning STA, in 100 ns units.
+        unsafe {
+            if after.position != before.position {
+                let ticks = (after.position * 10_000_000.) as i64;
+                self.player
+                    .SetPosition(&MFP_POSITIONTYPE_100NS, &ticks.into())?;
+            }
+            if let Some(volume) = after.volume
+                && after.volume != before.volume
+            {
+                self.player.SetVolume(volume)?;
+            }
+            if after.muted != before.muted {
+                self.player.SetMute(after.muted)?;
+            }
+            if after.playing != before.playing {
+                if after.playing {
+                    self.player.Play()?;
+                } else {
+                    self.player.Pause()?;
+                }
+            }
+        }
+        Ok(())
     }
 }
 
-fn play_window(window: HWND, file: &Path, stop: &AtomicBool) -> Result<()> {
-    // SAFETY: window belongs to this STA. The timer is destroyed with the window.
-    unsafe {
-        ensure!(
-            SetTimer(Some(window), 1, 100, None) != 0,
-            "Cannot start player timer"
-        );
-        let player = create_player(window, file)?;
-        let result = (|| -> Result<()> {
-            let mut msg = MSG::default();
-            let mut size = RECT::default();
-            let startup = std::time::Instant::now();
-            while !stop.load(Ordering::Acquire) && IsWindow(Some(window)).as_bool() {
-                let status = GetMessageW(&mut msg, None, 0, 0).0;
-                ensure!(status >= 0, "Player window failed");
-                if status == 0 || !IsWindow(Some(window)).as_bool() {
-                    break;
-                }
-                if msg.hwnd == window {
-                    let key = if msg.message == WM_KEYDOWN {
-                        msg.wParam.0
-                    } else {
-                        0
-                    };
-                    if key == 27 || msg.message == WM_CLOSE {
-                        break;
-                    }
-                    if key == 32 || msg.message == WM_LBUTTONUP {
-                        match player.GetState()? {
-                            MFP_MEDIAPLAYER_STATE_PLAYING => player.Pause()?,
-                            MFP_MEDIAPLAYER_STATE_PAUSED | MFP_MEDIAPLAYER_STATE_STOPPED => {
-                                player.Play()?
-                            }
-                            _ => {}
-                        }
-                    } else if key == 77 && size != RECT::default() {
-                        player.SetMute(!player.GetMute()?.as_bool())?;
-                    }
-                    if msg.message == WM_TIMER {
-                        let mut rect = RECT::default();
-                        GetClientRect(window, &mut rect)?;
-                        if rect != size && rect.right > 0 && rect.bottom > 0 {
-                            if !matches!(
-                                player.GetState()?,
-                                MFP_MEDIAPLAYER_STATE_PLAYING | MFP_MEDIAPLAYER_STATE_PAUSED
-                            ) {
-                                ensure!(
-                                    size != RECT::default() || startup.elapsed().as_secs() < 10,
-                                    "Cannot load clip"
-                                );
-                                continue;
-                            }
-                            player.UpdateVideo().context("resize")?;
-                            size = rect;
-                        }
-                    }
-                }
-                let _ = TranslateMessage(&msg);
-                DispatchMessageW(&msg);
+impl Drop for Video {
+    fn drop(&mut self) {
+        // SAFETY: shut down rendering before releasing the window and STA.
+        unsafe {
+            let _ = self.player.Shutdown();
+            if IsWindow(Some(self.surface)).as_bool() {
+                let _ = DestroyWindow(self.surface);
             }
-            Ok(())
-        })();
-        player.Shutdown().context("shutdown")?;
-        result
+        }
     }
 }
 
 #[test]
 fn reject_remote_or_non_video_paths_before_playback() {
-    let stop = AtomicBool::new(false);
     let file = tempfile::Builder::new().suffix(".txt").tempfile().unwrap();
     for path in [Path::new(r"\\server\share\clip.mkv"), file.path()] {
-        assert_eq!(popup(path, &stop).unwrap_err().to_string(), "Invalid clip");
+        assert_eq!(validate(path).unwrap_err().to_string(), "Invalid clip");
     }
 }

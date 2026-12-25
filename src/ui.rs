@@ -1,5 +1,6 @@
 mod chrome;
 mod native;
+mod player;
 use crate::{
     catalog,
     config::{self, Engine, Settings},
@@ -191,7 +192,7 @@ pub struct App {
     search: String,
     filter: usize,
     reverse: bool,
-    player: Option<native::Player>,
+    player: Option<player::Player>,
     thumbs: Thumbs,
     loading: bool,
 }
@@ -799,7 +800,10 @@ impl App {
                                 self.notice =
                                     "Close the current player to open another clip.".into();
                             } else {
-                                self.player = Some(native::play(clip.file.clone()));
+                                self.player = Some(player::Player::new(
+                                    clip.file.clone(),
+                                    d.headline.clone(),
+                                ));
                             }
                         }
                         if let Some(c) = d.portrait {
@@ -888,12 +892,15 @@ impl eframe::App for App {
                 }
             }
         }
-        if self.player.as_ref().is_some_and(native::Player::finished)
+        if self.player.as_ref().is_some_and(player::Player::finished)
             && let Some(player) = self.player.take()
             && !player.success()
         {
             self.notice =
                 "Windows could not play this clip. Check its format and installed codecs.".into();
+        }
+        if let Some(player) = &self.player {
+            player.show(ctx, &self.logo);
         }
         chrome::titlebar(ctx, &self.logo, self.settings.engine);
         SidePanel::left("nav")

@@ -302,7 +302,7 @@ mod tests {
                 .unwrap()
                 .success()
         );
-        let j = Job::test();
+        let j = Job::test(None, "OBS");
         let first = trim(&s, &raw, &j).unwrap();
         assert_ne!(first, trim(&s, &raw, &j).unwrap());
         assert_eq!(thumbnail(&s, &first).unwrap().dimensions(), (320, 180));

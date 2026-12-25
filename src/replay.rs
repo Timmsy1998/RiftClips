@@ -1,5 +1,6 @@
 //! Game window and process audio capture. FFmpeg handles Windows Graphics Capture
 //! and hardware encoding. The ring stores compressed transport packets only.
+mod hdr;
 use crate::config::{Engine, Settings};
 use anyhow::{Context, Result, ensure};
 use std::{
@@ -17,8 +18,7 @@ const HISTORY: Duration = Duration::from_secs(94);
 const PACKET: usize = 188;
 const FILTER: &str = concat!(
     "gfxcapture=hwnd={window}:max_framerate=30:",
-    "width=1280:height=720:resize_mode=scale_aspect:display_border=1,",
-    "hwdownload,format=bgra"
+    "width=1280:height=720:resize_mode=scale_aspect:display_border=1"
 );
 // Suppress periodic PATs. The MPEG-TS muxer still sends PAT/PMT before
 // each video keyframe, so each group can start an independent replay.
@@ -118,13 +118,19 @@ fn receive(input: impl Read, ring: &Mutex<Ring>) {
 
 pub struct Recorder {
     child: Child,
+    hdr: Option<hdr::Capture>,
     audio: Option<JoinHandle<Result<()>>>,
     reader: Option<JoinHandle<()>>,
     ring: Arc<Mutex<Ring>>,
     started: Instant,
     outstanding: Vec<Weak<Chunks>>,
 }
-fn video_filter(cmd: &mut Command, mut source: String, badge: Option<&std::path::Path>) -> String {
+fn video_filter(
+    cmd: &mut Command,
+    mut source: String,
+    index: usize,
+    badge: Option<&std::path::Path>,
+) -> String {
     if let Some(file) = badge {
         cmd.args([
             "-f",
@@ -138,7 +144,9 @@ fn video_filter(cmd: &mut Command, mut source: String, badge: Option<&std::path:
             "-i",
         ])
         .arg(file);
-        source.push_str("[game];[game][1:v]overlay=x=12:y=H-h-12:format=rgb");
+        source.push_str(&format!(
+            "[game];[game][{index}:v]overlay=x=12:y=H-h-12:format=rgb"
+        ));
     }
     source.push_str(",format=nv12[out]");
     source
@@ -154,7 +162,7 @@ impl Recorder {
         // Resize before readback. A single conversion thread avoids the
         // incompatible BGRA surfaces on some AMD D3D11 drivers.
         let game = crate::audio::Game::find()?;
-        let filter = FILTER.replace("{window}", &game.hwnd.to_string());
+        let source = FILTER.replace("{window}", &game.hwnd.to_string());
         let mut cmd = Command::new(&s.ffmpeg);
         cmd.creation_flags(0x08000000).args([
             "-nostdin",
@@ -173,7 +181,15 @@ impl Recorder {
             "-i",
             "pipe:0",
         ]);
-        let filter = video_filter(&mut cmd, filter, badge);
+        let (filter, hdr) = if let Some(white) = hdr::white_level(game.hwnd) {
+            let writer = hdr::video_input(&mut cmd)?;
+            let filter = video_filter(&mut cmd, "[1:v]format=bgra".into(), 2, badge);
+            (filter, Some((white, writer)))
+        } else {
+            cmd.stderr(Stdio::null());
+            let input = format!("{source},hwdownload,format=bgra");
+            (video_filter(&mut cmd, input, 1, badge), None)
+        };
         let mut child = cmd
             .args([
                 "-filter_complex_threads",
@@ -216,25 +232,33 @@ impl Recorder {
             .args(MUX)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
             .spawn()
             .context("Cannot start FFmpeg")?;
+        drop(cmd);
         let audio = child.stdin.take().expect("piped stdin");
         let pipe = child.stdout.take().expect("piped stdout");
         let ring = Arc::new(Mutex::new(Ring::default()));
         let mut recorder = Self {
             child,
+            hdr: None,
             reader: None,
             audio: None,
             ring: ring.clone(),
             started: Instant::now(),
             outstanding: vec![],
         };
+        if let Some((white, writer)) = hdr {
+            recorder.hdr = Some(hdr::Capture::start(&s.ffmpeg, &source, white, writer)?);
+        }
         recorder.reader = Some(thread::Builder::new().spawn(move || receive(pipe, &ring))?);
         recorder.audio = Some(thread::Builder::new().spawn(move || game.stream(audio))?);
         Ok(recorder)
     }
     pub fn ready(&mut self) -> Result<bool> {
+        ensure!(
+            !self.hdr.as_ref().is_some_and(hdr::Capture::stopped),
+            "HDR capture stopped. Check the game window and FFmpeg rgbaf16 support."
+        );
         ensure!(
             !self.audio.as_ref().unwrap().is_finished(),
             "Game audio stopped. Check Windows process audio support and the game window."
@@ -320,7 +344,7 @@ mod tests {
             "-i",
             "color=white:s=1280x720:r=30",
         ]);
-        let filter = video_filter(&mut cmd, "[0:v]format=bgra".into(), Some(&path));
+        let filter = video_filter(&mut cmd, "[0:v]format=bgra".into(), 1, Some(&path));
         let output = cmd
             .args([
                 "-filter_complex",
@@ -388,9 +412,12 @@ mod tests {
         let mut ring = ring.into_inner().unwrap();
         assert_eq!(ring.groups.len(), 3);
         ring.groups.pop_front();
-        let clip =
-            crate::media::save_replay(&s, ring.snapshot(8).unwrap(), &crate::events::Job::test())
-                .unwrap();
+        let clip = crate::media::save_replay(
+            &s,
+            ring.snapshot(8).unwrap(),
+            &crate::events::Job::test(None, "Game capture"),
+        )
+        .unwrap();
         assert_eq!(
             crate::media::thumbnail(&s, &clip).unwrap().dimensions(),
             (320, 180)

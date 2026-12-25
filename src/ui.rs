@@ -452,10 +452,14 @@ impl App {
             );
         }
         ui.horizontal(|ui| {
-            ui.checkbox(
-                &mut self.draft.automatic,
-                "Automatically capture League events",
-            );
+            if !obs {
+                ui.checkbox(&mut self.draft.full_match, "Record full matches");
+                if self.draft.full_match {
+                    ui.checkbox(&mut self.draft.match_clips, "Save event clips too");
+                }
+            } else {
+                muted(ui, "Event clips use the OBS replay buffer.");
+            }
             if obs && ui.button("Import from OBS").clicked() {
                 match config::import() {
                     Ok((p, pass)) => {
@@ -468,6 +472,14 @@ impl App {
                 }
             }
         });
+        if self.draft.record_match() {
+            muted(
+                ui,
+                "Allow about 2 GB per hour plus temporary space. Saving settings splits a recording.",
+            );
+        } else {
+            muted(ui, "Choose which plays to save in Events.");
+        }
         ui.add_space(6.);
         let field_width = (ui.available_width() - 227.).clamp(180., 510.);
         Grid::new("settings").spacing([18., 12.]).show(ui, |ui| {

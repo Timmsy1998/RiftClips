@@ -180,7 +180,6 @@ fn match_folder(
     ))
 }
 
-// Manual tests need match metadata without processing any automatic events.
 pub fn test_folder(
     v: &Value,
     s: &Settings,
@@ -228,7 +227,7 @@ impl Tracker {
             };
             let label = EVENTS[kind];
             let rule = &s.rules[label];
-            if !rule.enabled {
+            if !rule.enabled || (s.record_match() && !s.match_clips) {
                 continue;
             }
             if (1..=4).contains(&kind) {
@@ -272,6 +271,19 @@ mod tests {
                 .update(&v, &Settings::default(), Instant::now(), || None)
                 .unwrap();
         }
+        let mut quiet = Tracker::default();
+        let settings = Settings {
+            engine: crate::config::Engine::Nvidia,
+            full_match: true,
+            match_clips: false,
+            ..Default::default()
+        };
+        assert!(
+            quiet
+                .update(&v, &settings, Instant::now(), || None)
+                .is_some()
+        );
+        assert!(quiet.pending.is_empty());
         assert_eq!(tracker.pending.len(), 1);
         assert_eq!(tracker.pending[0].length, 40);
         assert!(tracker.pending[0].title.ends_with("Double kill"));

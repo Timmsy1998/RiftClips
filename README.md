@@ -67,7 +67,8 @@ Existing names block setup. If setup stops partway through, check the new profil
 ### Lightweight recording
 
 1. Select **Lightweight / AMD** or **Lightweight / NVIDIA** to match your GPU, then click **Save settings**. You can leave OBS closed.
-2. Start a **Practice Tool** game. Wait until you can see your champion on the map. Keep the game visible. RiftClips captures the League game window and sound from its process tree. It never switches to desktop audio or a microphone. In-game voice chat played by the game may still be audible.
+2. Optionally choose **Add source** in Settings to include the default microphone or open applications such as Discord. Select up to four extras, then save. Keep each app open before capture starts. RiftClips stores the selected executable path locally and includes its process tree. If an app update changes its path, remove it and add it again. All selected audio is mixed into the same track, including Discord copies. Check consent before recording conversations.
+3. Start a **Practice Tool** game. Wait until you can see your champion on the map. Keep the game visible. RiftClips captures the League game window and sound from its process tree. Game audio stays on. No additional sources are selected by default. In-game voice chat played by the game may still be audible.
 
 The recorder targets 720p at 30 fps and 4 Mbps. It runs during detected matches or tests and keeps up to 94 seconds or 64 MiB of compressed video in memory, plus overhead and pending saves. It saves clips without re-encoding. Leave **Prepare Discord copies automatically** off to reduce CPU use.
 

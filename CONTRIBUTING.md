@@ -4,11 +4,11 @@ Use 64-bit Windows, Git for Windows, Visual Studio Build Tools with Desktop deve
 
 ## Work on a change
 
-Start from a clean, current master. Review the scripts in .githooks before enabling them once per clone. Preserve any existing company hook policy.
+Start from the active version branch (currently `v1.0.0`). Feature and fix PRs target that branch. Only a version branch can enter `master`. Review the scripts in .githooks before enabling them once per clone. Preserve any existing company hook policy.
 
 ```powershell
-git switch master
-git pull --ff-only
+git fetch origin
+git switch --detach origin/v1.0.0
 git config --local core.hooksPath .githooks
 git switch -c feat/assist-window
 cargo run --locked
@@ -24,7 +24,7 @@ git diff --check
 git status --short
 ```
 
-Stage explicit paths and review `git diff --cached`. Use a Conventional Commit subject like `fix(obs): handle a restarted replay buffer`. Use the same format for the PR title. Push your topic branch with `git push -u origin HEAD` and open a PR to master. Include test evidence, sanitised screenshots for UI changes and migration notes for storage changes. Prefer squash merging with the PR title.
+Stage explicit paths and review `git diff --cached`. Use a Conventional Commit subject like `fix(obs): handle a restarted replay buffer`. Use the same format for the PR title. Push your topic branch with `git push -u origin HEAD` and open a PR with `v1.0.0` as the base. Include test evidence, sanitised screenshots for UI changes and migration notes for storage changes. Use a merge commit. Keep topic history linear. If your topic falls behind, start a fresh branch from the version tip and cherry-pick your commits to avoid rewriting published history.
 
 Hooks check whitespace, common private file names, formatting and commit subjects. Pre-push blocks writes to master/main and runs Clippy and fast tests. Hooks are local guardrails. CI runs the full checks and builds an installer. See [repository rules](RELEASING.md).
 

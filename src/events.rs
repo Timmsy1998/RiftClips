@@ -18,7 +18,7 @@ pub const EVENTS: [&str; 9] = [
     "Dragon steal",
     "Baron steal",
 ];
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct Rule {
     pub enabled: bool,
     pub before: u64,

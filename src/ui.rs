@@ -1241,7 +1241,12 @@ impl eframe::App for App {
             }
         }
         if let Some(player) = &mut self.player {
-            match player.poll(ctx, &self.logo) {
+            match player.poll(
+                ctx,
+                &self.logo,
+                &self.settings,
+                &self.workers.as_ref().unwrap().media,
+            ) {
                 Ok(false) => {}
                 Ok(true) => self.player = None,
                 Err(_) => {

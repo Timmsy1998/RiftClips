@@ -10,11 +10,13 @@ use std::{
 #[derive(Clone, Copy)]
 pub enum Field {
     Name,
+    Note,
 }
 impl Field {
     pub fn limit(self) -> usize {
         match self {
             Self::Name => 80,
+            Self::Note => 2000,
         }
     }
     fn path(self, dir: &Path, file: &Path, meta: &fs::Metadata) -> Result<PathBuf> {
@@ -29,6 +31,7 @@ impl Field {
         );
         let suffix = match self {
             Self::Name => "name",
+            Self::Note => "note",
         };
         Ok(dir.join(format!(
             "{}-{suffix}.txt",
@@ -37,7 +40,10 @@ impl Field {
     }
     fn validate(self, value: &str) -> Result<()> {
         ensure!(
-            value.chars().count() <= self.limit() && !value.chars().any(char::is_control),
+            value.chars().count() <= self.limit()
+                && !value
+                    .chars()
+                    .any(|c| c.is_control() && !(matches!(self, Self::Note) && c == '\n')),
             "Invalid recording text"
         );
         Ok(())
@@ -88,6 +94,21 @@ impl Field {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn notes_do_not_overwrite_names() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let file = dir.path().join("play.mp4");
+        fs::write(&file, b"video")?;
+        let path = |field: Field| field.path(dir.path(), &file, &file.metadata()?);
+        Field::Name.write(&path(Field::Name)?, "Fight")?;
+        let note = path(Field::Note)?;
+        Field::Note.write(&note, "Watch vision\nThen check smite")?;
+        assert_eq!(Field::Note.read(&note)?, "Watch vision\nThen check smite");
+        assert!(Field::Note.write(&note, &"x".repeat(2001)).is_err());
+        Field::Note.write(&note, "")?;
+        assert_eq!(Field::Name.read(&path(Field::Name)?)?, "Fight");
+        Ok(())
+    }
     #[test]
     fn names_are_bounded_and_tied_to_one_version_of_a_file() -> Result<()> {
         let tmp = tempfile::tempdir()?;

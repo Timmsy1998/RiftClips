@@ -20,6 +20,7 @@ pub struct Clip {
     pub file: PathBuf,
     pub title: String,
     pub group: String,
+    pub name: Option<(PathBuf, String)>,
     pub bytes: u64,
     pub export: bool,
     pub summary: Option<crate::events::Summary>,
@@ -38,6 +39,7 @@ impl Clip {
             && jiff::civil::Time::strptime("%H-%M-%S", stamp).is_ok()
     }
 }
+pub mod annotation;
 pub fn scan(root: &Path) -> Result<Vec<Clip>> {
     let mut clips = vec![];
     if !root.try_exists()? {
@@ -79,10 +81,26 @@ pub fn scan(root: &Path) -> Result<Vec<Clip>> {
             group,
             title,
             file: p.to_owned(),
+            name: annotation::Field::Name
+                .location(p, &e.metadata()?)
+                .ok()
+                .and_then(|path| {
+                    annotation::Field::Name
+                        .read(&path)
+                        .ok()
+                        .map(|name| (path, name))
+                }),
             bytes: e.metadata()?.len(),
             export,
             summary: None,
         });
+    }
+    for clip in &mut clips {
+        if let Some((_, name)) = &clip.name
+            && !name.is_empty()
+        {
+            clip.details.headline.clone_from(name);
+        }
     }
     clips.sort_by(|a, b| {
         (&b.group, b.details.sort, &b.title).cmp(&(&a.group, a.details.sort, &a.title))

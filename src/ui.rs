@@ -1,4 +1,5 @@
 mod chrome;
+mod editor;
 mod native;
 mod player;
 mod setup;
@@ -213,6 +214,7 @@ pub struct App {
     removal: Option<media::Removal>,
     thumbs: Thumbs,
     loading: bool,
+    editor: Option<editor::Editor>,
 }
 impl App {
     pub fn new(ctx: &Context, icon: IconData, settings: Settings) -> Self {
@@ -271,6 +273,7 @@ impl App {
             removal: None,
             thumbs: Thumbs::new(),
             loading: false,
+            editor: None,
         };
         app.refresh();
         app
@@ -1181,6 +1184,14 @@ impl App {
                                         .truncate(),
                                 )
                                 .on_hover_text(info);
+                                ui.horizontal(|ui| {
+                                    editor::Editor::button(
+                                        &mut self.editor,
+                                        ui,
+                                        clip,
+                                        media::annotation::Field::Name,
+                                    );
+                                });
                             },
                         );
                         let copy = ui
@@ -1289,6 +1300,7 @@ impl eframe::App for App {
                     .inner_margin(Margin::symmetric(14, 22)),
             )
             .show(ctx, |ui| self.sidebar(ui));
+        self.edit_recording(ctx);
         CentralPanel::default()
             .frame(
                 Frame::new()

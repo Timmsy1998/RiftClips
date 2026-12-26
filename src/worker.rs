@@ -28,7 +28,9 @@ pub enum Source {
 pub enum Work {
     Trim(Source, Job, Settings),
     Export(PathBuf, Settings),
+    Cut(PathBuf, Settings, f64, f64),
     Match {
+        timeline: media::Timeline,
         raw: PathBuf,
         folder: String,
         title: String,
@@ -94,14 +96,26 @@ type Ui = mpsc::Sender<Update>;
 fn process(job: Work, ui: &Ui) -> Result<()> {
     let root = match job {
         Work::Scan(root) => root,
+        Work::Cut(file, s, start, end) => {
+            media::cut(&s, &file, start, end)
+                .context("Cannot save selection. Check the recording and FFmpeg.")?;
+            let _ = ui.send(Update::Notice("Selection saved to Clips".into()));
+            s.library
+        }
         Work::Match {
+            timeline,
             raw,
             folder,
             title,
             settings,
         } => {
-            media::finish_match(&settings, &raw, &folder, &title)?;
-            let _ = ui.send(Update::Notice("Full match saved".into()));
+            let path = media::finish_match(&settings, &raw, &folder, &title)?;
+            let msg = if media::save_markers(&path, &timeline).is_err() {
+                "Match saved without event markers"
+            } else {
+                "Full match saved"
+            };
+            let _ = ui.send(Update::Notice(msg.into()));
             settings.library
         }
         Work::Trim(raw, job, s) => {
@@ -288,6 +302,7 @@ fn game_capture(
             ui,
         )?),
     };
+    rec.mark(&mut tracker.markers);
     let status = rec.ready();
     if matches!(status, Ok(false)) {
         return Ok(false);

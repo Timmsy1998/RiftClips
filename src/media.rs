@@ -190,6 +190,95 @@ fn remux(s: &Settings, src: &Path, folder: &str, title: &str, input: &[&str]) ->
             "-map", "0:v:0", "-map", "0:a?", "-c", "copy", "-f", "matroska",
         ],
     )?;
+    publish(&dir, title, tmp)
+}
+
+pub type Timeline = std::sync::Arc<std::sync::Mutex<Vec<(f64, usize)>>>;
+fn marker_key(path: &Path) -> Result<String> {
+    use sha2::{Digest, Sha256};
+    let info = path.metadata()?;
+    let digest = Sha256::new()
+        .chain_update(path.as_os_str().as_encoded_bytes())
+        .chain_update(info.len().to_le_bytes())
+        .chain_update(
+            info.modified()?
+                .duration_since(std::time::UNIX_EPOCH)?
+                .as_nanos()
+                .to_le_bytes(),
+        )
+        .finalize();
+    Ok(format!("timeline-{digest:x}.json"))
+}
+pub fn save_markers(path: &Path, timeline: &Timeline) -> Result<()> {
+    let markers = timeline
+        .lock()
+        .map_err(|_| anyhow::anyhow!("Cannot read timeline"))?;
+    if !markers.is_empty() {
+        crate::config::write(&marker_key(path)?, &serde_json::to_vec(&*markers)?)?;
+    }
+    Ok(())
+}
+pub fn markers(path: &Path) -> Option<Vec<(f64, usize)>> {
+    use std::io::Read;
+    let input = fs::File::open(crate::config::data().join(marker_key(path).ok()?)).ok()?;
+    let mut list: Vec<(f64, usize)> = serde_json::from_reader(input.take(96 * 1024)).ok()?;
+    list.truncate(2048);
+    list.retain(|(time, kind)| (0.0..86400.).contains(time) && *kind < crate::events::EVENTS.len());
+    Some(list)
+}
+
+pub fn cut(s: &Settings, src: &Path, start: f64, end: f64) -> Result<PathBuf> {
+    ensure!(
+        (0.0..86400.).contains(&start) && (1.0..=300.).contains(&(end - start)),
+        "Choose 1 second to 5 minutes"
+    );
+    ensure!(
+        local(src)
+            && local(&s.library)
+            && src.starts_with(&s.library)
+            && src.canonicalize()?.starts_with(s.library.canonicalize()?)
+            && src
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("mkv") || e.eq_ignore_ascii_case("mp4")),
+        "Choose a library video"
+    );
+    let mut dir = src.parent().context("Missing folder")?;
+    if dir.ends_with("Discord") && dir != s.library {
+        dir = dir.parent().context("Missing original folder")?;
+    }
+    let tmp = NamedTempFile::new_in(dir)?;
+    run(
+        s,
+        src,
+        &tmp,
+        &["-ss", &format!("{start:.3}")],
+        &[
+            "-t",
+            &format!("{:.3}", end - start),
+            "-map",
+            "0:v:0",
+            "-map",
+            "0:a?",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "veryfast",
+            "-crf",
+            "18",
+            "-c:a",
+            "aac",
+            "-f",
+            "matroska",
+        ],
+    )?;
+    publish(
+        dir,
+        &format!("{} - Selection", jiff::Zoned::now().strftime("%H-%M-%S")),
+        tmp,
+    )
+}
+
+fn publish(dir: &Path, title: &str, tmp: NamedTempFile) -> Result<PathBuf> {
     for n in 1..=999 {
         let suffix = if n == 1 {
             String::new()

@@ -149,6 +149,7 @@ impl Job {
 }
 #[derive(Default)]
 pub struct Tracker {
+    pub markers: Vec<(Instant, usize)>,
     last: Option<u64>,
     game: f64,
     folder: String,
@@ -225,6 +226,14 @@ impl Tracker {
             let Some(kind) = classify(e, &ids) else {
                 continue;
             };
+            if s.record_match() && self.markers.len() < 2048 {
+                let delay = e["EventTime"]
+                    .as_f64()
+                    .map_or(0., |t| (game - t).clamp(0., 86400.));
+                if let Some(at) = now.checked_sub(Duration::from_secs_f64(delay)) {
+                    self.markers.push((at, kind));
+                }
+            }
             let label = EVENTS[kind];
             let rule = &s.rules[label];
             if !rule.enabled || (s.record_match() && !s.match_clips) {

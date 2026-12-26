@@ -143,6 +143,7 @@ impl MatchWriter {
                 raw,
                 folder: folder.into(),
                 title,
+                timeline: Default::default(),
                 settings: s.clone(),
             },
             work: work.clone(),
@@ -202,6 +203,7 @@ pub struct Recorder {
     audio: Option<JoinHandle<Result<()>>>,
     reader: Option<JoinHandle<()>>,
     ring: Arc<Mutex<Ring>>,
+    timeline: crate::media::Timeline,
     started: Instant,
     outstanding: Vec<Weak<Chunks>>,
     pub audio_warnings: std::sync::mpsc::Receiver<usize>,
@@ -344,6 +346,7 @@ impl Recorder {
             reader: None,
             audio: None,
             ring: ring.clone(),
+            timeline: Default::default(),
             started: Instant::now(),
             outstanding: vec![],
             audio_warnings,
@@ -353,7 +356,12 @@ impl Recorder {
         }
         let recording = if s.record_match() && !folder.is_empty() {
             match MatchWriter::open(s, folder, work, ui) {
-                Ok(writer) => Some(writer),
+                Ok(writer) => {
+                    if let Work::Match { timeline, .. } = &writer.job {
+                        recorder.timeline = timeline.clone();
+                    }
+                    Some(writer)
+                }
                 Err(_) => {
                     let _ = ui.send(Update::Notice(
                         "Cannot start full match. Check library and free space.".into(),
@@ -368,6 +376,20 @@ impl Recorder {
             Some(thread::Builder::new().spawn(move || receive(pipe, &ring, recording))?);
         recorder.audio = Some(thread::Builder::new().spawn(move || game.stream(audio))?);
         Ok(recorder)
+    }
+    pub fn mark(&self, markers: &mut Vec<(Instant, usize)>) {
+        if markers.is_empty() {
+            return;
+        }
+        if let Ok(mut timeline) = self.timeline.lock() {
+            for (at, kind) in markers.drain(..) {
+                if timeline.len() < 2048
+                    && let Some(t) = at.checked_duration_since(self.started)
+                {
+                    timeline.push((t.as_secs_f64(), kind));
+                }
+            }
+        }
     }
     pub fn ready(&mut self) -> Result<bool> {
         ensure!(
@@ -532,6 +554,7 @@ mod tests {
             folder,
             title,
             settings,
+            ..
         } = jobs.try_recv().unwrap()
         else {
             panic!()
@@ -544,6 +567,10 @@ mod tests {
         let full = crate::media::finish_match(&settings, &raw, &folder, &title).unwrap();
         assert!(!raw.exists());
         assert!(crate::media::thumbnail(&s, &full).is_ok());
+        let edit = crate::media::cut(&s, &full, 0.25, 1.5).unwrap();
+        assert_ne!(edit, full);
+        assert!(full.exists() && crate::media::thumbnail(&s, &edit).is_ok());
+        assert_ne!(edit, crate::media::cut(&s, &full, 0.25, 1.5).unwrap());
         let mut ring = ring.into_inner().unwrap();
         assert_eq!(ring.groups.len(), 3);
         ring.groups.pop_front();

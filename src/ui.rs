@@ -414,6 +414,10 @@ impl App {
         });
     }
     fn updates(&mut self, ui: &mut Ui) {
+        // Surface a pending installer on the recording page before a game starts.
+        if self.section != 4 && !matches!(self.updater.status, Some(Status::Available(..))) {
+            return;
+        }
         ui.horizontal_wrapped(|ui| {
             ui.strong(concat!("RiftClips v", env!("CARGO_PKG_VERSION")));
             if ui
@@ -521,38 +525,28 @@ impl App {
     }
     fn settings(&mut self, ui: &mut Ui) {
         let obs = self.draft.engine == Engine::Obs;
-        if self.section == 4 {
-            self.updates(ui);
-            self.development.show(ui);
-            return;
-        }
-        if self.section == 0 {
-            self.recording(ui);
-        }
-        if self.section == 1 {
-            if obs {
-                muted(
-                    ui,
-                    "Choose recording devices in OBS under Settings → Audio.",
-                );
-            } else {
-                self.audio_settings(ui);
+        match self.section {
+            0 => {
+                self.recording(ui);
+                if obs && self.settings.engine == Engine::Obs {
+                    self.obs_setup(ui);
+                }
             }
-            return;
-        }
-        if self.section == 2 {
-            self.sharing(ui, obs);
-            return;
-        }
-        if self.section == 3 {
-            self.league(ui, obs);
-            return;
-        }
-        if obs && self.settings.engine == Engine::Obs {
-            self.obs_setup(ui);
+            1 if obs => muted(
+                ui,
+                "Choose recording devices in OBS under Settings → Audio.",
+            ),
+            1 => self.audio_settings(ui),
+            2 => self.sharing(ui, obs),
+            3 => self.league(ui, obs),
+            _ => {
+                self.updates(ui);
+                self.development.show(ui);
+            }
         }
     }
     fn recording(&mut self, ui: &mut Ui) {
+        self.updates(ui);
         ui.horizontal_wrapped(|ui| {
             ui.selectable_value(&mut self.draft.engine, Engine::Obs, "OBS Replay Buffer");
             ui.selectable_value(&mut self.draft.engine, Engine::Amd, "Lightweight / AMD");
@@ -569,7 +563,7 @@ impl App {
                 "League game window only   ·   720p / 30 fps   ·   Game audio   ·   Hardware H.264",
             );
         }
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             if !obs {
                 ui.checkbox(&mut self.draft.force_hdr, "Force HDR tone mapping")
                     .on_hover_text(

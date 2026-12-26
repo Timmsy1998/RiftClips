@@ -15,8 +15,8 @@ const PROFILE: &str = if cfg!(debug_assertions) {
 pub enum Engine {
     #[default]
     Obs,
-    Amd,
-    Nvidia,
+    #[serde(alias = "Amd", alias = "Nvidia")]
+    Lightweight,
 }
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -257,7 +257,13 @@ mod tests {
         s.full_match = true;
         s.match_clips = false;
         assert!(s.events_enabled() && !s.record_match());
-        s.engine = Engine::Amd;
+        for old in ["Amd", "Nvidia", "Lightweight"] {
+            assert!(
+                serde_json::from_value::<Engine>(serde_json::json!(old)).unwrap()
+                    == Engine::Lightweight
+            );
+        }
+        s.engine = Engine::Lightweight;
         assert!(s.record_match() && !s.events_enabled());
         s.full_match = false;
         assert!(s.events_enabled());

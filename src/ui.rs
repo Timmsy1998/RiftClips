@@ -521,18 +521,17 @@ impl App {
         self.updates(ui);
         ui.horizontal_wrapped(|ui| {
             ui.selectable_value(&mut self.draft.engine, Engine::Obs, "OBS Replay Buffer");
-            ui.selectable_value(&mut self.draft.engine, Engine::Amd, "Lightweight / AMD");
             ui.selectable_value(
                 &mut self.draft.engine,
-                Engine::Nvidia,
-                "Lightweight / NVIDIA",
+                Engine::Lightweight,
+                "Lightweight Recorder",
             );
         });
         let obs = self.draft.engine == Engine::Obs;
         if !obs {
             muted(
                 ui,
-                "League game window only   ·   720p / 30 fps   ·   Game audio   ·   Hardware H.264",
+                "League game window only   ·   720p / 30 fps   ·   Game audio   ·   Automatic AMD or NVIDIA H.264",
             );
         }
         ui.horizontal(|ui| {

@@ -273,7 +273,7 @@ mod tests {
         }
         let mut quiet = Tracker::default();
         let settings = Settings {
-            engine: crate::config::Engine::Nvidia,
+            engine: crate::config::Engine::Lightweight,
             full_match: true,
             match_clips: false,
             ..Default::default()

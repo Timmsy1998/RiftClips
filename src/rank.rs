@@ -175,6 +175,7 @@ pub struct Feed {
     ids: Vec<String>,
     key: &'static str,
     indices: Vec<usize>,
+    retry: Option<std::time::Instant>,
 }
 impl Feed {
     pub fn read(&mut self, mut get: impl FnMut(&str) -> Value, average: bool) -> (Value, String) {
@@ -194,13 +195,16 @@ impl Feed {
         };
         let mut ids = if average { visible(&session) } else { vec![] };
         ids.sort_unstable();
-        if self.ids != ids || self.key != key {
+        if self.ids != ids
+            || self.key != key
+            || self.retry.is_some_and(|at| std::time::Instant::now() >= at)
+        {
+            self.retry = None;
             self.indices.clear();
             for id in &ids {
-                if let Some(i) = parse(&get(&format!("/lol-ranked/v1/ranked-stats/{id}")), key)
-                    .and_then(|r| r.index)
-                {
-                    self.indices.push(i)
+                match parse(&get(&format!("/lol-ranked/v1/ranked-stats/{id}")), key) {
+                    Some(rank) => self.indices.extend(rank.index),
+                    None => self.retry = Some(std::time::Instant::now() + Duration::from_secs(30)),
                 }
                 thread::sleep(Duration::from_millis(100));
             }
@@ -212,10 +216,13 @@ impl Feed {
         let Rank {
             tier, division, lp, ..
         } = rank;
-        let text = match lp {
+        let mut text = match lp {
             Some(lp) => format!("{basis}   {tier} {division}   {lp} LP"),
             None => format!("{basis}   Unranked"),
         };
+        if count >= 2 {
+            text.push_str(&format!("   Lobby average {average} ({count} ranked)"));
+        }
         (
             json!({"queue":queue,"basis":basis,"tier":tier,"division":division,"lp":lp,"average":average,"count":count}),
             text,
@@ -259,11 +266,25 @@ mod tests {
         );
     }
     #[test]
+    fn retry_missing_stats() {
+        let mut feed = Feed::default();
+        for ready in [false, true] {
+            let (data,_)=feed.read(|path|match path {
+ "/lol-gameflow/v1/session"=>json!({"phase":"InProgress","gameData":{"queueId":440,"teamOne":[{"gameName":"A","puuid":"aaaaaaaaaaaaaaaaaaaa"},{"gameName":"B","puuid":"bbbbbbbbbbbbbbbbbbbb"}]}}),
+ _ if !ready && path.ends_with("bbbbbbbbbbbbbbbbbbbb")=>Value::Null,
+ _=>json!({"queueMap":{(FLEX):{"tier":"GOLD","division":"III"}}})
+ },true);
+            assert_eq!(data["count"], if ready { 2 } else { 0 });
+            assert_eq!(feed.retry.is_some(), !ready);
+            feed.retry = Some(std::time::Instant::now());
+        }
+    }
+    #[test]
     fn average_is_private_opt_in_and_cached() {
         let mut feed = Feed::default();
         let mut calls = vec![];
         for enabled in [false, true, true] {
-            let (data,_)=feed.read(|path|match path{
+            let (data,text)=feed.read(|path|match path{
  "/lol-gameflow/v1/session"=>json!({"phase":"InProgress","gameData":{"queueId":440,"teamOne":[
  {"gameName":"Private","puuid":"aaaaaaaaaaaaaaaaaaaa","isHidden":true},
  {"gameName":"Private","puuid":"bbbbbbbbbbbbbbbbbbbb","nameVisibilityType":"HIDDEN"},
@@ -275,6 +296,10 @@ mod tests {
             assert_eq!(
                 data,
                 json!({"queue":"Ranked Flex","basis":"Flex","tier":"GOLD","division":"III","lp":12,"average":if enabled{"Platinum I"}else{""},"count":if enabled{2}else{0}})
+            );
+            assert_eq!(
+                text.contains("Lobby average Platinum I (2 ranked)"),
+                enabled
             );
             assert_eq!(calls.len(), if enabled { 2 } else { 0 });
         }

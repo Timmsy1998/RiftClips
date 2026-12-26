@@ -884,8 +884,11 @@ impl App {
                     ui.add(
                         Label::new(
                             RichText::new(format!(
-                                "{}    {}    {}",
-                                d.match_name, d.queue, d.started
+                                "{}    {}    {}    {}",
+                                d.match_name,
+                                d.queue,
+                                d.started,
+                                clip.summary.map(|s| s.label()).unwrap_or_default()
                             ))
                             .color(SOFT),
                         )

@@ -3,6 +3,7 @@ mod editor;
 mod native;
 mod player;
 mod setup;
+mod source_picker;
 use crate::{
     catalog,
     config::{self, Engine, Settings},
@@ -205,6 +206,7 @@ pub struct App {
     sheets: HashMap<usize, TextureHandle>,
     tray: Option<TrayIcon>,
     clips: Vec<Clip>,
+    source_picker_open: bool,
     device_scan: Option<std::thread::JoinHandle<(Vec<crate::audio::Source>, bool)>>,
     applications: Vec<crate::audio::Source>,
     search: [String; 2],
@@ -264,6 +266,7 @@ impl App {
             sheets: HashMap::new(),
             tray,
             clips: vec![],
+            source_picker_open: false,
             device_scan: None,
             applications: vec![],
             search: Default::default(),
@@ -480,7 +483,7 @@ impl App {
         ui.separator();
     }
     fn audio_settings(&mut self, ui: &mut Ui) {
-        use crate::audio::{LIMIT, Source};
+        use crate::audio::LIMIT;
         if self.device_scan.as_ref().is_some_and(|h| h.is_finished()) {
             match self.device_scan.take().unwrap().join() {
                 Ok((list, ok)) => {
@@ -501,42 +504,28 @@ impl App {
                 ui,
                 format!("Game audio on, {} of {LIMIT} added", sources.len()),
             );
-            ui.add_enabled_ui(sources.len() < LIMIT, |ui| {
-                let menu = ui.menu_button("Add source", |ui| {
-                    if !sources.contains(&Source::Microphone)
-                        && ui.button("Default microphone").clicked()
-                    {
-                        sources.push(Source::Microphone);
-                        ui.close();
-                    }
-                    ui.separator();
-                    ui.set_max_width(320.);
-                    ScrollArea::vertical().max_height(205.).show(ui, |ui| {
-                        for app in &self.applications {
-                            let button =
-                                ui.add_enabled(!app.selected(sources), Button::new(app.label()));
-                            let button = if let Source::Application(path) = app {
-                                button.on_hover_text(path.display().to_string())
-                            } else {
-                                button
-                            };
-                            if button.clicked() {
-                                sources.push(app.clone());
-                                ui.close();
-                            }
-                        }
-                    });
-                });
-                if menu.response.clicked() {
-                    refresh = true;
-                }
-            });
+            if ui
+                .add_enabled(sources.len() < LIMIT, Button::new("Add source"))
+                .clicked()
+            {
+                self.source_picker_open = true;
+                refresh = true;
+            }
             if self.device_scan.is_some() {
                 ui.spinner();
             } else if ui.button("Refresh devices").clicked() {
                 refresh = true;
             }
         });
+        if self.source_picker_open {
+            self.source_picker_open = source_picker::show(
+                ui.ctx(),
+                sources,
+                &self.applications,
+                self.device_scan.is_some(),
+                &mut refresh,
+            );
+        }
         if refresh && self.device_scan.is_none() {
             self.device_scan = Some(std::thread::spawn(|| {
                 let devices = crate::audio::devices();

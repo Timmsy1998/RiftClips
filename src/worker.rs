@@ -34,6 +34,7 @@ pub enum Work {
         title: String,
         settings: Settings,
     },
+    Remove(media::Removal),
     Scan(PathBuf),
 }
 pub enum Update {
@@ -93,6 +94,13 @@ impl Workers {
 type Ui = mpsc::Sender<Update>;
 fn process(job: Work, ui: &Ui) -> Result<()> {
     let root = match job {
+        Work::Remove(request) => {
+            let root = request
+                .execute()
+                .context("Cannot delete. Close the video and refresh the library.")?;
+            let _ = ui.send(Update::Notice("Recording deleted".into()));
+            root
+        }
         Work::Scan(root) => root,
         Work::Match {
             raw,

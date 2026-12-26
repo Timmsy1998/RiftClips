@@ -12,7 +12,10 @@ use std::{
 };
 use tempfile::NamedTempFile;
 
+mod removal;
+pub use removal::Removal;
 pub struct Clip {
+    modified: Option<std::time::SystemTime>,
     pub details: crate::catalog::Details,
     pub file: PathBuf,
     pub title: String,
@@ -70,6 +73,7 @@ pub fn scan(root: &Path) -> Result<Vec<Clip>> {
             .to_string_lossy()
             .into_owned();
         clips.push(Clip {
+            modified: e.metadata()?.modified().ok(),
             details: crate::catalog::Details::parse(&group, &title),
             group,
             title,

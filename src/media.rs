@@ -12,6 +12,7 @@ use std::{
 };
 use tempfile::NamedTempFile;
 
+pub mod annotation;
 pub struct Clip {
     pub details: crate::catalog::Details,
     pub file: PathBuf,
@@ -19,6 +20,7 @@ pub struct Clip {
     pub group: String,
     pub bytes: u64,
     pub export: bool,
+    pub name: Option<(PathBuf, String)>,
 }
 impl Clip {
     pub fn is_match(&self) -> bool {
@@ -76,11 +78,27 @@ pub fn scan(root: &Path) -> Result<Vec<Clip>> {
             file: p.to_owned(),
             bytes: e.metadata()?.len(),
             export,
+            name: annotation::Field::Name
+                .location(p, &e.metadata()?)
+                .ok()
+                .and_then(|path| {
+                    annotation::Field::Name
+                        .read(&path)
+                        .ok()
+                        .map(|name| (path, name))
+                }),
         });
     }
     clips.sort_by(|a, b| {
         (&b.group, b.details.sort, &b.title).cmp(&(&a.group, a.details.sort, &a.title))
     });
+    for clip in &mut clips {
+        if let Some((_, name)) = &clip.name
+            && !name.is_empty()
+        {
+            clip.details.headline.clone_from(name);
+        }
+    }
     Ok(clips)
 }
 

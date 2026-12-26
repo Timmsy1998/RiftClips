@@ -17,9 +17,9 @@ pub struct Clip {
     pub file: PathBuf,
     pub title: String,
     pub group: String,
+    pub name: Option<(PathBuf, String)>,
     pub bytes: u64,
     pub export: bool,
-    pub name: Option<(PathBuf, String)>,
 }
 impl Clip {
     pub fn is_match(&self) -> bool {
@@ -76,8 +76,6 @@ pub fn scan(root: &Path) -> Result<Vec<Clip>> {
             group,
             title,
             file: p.to_owned(),
-            bytes: e.metadata()?.len(),
-            export,
             name: annotation::Field::Name
                 .location(p, &e.metadata()?)
                 .ok()
@@ -87,11 +85,10 @@ pub fn scan(root: &Path) -> Result<Vec<Clip>> {
                         .ok()
                         .map(|name| (path, name))
                 }),
+            bytes: e.metadata()?.len(),
+            export,
         });
     }
-    clips.sort_by(|a, b| {
-        (&b.group, b.details.sort, &b.title).cmp(&(&a.group, a.details.sort, &a.title))
-    });
     for clip in &mut clips {
         if let Some((_, name)) = &clip.name
             && !name.is_empty()
@@ -99,6 +96,9 @@ pub fn scan(root: &Path) -> Result<Vec<Clip>> {
             clip.details.headline.clone_from(name);
         }
     }
+    clips.sort_by(|a, b| {
+        (&b.group, b.details.sort, &b.title).cmp(&(&a.group, a.details.sort, &a.title))
+    });
     Ok(clips)
 }
 

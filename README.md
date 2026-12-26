@@ -24,6 +24,16 @@ Save the whole fight leading up to a Baron steal or a pentakill. Choose which pl
 
 Record with a compatible AMD or NVIDIA GPU on Windows 11, or use your existing OBS setup. After the game, find a play by champion and use **Copy for Discord** to share it.
 
+## How does RiftClips compare with Medal and Outplayed?
+
+| Recording choice | RiftClips | [Medal](https://support.medal.tv/support/solutions/articles/48001167701) | [Outplayed](https://support.overwolf.com/support/solutions/articles/9000284659-how-to-use-outplayed) |
+| --- | --- | --- | --- |
+| Save individual plays | Select League events and choose how much video to keep before and after each play. | Turn on automatic clipping for supported game events. | Select events in Highlights mode and adjust the duration around each event. |
+| Review plays during a longer recording | Enable **Record full matches** and **Save event clips too** for a match video and separate clips. | Full Session Recording creates automatic bookmarks instead of separate automatic clips. | Full Match and Full Session can bookmark selected events. |
+| Choose what to record | Capture the League game window with the built-in recorder or use an OBS Replay Buffer scene for clips. | Choose automatic clipping or Full Session Recording for a supported game. | Full Match follows match boundaries. Full Session runs from game launch to exit. |
+
+The linked guides describe each app’s capture modes. Event support varies by game. For RiftClips, the full match options apply to the [built-in recorder](#lightweight-recording).
+
 ## Install RiftClips
 
 1. Open the [latest release](https://github.com/Timmsy1998/RiftClips/releases/latest) and expand **Assets**.

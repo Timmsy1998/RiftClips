@@ -210,6 +210,7 @@ pub struct App {
     filter: usize,
     reverse: bool,
     player: Option<player::Player>,
+    removal: Option<media::Removal>,
     thumbs: Thumbs,
     loading: bool,
 }
@@ -267,6 +268,7 @@ impl App {
             filter: 0,
             reverse: false,
             player: None,
+            removal: None,
             thumbs: Thumbs::new(),
             loading: false,
         };
@@ -865,6 +867,46 @@ impl App {
             self.save();
         }
     }
+    fn confirm_removal(&mut self, ctx: &Context) {
+        let Some(request) = self.removal.as_ref() else {
+            return;
+        };
+        let mut cancel = false;
+        let mut delete = false;
+        let dialog = Modal::new(Id::new("delete-recording")).show(ctx, |ui| {
+            ui.set_width(400.);
+            ui.heading("Permanently delete this video?");
+            ui.label(request.file.display().to_string());
+            muted(
+                ui,
+                "This removes the file from disk and skips the Recycle Bin. Other copies are kept.",
+            );
+            ui.horizontal(|ui| {
+                cancel = ui.button("Cancel").clicked();
+                delete = ui
+                    .button(RichText::new("Delete permanently").color(Color32::LIGHT_RED))
+                    .clicked();
+            });
+        });
+        if delete {
+            let request = self.removal.take().unwrap();
+            self.notice = if self
+                .workers
+                .as_ref()
+                .unwrap()
+                .media
+                .try_send(Work::Remove(request))
+                .is_ok()
+            {
+                "Deleting video…"
+            } else {
+                "Queue busy. Video kept."
+            }
+            .into();
+        } else if cancel || dialog.should_close() {
+            self.removal = None;
+        }
+    }
     fn gallery(&mut self, ui: &mut Ui) {
         let matches = self.page == Page::Matches;
         ui.horizontal_wrapped(|ui| {
@@ -1058,20 +1100,37 @@ impl App {
                                 StrokeKind::Inside,
                             );
                         }
-                        if response
-                            .on_hover_text(if matches { "Play match" } else { "Play clip" })
-                            .clicked()
-                        {
-                            if self.player.is_some() {
-                                self.notice =
-                                    "Close the current player to open another recording.".into();
-                            } else {
-                                self.player = Some(player::Player::new(
-                                    clip.file.clone(),
-                                    d.headline.clone(),
-                                ));
+                        let mut play = false;
+                        let mut share = false;
+                        let mut remove = false;
+                        let mut folder = false;
+                        let mut menu = |ui: &mut Ui| {
+                            ui.set_min_width(158.);
+                            if ui.button("Play").clicked() {
+                                play = true;
+                                ui.close();
                             }
-                        }
+                            if ui.button("Open folder").clicked() {
+                                folder = true;
+                                ui.close();
+                            }
+                            if !matches && ui.button("Copy for Discord").clicked() {
+                                share = true;
+                                ui.close();
+                            }
+                            ui.separator();
+                            if ui
+                                .button(RichText::new("Delete video…").color(Color32::LIGHT_RED))
+                                .clicked()
+                            {
+                                remove = true;
+                                ui.close();
+                            }
+                        };
+                        response.context_menu(&mut menu);
+                        let clicked = response
+                            .on_hover_text(if matches { "Play match" } else { "Play clip" })
+                            .clicked();
                         if let Some(c) = d.portrait {
                             portrait(ui, &mut self.sheets, c);
                         }
@@ -1084,7 +1143,8 @@ impl App {
                                 ui.add(
                                     Label::new(RichText::new(title).size(17.).strong()).truncate(),
                                 )
-                                .on_hover_text(&clip.title);
+                                .on_hover_text(&clip.title)
+                                .context_menu(&mut menu);
                                 let info = {
                                     let size = if clip.bytes < 1_000_000 {
                                         format!("{} KB", clip.bytes.div_ceil(1000))
@@ -1100,31 +1160,50 @@ impl App {
                                 .on_hover_text(info);
                             },
                         );
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if ui.button("Folder").clicked()
-                                && media::open_folder(&clip.file).is_err()
+                        let copy = ui
+                            .with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                ui.menu_button("More", menu);
+                                !matches && ui.button("Copy for Discord").clicked()
+                            })
+                            .inner;
+
+                        if play || clicked {
+                            if self.player.is_some() {
+                                self.notice =
+                                    "Close the current player to open another recording.".into();
+                            } else {
+                                self.player = Some(player::Player::new(
+                                    clip.file.clone(),
+                                    d.headline.clone(),
+                                ));
+                            }
+                        }
+                        if remove {
+                            if self.player.is_some() {
+                                self.notice = "Close the player before deleting a video.".into();
+                            } else {
+                                self.removal =
+                                    Some(media::Removal::new(&self.settings.library, clip));
+                            }
+                        }
+                        if folder && media::open_folder(&clip.file).is_err() {
+                            self.notice = "Cannot open folder".into();
+                        }
+                        if copy || share {
+                            self.notice = if self
+                                .workers
+                                .as_ref()
+                                .unwrap()
+                                .media
+                                .try_send(Work::Export(clip.file.clone(), self.settings.clone()))
+                                .is_ok()
                             {
-                                self.notice = "Cannot open folder".into();
+                                "Preparing MP4..."
+                            } else {
+                                "Queue busy"
                             }
-                            if !matches && ui.button("Copy for Discord").clicked() {
-                                self.notice = if self
-                                    .workers
-                                    .as_ref()
-                                    .unwrap()
-                                    .media
-                                    .try_send(Work::Export(
-                                        clip.file.clone(),
-                                        self.settings.clone(),
-                                    ))
-                                    .is_ok()
-                                {
-                                    "Preparing MP4..."
-                                } else {
-                                    "Queue busy"
-                                }
-                                .into();
-                            }
-                        });
+                            .into();
+                        }
                     },
                 );
             }
@@ -1218,6 +1297,7 @@ impl eframe::App for App {
                     _ => self.gallery(ui),
                 }
             });
+        self.confirm_removal(ctx);
     }
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
         self.workers.take().unwrap().shutdown();

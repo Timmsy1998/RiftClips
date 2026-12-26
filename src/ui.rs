@@ -598,7 +598,7 @@ impl App {
         if !obs {
             muted(
                 ui,
-                "League game window only   ·   720p / 30 fps   ·   Game audio   ·   Automatic AMD or NVIDIA H.264",
+                "League game window only   ·   Game audio   ·   Automatic AMD or NVIDIA H.264",
             );
         }
         ui.horizontal_wrapped(|ui| {
@@ -612,7 +612,7 @@ impl App {
                     ui.checkbox(&mut self.draft.match_clips, "Save event clips too");
                 }
             } else {
-                muted(ui, "Event clips use the OBS replay buffer.");
+                muted(ui, "Event clips use the OBS replay buffer. Set resolution and FPS in OBS under Settings → Video.");
             }
             if obs && ui.button("Import from OBS").clicked() {
                 match config::import() {
@@ -627,7 +627,24 @@ impl App {
             }
         });
         if !obs {
-            use crate::config::Quality;
+            use crate::config::{FrameRate, Quality, Resolution};
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Resolution");
+                for resolution in Resolution::ALL {
+                    let (width, height) = resolution.dimensions();
+                    ui.selectable_value(
+                        &mut self.draft.resolution,
+                        resolution,
+                        format!("{height}p"),
+                    )
+                    .on_hover_text(format!("{width} × {height}"));
+                }
+                ui.separator();
+                ui.label("FPS");
+                for rate in FrameRate::ALL {
+                    ui.selectable_value(&mut self.draft.frame_rate, rate, rate.fps().to_string());
+                }
+            });
             ui.horizontal_wrapped(|ui| {
                 ui.label("Video quality");
                 for (level, label) in [

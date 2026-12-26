@@ -15,6 +15,14 @@ impl Editor {
     pub(super) fn button(slot: &mut Option<Self>, ui: &mut Ui, clip: &Clip, field: Field) {
         let (label, data) = match field {
             Field::Name => ("Rename", &clip.name),
+            Field::Note => (
+                if clip.note.as_ref().is_some_and(|(_, s)| !s.is_empty()) {
+                    "Edit note"
+                } else {
+                    "Add note"
+                },
+                &clip.note,
+            ),
         };
         if ui
             .add_enabled(data.is_some(), Button::new(label).small())
@@ -62,6 +70,11 @@ impl App {
             ui.add_enabled_ui(editor.pending.is_none(), |ui| {
                 let field = editor.field;
                 let input = match field {
+ Field::Note=>{
+ ui.heading("Recording note");
+ ui.label("Saved on this PC, even after video deletion. Clear the note to remove it.");
+ TextEdit::multiline(&mut editor.draft).desired_rows(5).hint_text("What should you review?")
+ }
                     Field::Name => {
                         ui.heading("Recording name");
                         ui.label(
@@ -70,7 +83,7 @@ impl App {
                         TextEdit::singleline(&mut editor.draft).hint_text("Name this play")
                     }
                 };
-                let response = ui.add(input.desired_width(f32::INFINITY).char_limit(field.limit()));
+                let response=ScrollArea::vertical().max_height(165.).show(ui,|ui|ui.add(input.desired_width(ui.available_width()).char_limit(field.limit()))).inner;
                 if editor.focus {
                     response.request_focus();
                     editor.focus = false;

@@ -966,6 +966,28 @@ impl App {
                                         clip,
                                         media::annotation::Field::Name,
                                     );
+                                    editor::Editor::button(
+                                        &mut self.editor,
+                                        ui,
+                                        clip,
+                                        media::annotation::Field::Note,
+                                    );
+                                    if let Some((_, text)) = &clip.note
+                                        && !text.is_empty()
+                                        && ui.available_width() > 40.
+                                    {
+                                        ui.add(
+                                            Label::new(
+                                                RichText::new(
+                                                    text.lines().next().unwrap_or_default(),
+                                                )
+                                                .small()
+                                                .color(SOFT),
+                                            )
+                                            .truncate(),
+                                        )
+                                        .on_hover_text(text);
+                                    }
                                 });
                             },
                         );

@@ -17,6 +17,7 @@ pub struct Clip {
     pub file: PathBuf,
     pub title: String,
     pub group: String,
+    pub note: Option<(PathBuf, String)>,
     pub name: Option<(PathBuf, String)>,
     pub bytes: u64,
     pub export: bool,
@@ -84,6 +85,15 @@ pub fn scan(root: &Path) -> Result<Vec<Clip>> {
                         .read(&path)
                         .ok()
                         .map(|name| (path, name))
+                }),
+            note: annotation::Field::Note
+                .location(p, &e.metadata()?)
+                .ok()
+                .and_then(|path| {
+                    annotation::Field::Note
+                        .read(&path)
+                        .ok()
+                        .map(|note| (path, note))
                 }),
             bytes: e.metadata()?.len(),
             export,

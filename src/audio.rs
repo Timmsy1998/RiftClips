@@ -19,12 +19,18 @@ pub const LIMIT: usize = 4;
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Source {
     Microphone,
+    Endpoint {
+        id: String,
+        label: String,
+        output: bool,
+    },
     Application(PathBuf),
 }
 impl Source {
     pub fn label(&self) -> &str {
         match self {
             Self::Microphone => "Default microphone",
+            Self::Endpoint { label, .. } => label,
             Self::Application(p) => p
                 .file_name()
                 .and_then(|n| n.to_str())
@@ -34,6 +40,9 @@ impl Source {
     fn allowed(&self) -> bool {
         match self {
             Self::Microphone => true,
+            Self::Endpoint { id, label, .. } => [id, label].iter().all(|s| {
+                !s.trim().is_empty() && s.len() <= 1024 && !s.chars().any(char::is_control)
+            }),
             Self::Application(p) => {
                 crate::config::local(p)
                     && p.extension().is_some_and(|e| e.eq_ignore_ascii_case("exe"))
@@ -42,6 +51,48 @@ impl Source {
         }
     }
 }
+impl Source {
+    pub fn selected(&self, sources: &[Self]) -> bool {
+        sources.iter().any(|other| match (self, other) {
+            (Self::Endpoint { id, .. }, Self::Endpoint { id: other, .. }) => {
+                id.eq_ignore_ascii_case(other)
+            }
+            _ => self == other,
+        })
+    }
+}
+
+pub fn devices() -> Result<Vec<Source>> {
+    wasapi::initialize_mta().ok()?;
+    let result = enumerate();
+    unsafe { wasapi::deinitialize() };
+    result
+}
+fn enumerate() -> Result<Vec<Source>> {
+    let enumerator = wasapi::DeviceEnumerator::new()?;
+    let mut list = Vec::new();
+    for (direction, kind) in [(Direction::Capture, "Input"), (Direction::Render, "Output")] {
+        let collection = enumerator.get_device_collection(direction)?;
+        for i in 0..collection.get_nbr_devices()? {
+            let Ok(device) = collection.get_device_at_index(i) else {
+                continue;
+            };
+            let Ok(id) = device.get_id() else { continue };
+            let name = device
+                .get_friendlyname()
+                .unwrap_or_else(|_| "Unnamed device".into());
+            let source = Source::Endpoint {
+                id,
+                label: format!("{kind} {} · {name}", i + 1),
+                output: direction == Direction::Render,
+            };
+            if source.allowed() {
+                list.push(source)
+            }
+        }
+    }
+    Ok(list)
+}
 pub fn validate(sources: &[Source]) -> Result<()> {
     ensure!(
         sources.len() <= LIMIT,
@@ -49,8 +100,8 @@ pub fn validate(sources: &[Source]) -> Result<()> {
     );
     for (i, source) in sources.iter().enumerate() {
         ensure!(
-            source.allowed() && !sources[..i].contains(source),
-            "Choose distinct microphone or application sources"
+            source.allowed() && !source.selected(&sources[..i]),
+            "Choose distinct audio sources"
         );
     }
     Ok(())
@@ -222,6 +273,14 @@ struct Input {
 impl Input {
     fn open(source: &Source, format: &WaveFormat) -> Result<Self> {
         let (mut client, window) = match source {
+            Source::Endpoint { id, output, .. } => {
+                let device = wasapi::DeviceEnumerator::new()?.get_device(id)?;
+                ensure!(
+                    (device.get_direction() == Direction::Render) == *output,
+                    "Device direction changed"
+                );
+                (device.get_iaudioclient()?, None)
+            }
             Source::Microphone => (
                 wasapi::DeviceEnumerator::new()?
                     .get_default_device(Direction::Capture)?
@@ -319,6 +378,17 @@ mod tests {
         );
     }
 
+    #[test]
+    fn endpoint_identity() {
+        let endpoint = |id: &str, name: &str| Source::Endpoint {
+            id: id.into(),
+            label: name.into(),
+            output: true,
+        };
+        assert!(validate(&[endpoint("a", "Headset"), endpoint("b", "Headset")]).is_ok());
+        assert!(validate(&[endpoint("a", "Headset"), endpoint("A", "Renamed")]).is_err());
+        assert!(validate(&[endpoint("bad\0id", "Speaker")]).is_err());
+    }
     #[test]
     fn audio_source_limits() {
         let mut sources = vec![Source::Microphone];

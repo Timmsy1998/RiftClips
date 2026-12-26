@@ -202,6 +202,7 @@ pub struct App {
     tray: Option<TrayIcon>,
     clips: Vec<Clip>,
     applications: Vec<crate::audio::Source>,
+    device_scan: Option<std::thread::JoinHandle<(Vec<crate::audio::Source>, bool)>>,
     search: String,
     filter: usize,
     reverse: bool,
@@ -256,6 +257,7 @@ impl App {
             tray,
             clips: vec![],
             applications: vec![],
+            device_scan: None,
             search: String::new(),
             filter: 0,
             reverse: false,
@@ -462,6 +464,19 @@ impl App {
     }
     fn audio_settings(&mut self, ui: &mut Ui) {
         use crate::audio::{LIMIT, Source};
+        if self.device_scan.as_ref().is_some_and(|h| h.is_finished()) {
+            match self.device_scan.take().unwrap().join() {
+                Ok((list, ok)) => {
+                    self.applications = list;
+                    if !ok {
+                        self.notice =
+                            "Unable to list Windows audio devices. Try Refresh devices.".into();
+                    }
+                }
+                Err(_) => self.notice = "Audio device scan stopped.".into(),
+            }
+        }
+        let mut refresh = false;
         let sources = &mut self.draft.audio_sources;
         ui.horizontal_wrapped(|ui| {
             ui.strong("Audio");
@@ -481,13 +496,14 @@ impl App {
                     ui.set_max_width(320.);
                     ScrollArea::vertical().max_height(205.).show(ui, |ui| {
                         for app in &self.applications {
-                            if let Source::Application(path) = app
-                                && !sources.contains(app)
-                                && ui
-                                    .button(app.label())
-                                    .on_hover_text(path.display().to_string())
-                                    .clicked()
-                            {
+                            let button =
+                                ui.add_enabled(!app.selected(sources), Button::new(app.label()));
+                            let button = if let Source::Application(path) = app {
+                                button.on_hover_text(path.display().to_string())
+                            } else {
+                                button
+                            };
+                            if button.clicked() {
                                 sources.push(app.clone());
                                 ui.close();
                             }
@@ -495,14 +511,32 @@ impl App {
                     });
                 });
                 if menu.response.clicked() {
-                    self.applications = crate::audio::applications();
+                    refresh = true;
                 }
             });
+            if self.device_scan.is_some() {
+                ui.spinner();
+            } else if ui.button("Refresh devices").clicked() {
+                refresh = true;
+            }
         });
+        if refresh && self.device_scan.is_none() {
+            self.device_scan = Some(std::thread::spawn(|| {
+                let devices = crate::audio::devices();
+                let ok = devices.is_ok();
+                let mut list = devices.unwrap_or_default();
+                list.extend(crate::audio::applications());
+                (list, ok)
+            }));
+        }
         let mut remove = None;
         for (i, source) in sources.iter().enumerate() {
             ui.horizontal(|ui| {
-                ui.label(format!("{}. {}", i + 1, source.label()));
+                ui.add_sized(
+                    [(ui.available_width() - 85.).max(80.), 22.],
+                    Label::new(format!("{}. {}", i + 1, source.label())).truncate(),
+                )
+                .on_hover_text(source.label());
                 if ui.small_button("Remove").clicked() {
                     remove = Some(i);
                 }
@@ -513,7 +547,7 @@ impl App {
         }
         muted(
             ui,
-            "Open an app before adding it. Selected audio is mixed into recordings and Discord copies.",
+            "Outputs include all playback, including calls and possibly duplicate game sound. All sources mix into clips and Discord copies.",
         );
     }
     fn settings(&mut self, ui: &mut Ui) {

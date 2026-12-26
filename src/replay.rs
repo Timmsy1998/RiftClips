@@ -234,6 +234,56 @@ fn video_filter(
     source
 }
 
+// Try a real frame. An encoder listed by FFmpeg may lack compatible hardware or drivers.
+fn detect(s: &Settings) -> Result<[&'static str; 5]> {
+    ensure!(
+        s.engine == Engine::Lightweight && s.ffmpeg.is_file(),
+        "Check Lightweight Recorder and FFmpeg settings"
+    );
+    for encoder in [
+        ["h264_nvenc", "-preset", "p1", "-tune", "ll"],
+        ["h264_amf", "-quality", "speed", "-usage", "lowlatency"],
+    ] {
+        let mut probe = Command::new(&s.ffmpeg)
+            .creation_flags(0x08000000)
+            .args([
+                "-nostdin",
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=size=1280x720:rate=30,format=nv12",
+                "-frames:v",
+                "1",
+                "-c:v",
+            ])
+            .args(encoder)
+            .args(["-f", "null", "-"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .context("Cannot start FFmpeg for GPU detection")?;
+        let start = Instant::now();
+        loop {
+            if let Some(status) = probe.try_wait()? {
+                if status.success() {
+                    return Ok(encoder);
+                }
+                break;
+            }
+            if start.elapsed() > Duration::from_secs(3) {
+                let _ = probe.kill();
+                probe.wait()?;
+                break;
+            }
+            thread::sleep(Duration::from_millis(25));
+        }
+    }
+    anyhow::bail!("No working NVIDIA or AMD H.264 encoder. Check drivers or use OBS.")
+}
+
 impl Recorder {
     pub fn start(
         s: &Settings,
@@ -242,15 +292,16 @@ impl Recorder {
         work: &SyncSender<Work>,
         ui: &Sender<Update>,
     ) -> Result<Self> {
-        let encoder = match s.engine {
-            Engine::Amd => ["h264_amf", "-quality", "speed", "-usage", "lowlatency"],
-            Engine::Nvidia => ["h264_nvenc", "-preset", "p1", "-tune", "ll"],
-            Engine::Obs => anyhow::bail!("Select a hardware encoder"),
-        };
         // Resize before readback. A single conversion thread avoids the
         // incompatible BGRA surfaces on some AMD D3D11 drivers.
         let (warning, audio_warnings) = std::sync::mpsc::channel();
         let game = crate::audio::Game::find(&s.audio_sources, warning)?;
+        let encoder = detect(s)?;
+        let amd = encoder[0] == "h264_amf";
+        let _ = ui.send(Update::Notice(format!(
+            "Lightweight Recorder selected {}.",
+            if amd { "AMD" } else { "NVIDIA" }
+        )));
         let source = FILTER.replace("{window}", &game.hwnd.to_string());
         let mut cmd = Command::new(&s.ffmpeg);
         cmd.creation_flags(0x08000000).args([
@@ -317,11 +368,7 @@ impl Recorder {
                 "60",
                 "-force_key_frames",
                 "expr:gte(t,n_forced*2)",
-                if s.engine == Engine::Amd {
-                    "-forced_idr"
-                } else {
-                    "-forced-idr"
-                },
+                if amd { "-forced_idr" } else { "-forced-idr" },
                 "1",
                 "-bf",
                 "0",

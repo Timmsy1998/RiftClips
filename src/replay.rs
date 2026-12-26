@@ -23,10 +23,15 @@ use std::{
 const LIMIT: usize = 64 * 1024 * 1024;
 const HISTORY: Duration = Duration::from_secs(94);
 const PACKET: usize = 188;
-const FILTER: &str = concat!(
-    "gfxcapture=hwnd={window}:max_framerate=30:",
-    "width=1280:height=720:resize_mode=scale_aspect:display_border=1"
-);
+
+fn capture_source(s: &Settings, window: usize) -> String {
+    let (width, height) = s.resolution.dimensions();
+    let fps = s.frame_rate.fps();
+    format!(
+        "gfxcapture=hwnd={window}:max_framerate={fps}:width={width}:height={height}:resize_mode=scale_aspect:display_border=1"
+    )
+}
+
 // Suppress periodic PATs. The MPEG-TS muxer still sends PAT/PMT before
 // each video keyframe, so each group can start an independent replay.
 const MUX: [&str; 9] = [
@@ -277,6 +282,11 @@ fn detect(s: &Settings) -> Result<[&'static str; 5]> {
         s.engine == Engine::Lightweight && s.ffmpeg.is_file(),
         "Check Lightweight Recorder and FFmpeg settings"
     );
+    let (width, height) = s.resolution.dimensions();
+    let probe_input = format!(
+        "color=size={width}x{height}:rate={},format=nv12",
+        s.frame_rate.fps()
+    );
     for encoder in [
         ["h264_nvenc", "-preset", "p1", "-tune", "ll"],
         ["h264_amf", "-quality", "speed", "-usage", "lowlatency"],
@@ -290,7 +300,7 @@ fn detect(s: &Settings) -> Result<[&'static str; 5]> {
                 "-f",
                 "lavfi",
                 "-i",
-                "color=size=1280x720:rate=30,format=nv12",
+                &probe_input,
                 "-frames:v",
                 "1",
                 "-c:v",
@@ -339,7 +349,8 @@ impl Recorder {
             "Lightweight Recorder selected {}.",
             if amd { "AMD" } else { "NVIDIA" }
         )));
-        let source = FILTER.replace("{window}", &game.hwnd.to_string());
+        let source = capture_source(s, game.hwnd);
+        let fps = s.frame_rate.fps();
         let mut cmd = Command::new(&s.ffmpeg);
         cmd.creation_flags(0x08000000).args([
             "-nostdin",
@@ -359,7 +370,7 @@ impl Recorder {
             "pipe:0",
         ]);
         let (filter, hdr) = if let Some(white) = hdr::white_level(game.hwnd, s.force_hdr) {
-            let writer = hdr::video_input(&mut cmd)?;
+            let writer = hdr::video_input(&mut cmd, s)?;
             let filter = video_filter(&mut cmd, "[1:v]format=bgra".into(), 2, badge);
             (filter, Some((white, writer)))
         } else {
@@ -403,7 +414,7 @@ impl Recorder {
                 "-bufsize",
                 peak,
                 "-g",
-                "60",
+                &(fps * 2).to_string(),
                 "-force_key_frames",
                 "expr:gte(t,n_forced*2)",
                 if amd { "-forced_idr" } else { "-forced-idr" },
@@ -411,7 +422,7 @@ impl Recorder {
                 "-bf",
                 "0",
                 "-r",
-                "30",
+                &fps.to_string(),
             ])
             .args(MUX)
             .stdin(Stdio::piped())
@@ -438,7 +449,7 @@ impl Recorder {
             audio_warnings,
         };
         if let Some((white, writer)) = hdr {
-            recorder.hdr = Some(hdr::Capture::start(&s.ffmpeg, &source, white, writer)?);
+            recorder.hdr = Some(hdr::Capture::start(s, &source, white, writer)?);
         }
         let recording = if s.record_match() && !folder.is_empty() {
             match MatchWriter::open(s, folder, work, ui) {
@@ -529,6 +540,18 @@ impl Drop for Recorder {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn capture_uses_selected_video_format() {
+        let s = Settings {
+            resolution: crate::config::Resolution::P1080,
+            frame_rate: crate::config::FrameRate::Fps60,
+            ..Default::default()
+        };
+        assert!(
+            capture_source(&s, 42).contains("hwnd=42:max_framerate=60:width=1920:height=1080:")
+        );
+    }
+
     #[test]
     fn partial_pipe_reads_preserve_packets() {
         let mut bytes = vec![0; PACKET * 3 + 7];

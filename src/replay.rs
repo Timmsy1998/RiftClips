@@ -367,6 +367,7 @@ impl Recorder {
             let input = format!("{source},hwdownload,format=bgra");
             (video_filter(&mut cmd, input, 1, badge), None)
         };
+        let (target, peak) = s.quality.rates();
         let mut child = cmd
             .args([
                 "-filter_complex_threads",
@@ -396,11 +397,11 @@ impl Recorder {
             ])
             .args([
                 "-b:v",
-                "4M",
+                target,
                 "-maxrate",
-                "5M",
+                peak,
                 "-bufsize",
-                "5M",
+                peak,
                 "-g",
                 "60",
                 "-force_key_frames",

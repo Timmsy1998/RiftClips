@@ -26,6 +26,7 @@ pub struct Settings {
     pub obs: PathBuf,
     pub league: PathBuf,
     pub port: u16,
+    pub quality: Quality,
     pub force_hdr: bool,
     pub full_match: bool,
     pub match_clips: bool,
@@ -77,6 +78,7 @@ impl Default for Settings {
             obs: r"C:\Program Files\obs-studio\bin\64bit\obs64.exe".into(),
             league: r"C:\Riot Games\League of Legends".into(),
             port: 4455,
+            quality: Quality::default(),
             force_hdr: false,
             full_match: false,
             match_clips: true,
@@ -90,6 +92,43 @@ impl Default for Settings {
             audio_sources: vec![],
             rules: defaults(),
         }
+    }
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Quality {
+    Compact,
+    #[default]
+    Balanced,
+    High,
+}
+impl Quality {
+    // Keep peaks within the replay buffer budget even at longest pre-roll.
+    pub fn rates(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Compact => ("2M", "3M"),
+            Self::Balanced => ("4M", "5M"),
+            Self::High => ("5M", "5M"),
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn quality_roundtrips_and_preserves_old_bitrate() {
+    let mut s: Settings = serde_json::from_str("{}").unwrap();
+    assert_eq!(s.quality.rates(), ("4M", "5M"));
+    for (quality, rate) in [(Quality::Compact, "2M"), (Quality::High, "5M")] {
+        s.quality = quality;
+        let saved = serde_json::to_vec(&s).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Settings>(&saved)
+                .unwrap()
+                .quality
+                .rates()
+                .0,
+            rate
+        );
     }
 }
 

@@ -153,6 +153,87 @@ pub struct Tracker {
     game: f64,
     folder: String,
     pub pending: Vec<Job>,
+    pub summary: Option<Summary>,
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+pub struct Summary {
+    kills: u16,
+    deaths: u16,
+    assists: u16,
+    seconds: u32,
+    win: Option<bool>,
+}
+impl Summary {
+    fn sample(v: &Value, ids: &HashSet<String>, game: f64, events: &[Value]) -> Option<Self> {
+        let mut players = v["allPlayers"]
+            .as_array()?
+            .iter()
+            .filter(|p| !aliases(p).is_disjoint(ids));
+        let scores = &players.next()?["scores"];
+        if players.next().is_some() {
+            return None;
+        }
+        let stat = |key: &str| u16::try_from(scores[key].as_u64()?).ok();
+        let end = events.iter().rev().find(|e| e["EventName"] == "GameEnd");
+        let win = match end.and_then(|e| e["Result"].as_str()) {
+            Some("Win") => Some(true),
+            Some("Lose") => Some(false),
+            _ => None,
+        };
+        Some(Self {
+            kills: stat("kills")?,
+            deaths: stat("deaths")?,
+            assists: stat("assists")?,
+            seconds: game as u32,
+            win,
+        })
+    }
+    pub fn label(self) -> String {
+        let result = match self.win {
+            Some(true) => "Victory",
+            Some(false) => "Defeat",
+            None => "Last seen",
+        };
+        format!(
+            "{result}   {}:{:02}    ·    {}/{}/{} K/D/A",
+            self.seconds / 60,
+            self.seconds % 60,
+            self.kills,
+            self.deaths,
+            self.assists
+        )
+    }
+    fn key(root: &std::path::Path, group: &str) -> String {
+        use sha2::{Digest, Sha256};
+        let digest = Sha256::new()
+            .chain_update(root.as_os_str().as_encoded_bytes())
+            .chain_update([0])
+            .chain_update(group)
+            .finalize();
+        format!("summary-{digest:x}.json")
+    }
+    pub fn save(self, root: &std::path::Path, folder: &str) -> anyhow::Result<()> {
+        crate::config::write(
+            &Self::key(root, &folder.replace('/', "-")),
+            &serde_json::to_vec(&self)?,
+        )
+    }
+    pub fn load(root: &std::path::Path, group: &str) -> Option<Self> {
+        use std::io::Read;
+        let file = std::fs::File::open(crate::config::data().join(Self::key(root, group))).ok()?;
+        serde_json::from_reader(file.take(512)).ok()
+    }
+}
+#[test]
+fn match_summary_uses_only_own_scores_and_known_results() {
+    let v = serde_json::json!({"allPlayers":[{"riotId":"someone"},{"riotId":"me","scores":{"kills":7,"deaths":2,"assists":3}}]});
+    let ids = aliases(&v["allPlayers"][1]);
+    let end = serde_json::json!({"EventName":"GameEnd","Result":"Win"});
+    let sample = Summary::sample(&v, &ids, 749., &[end]).unwrap();
+    assert_eq!(sample.label(), "Victory   12:29    ·    7/2/3 K/D/A");
+    assert_eq!(Summary::sample(&v, &ids, 10., &[]).unwrap().win, None);
+    assert!(Summary::sample(&v, &HashSet::new(), 10., &[]).is_none());
 }
 
 fn game_time(v: &Value) -> Option<f64> {
@@ -214,6 +295,11 @@ impl Tracker {
                 .max();
         }
         self.game = game;
+        if (s.record_match() || s.events_enabled())
+            && let Some(sample) = Summary::sample(v, &ids, game, events)
+        {
+            self.summary = Some(sample);
+        }
         for e in events {
             let Some(id) = e["EventID"].as_u64() else {
                 continue;

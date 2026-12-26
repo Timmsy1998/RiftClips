@@ -22,6 +22,7 @@ pub struct Clip {
     pub group: String,
     pub bytes: u64,
     pub export: bool,
+    pub summary: Option<crate::events::Summary>,
 }
 impl Clip {
     pub fn is_match(&self) -> bool {
@@ -80,11 +81,18 @@ pub fn scan(root: &Path) -> Result<Vec<Clip>> {
             file: p.to_owned(),
             bytes: e.metadata()?.len(),
             export,
+            summary: None,
         });
     }
     clips.sort_by(|a, b| {
         (&b.group, b.details.sort, &b.title).cmp(&(&a.group, a.details.sort, &a.title))
     });
+    for group in clips.chunk_by_mut(|a, b| a.group == b.group) {
+        let summary = crate::events::Summary::load(root, &group[0].group);
+        for clip in group {
+            clip.summary = summary;
+        }
+    }
     Ok(clips)
 }
 

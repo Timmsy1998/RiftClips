@@ -26,6 +26,7 @@ pub enum Source {
     Game(Snapshot),
 }
 pub enum Work {
+    Summary(PathBuf, String, crate::events::Summary),
     Trim(Source, Job, Settings),
     Export(PathBuf, Settings),
     Match {
@@ -111,6 +112,12 @@ fn process(job: Work, ui: &Ui) -> Result<()> {
             media::finish_match(&settings, &raw, &folder, &title)?;
             let _ = ui.send(Update::Notice("Full match saved".into()));
             settings.library
+        }
+        Work::Summary(root, folder, summary) => {
+            summary
+                .save(&root, &folder)
+                .context("Could not save match summary")?;
+            root
         }
         Work::Trim(raw, job, s) => {
             let clip = match raw {
@@ -340,6 +347,21 @@ fn capture(
 ) -> Result<()> {
     let http = league::client()?;
     let mut tracker = Tracker::default();
+    let finish = |tracker: &mut Tracker, s: &Settings| {
+        if let Some(summary) = tracker.summary.take()
+            && work
+                .try_send(Work::Summary(
+                    s.library.clone(),
+                    tracker.folder().to_owned(),
+                    summary,
+                ))
+                .is_err()
+        {
+            let _ = ui.send(Update::Notice(
+                "Media queue busy. Match summary could not be saved.".into(),
+            ));
+        }
+    };
     let mut owned = None;
     let mut recorder = None;
     let mut retry = Instant::now();
@@ -357,6 +379,7 @@ fn capture(
                 stop(&mut owned, ui);
                 recorder = None;
                 retry = Instant::now();
+                finish(&mut tracker, &s);
                 tracker = Tracker::default();
                 last_seen = None;
                 launched = false;
@@ -433,6 +456,7 @@ fn capture(
         }
         let playing = last_seen.is_some_and(|t| now.duration_since(t) < Duration::from_secs(15));
         if !playing && test.is_none() && tracker.pending.is_empty() {
+            finish(&mut tracker, &s);
             tracker = Tracker::default();
         }
         let active = (playing && (s.record_match() || s.events_enabled()))
@@ -556,6 +580,7 @@ fn capture(
             previous = state;
         }
     }
+    finish(&mut tracker, &s);
     stop(&mut owned, ui);
     Ok(())
 }

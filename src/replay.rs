@@ -8,7 +8,7 @@ use crate::{
 use anyhow::{Context, Result, ensure};
 use std::{
     collections::VecDeque,
-    io::{BufReader, Read, Write},
+    io::{Read, Write},
     os::windows::process::CommandExt,
     process::{Child, Command, Stdio},
     sync::{Arc, Mutex, Weak},
@@ -51,6 +51,7 @@ struct Ring {
     groups: VecDeque<Group>,
     size: usize,
     last: Option<Instant>,
+    match_only: bool,
 }
 impl Ring {
     fn push(&mut self, p: &[u8; PACKET], now: Instant) {
@@ -61,10 +62,17 @@ impl Ring {
                 complete: 0,
             });
         }
+        // Even without automatic highlights, Save test clip needs eight seconds
+        // plus a preceding keyframe and polling slack.
+        let history = if self.match_only {
+            Duration::from_secs(12)
+        } else {
+            HISTORY
+        };
         while self
             .groups
             .front()
-            .is_some_and(|g| now.duration_since(g.start) > HISTORY || self.size + PACKET > LIMIT)
+            .is_some_and(|g| now.duration_since(g.start) > history || self.size + PACKET > LIMIT)
         {
             self.size -= self.groups.pop_front().unwrap().bytes.len();
         }
@@ -176,19 +184,46 @@ impl MatchWriter {
 }
 
 fn receive(input: impl Read, ring: &Mutex<Ring>, mut recording: Option<MatchWriter>) {
-    let mut input = BufReader::with_capacity(64 * 1024, input);
-    let mut p = [0; PACKET];
-    while input.read_exact(&mut p).is_ok() && p[0] == 0x47 {
-        if let Some(writer) = &mut recording
-            && writer.out.write_all(&p).is_err()
-        {
-            let _ = writer.ui.send(Update::Notice(
-                "Match write failed. Check disk space.".into(),
-            ));
-            recording = None;
+    // One lock and timestamp per pipe read. Preserve partial transport
+    // packets between reads and never hold the replay lock across disk I/O.
+    let mut input = input;
+    let mut buf = vec![0u8; PACKET * 256];
+    let mut pending = 0;
+    loop {
+        let n = match input.read(&mut buf[pending..]) {
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) | Ok(0) => break,
+            Ok(n) => n,
+        };
+        let total = pending + n;
+        let count = buf[..total]
+            .as_chunks::<PACKET>()
+            .0
+            .iter()
+            .take_while(|p| p[0] == 0x47)
+            .count()
+            * PACKET;
+        if count > 0 {
+            let bytes = &buf[..count];
+            if let Some(writer) = &mut recording
+                && writer.out.write_all(bytes).is_err()
+            {
+                let _ = writer.ui.send(Update::Notice(
+                    "Match write failed. Check disk space.".into(),
+                ));
+                recording = None;
+            }
+            let Ok(mut ring) = ring.lock() else { break };
+            let now = Instant::now();
+            for p in bytes.as_chunks::<PACKET>().0 {
+                ring.push(p, now);
+            }
         }
-        let Ok(mut ring) = ring.lock() else { break };
-        ring.push(&p, Instant::now());
+        pending = total - count;
+        if pending >= PACKET {
+            break;
+        }
+        buf.copy_within(count..total, 0);
     }
     if let Some(writer) = recording {
         writer.finish();
@@ -336,7 +371,10 @@ impl Recorder {
         drop(cmd);
         let audio = child.stdin.take().expect("piped stdin");
         let pipe = child.stdout.take().expect("piped stdout");
-        let ring = Arc::new(Mutex::new(Ring::default()));
+        let ring = Arc::new(Mutex::new(Ring {
+            match_only: s.record_match() && !s.events_enabled(),
+            ..Default::default()
+        }));
         let mut recorder = Self {
             folder: folder.into(),
             child,
@@ -421,6 +459,35 @@ impl Drop for Recorder {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn partial_pipe_reads_preserve_packets() {
+        let mut bytes = vec![0; PACKET * 3 + 7];
+        for (i, p) in bytes.as_chunks_mut::<PACKET>().0.iter_mut().enumerate() {
+            p[0] = 0x47;
+            p[1] = if i == 0 { 0x40 } else { 0x41 };
+        }
+        let ring = Mutex::new(Ring::default());
+        receive(bytes[..207].chain(&bytes[207..]), &ring, None);
+        assert_eq!(ring.into_inner().unwrap().size, PACKET * 3);
+    }
+    #[test]
+    fn match_only_retains_test_window_without_long_history() {
+        let mut ring = Ring {
+            match_only: true,
+            ..Default::default()
+        };
+        let start = Instant::now();
+        for n in 0..100 {
+            for pid in [0x40, 0x41, 0x41] {
+                let mut p = [0; PACKET];
+                p[1] = pid;
+                ring.push(&p, start + Duration::from_secs(n));
+            }
+        }
+        assert_eq!(ring.size, 13 * 3 * PACKET);
+        assert_eq!(ring.snapshot(8).unwrap().0.len(), 9);
+    }
+
     #[test]
     fn history_expires_and_snapshots_are_immutable() {
         let mut ring = Ring::default();

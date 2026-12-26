@@ -1,6 +1,7 @@
 mod chrome;
 mod native;
 mod player;
+mod setup;
 use crate::{
     catalog,
     config::{self, Engine, Settings},
@@ -186,6 +187,7 @@ impl Thumbs {
 }
 
 pub struct App {
+    setup: Option<setup::Wizard>,
     updater: Updater,
     development: crate::development::Launcher,
     workers: Option<Workers>,
@@ -236,6 +238,7 @@ impl App {
         let workers = Workers::start(settings.clone());
         let tray = tray(ctx, &icon).ok();
         let mut app = Self {
+            setup: setup::Wizard::first_run(),
             updater: Updater::default(),
             development: crate::development::Launcher::new(),
             workers: Some(workers),
@@ -291,6 +294,7 @@ impl App {
             self.notice = e.to_string();
             return;
         }
+        self.setup = None;
         self.password = String::new();
         self.settings = self.draft.clone();
         self.command(Task::Configure(self.settings.clone()), "Settings saved");
@@ -518,6 +522,10 @@ impl App {
     }
     fn settings(&mut self, ui: &mut Ui) {
         self.updates(ui);
+        self.choose_engine(ui);
+        self.recording_options(ui);
+    }
+    fn choose_engine(&mut self, ui: &mut Ui) {
         ui.horizontal_wrapped(|ui| {
             ui.selectable_value(&mut self.draft.engine, Engine::Obs, "OBS Replay Buffer");
             ui.selectable_value(&mut self.draft.engine, Engine::Amd, "Lightweight / AMD");
@@ -527,6 +535,8 @@ impl App {
                 "Lightweight / NVIDIA",
             );
         });
+    }
+    fn recording_options(&mut self, ui: &mut Ui) {
         let obs = self.draft.engine == Engine::Obs;
         if !obs {
             muted(
@@ -1027,6 +1037,10 @@ impl eframe::App for App {
             }
         }
         chrome::titlebar(ctx, &self.logo, self.settings.engine);
+        if self.setup.is_some() {
+            self.welcome(ctx);
+            return;
+        }
         SidePanel::left("nav")
             .resizable(false)
             .exact_width(200.)

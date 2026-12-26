@@ -203,7 +203,7 @@ pub struct App {
     clips: Vec<Clip>,
     device_scan: Option<std::thread::JoinHandle<(Vec<crate::audio::Source>, bool)>>,
     applications: Vec<crate::audio::Source>,
-    search: String,
+    search: [String; 2],
     filter: usize,
     reverse: bool,
     player: Option<player::Player>,
@@ -258,7 +258,7 @@ impl App {
             clips: vec![],
             device_scan: None,
             applications: vec![],
-            search: String::new(),
+            search: Default::default(),
             filter: 0,
             reverse: false,
             player: None,
@@ -802,11 +802,25 @@ impl App {
     fn gallery(&mut self, ui: &mut Ui) {
         let matches = self.page == Page::Matches;
         ui.horizontal_wrapped(|ui| {
-            ui.add(
-                TextEdit::singleline(&mut self.search)
-                    .desired_width(210.)
-                    .hint_text("Champion, queue, date..."),
-            );
+            let search = ui
+                .add(
+                    TextEdit::singleline(&mut self.search[usize::from(matches)])
+                        .desired_width(210.)
+                        .hint_text("Search library   Ctrl+F"),
+                )
+                .on_hover_text("Filter by champion, queue, event or date");
+            if ui.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::F)) {
+                search.request_focus();
+            }
+            if (!self.search[usize::from(matches)].is_empty() || (!matches && self.filter != 0))
+                && (ui.button("Clear").clicked()
+                    || (search.lost_focus() && ui.input(|i| i.key_pressed(Key::Escape))))
+            {
+                self.search[usize::from(matches)].clear();
+                if !matches {
+                    self.filter = 0;
+                }
+            }
             if !matches {
                 ComboBox::from_id_salt("filter")
                     .selected_text(if self.filter == 0 {
@@ -833,17 +847,18 @@ impl App {
             }
         });
         ui.add_space(12.);
-        let query = self.search.trim().to_lowercase();
+        let query = self.search[usize::from(matches)].trim().to_lowercase();
+        let event =
+            (!matches && self.filter > 0).then(|| format!(" - {}", EVENTS[self.filter - 1]));
         let mut rows = self
             .clips
             .iter()
             .filter(|c| {
                 !c.export
                     && c.is_match() == matches
-                    && (matches
-                        || self.filter == 0
-                        || c.title.contains(&format!(" - {}", EVENTS[self.filter - 1])))
-                    && (c.title.to_lowercase().contains(&query)
+                    && event.as_ref().is_none_or(|name| c.title.contains(name))
+                    && (query.is_empty()
+                        || c.title.to_lowercase().contains(&query)
                         || c.details.queue.to_lowercase().contains(&query)
                         || c.details.headline.to_lowercase().contains(&query)
                         || c.details.captured.to_lowercase().contains(&query)
@@ -863,7 +878,7 @@ impl App {
                 if !query.is_empty() || (!matches && self.filter != 0) {
                     ui.heading("No matches found");
                     if ui.button("Clear filters").clicked() {
-                        self.search.clear();
+                        self.search[usize::from(matches)].clear();
                         if !matches {
                             self.filter = 0;
                         }
@@ -904,8 +919,35 @@ impl App {
             });
             return;
         }
+        let count = rows.len();
+        ui.horizontal(|ui| {
+            let unit = match (matches, count) {
+                (true, 1) => "match",
+                (true, _) => "matches",
+                (false, 1) => "clip",
+                _ => "clips",
+            };
+            muted(ui, format!("{count} {unit}"));
+            if self.loading {
+                ui.spinner();
+            }
+        });
         let id = self.page.title();
-        ScrollArea::vertical().id_salt(id).show(ui, |ui| {
+        let mut scroll = ScrollArea::vertical().id_salt(id);
+        let changed = ui.data_mut(|data| {
+            let key = Id::new(("filters", id));
+            let current = (query, self.filter, self.reverse);
+            let old = data.get_temp::<(String, usize, bool)>(key);
+            let changed = old.as_ref() != Some(&current);
+            if changed {
+                data.insert_temp(key, current);
+            }
+            changed
+        });
+        if changed {
+            scroll = scroll.vertical_scroll_offset(0.);
+        }
+        scroll.show(ui, |ui| {
             let mut previous: Option<&Clip> = None;
             for clip in rows {
                 let d = &clip.details;

@@ -26,13 +26,22 @@ Record with a compatible AMD or NVIDIA GPU on Windows 11, or use your existing O
 
 ## How does RiftClips compare with Medal and Outplayed?
 
-| Recording choice | RiftClips | [Medal](https://support.medal.tv/support/solutions/articles/48001167701) | [Outplayed](https://support.overwolf.com/support/solutions/articles/9000284659-how-to-use-outplayed) |
-| --- | --- | --- | --- |
-| Save individual plays | Select League events and choose how much video to keep before and after each play. | Turn on automatic clipping for supported game events. | Select events in Highlights mode and adjust the duration around each event. |
-| Review plays during a longer recording | Enable **Record full matches** and **Save event clips too** for a match video and separate clips. | Full Session Recording creates automatic bookmarks instead of separate automatic clips. | Full Match and Full Session can bookmark selected events. |
-| Choose what to record | Capture the League game window with the built-in recorder or use an OBS Replay Buffer scene for clips. | Choose automatic clipping or Full Session Recording for a supported game. | Full Match follows match boundaries. Full Session runs from game launch to exit. |
+All three apps can save League of Legends highlights automatically on Windows. If you want a full match **and** separate clips, enable **Record full matches** and **Save event clips too** in RiftClips and select your events.
 
-The linked guides describe each app’s capture modes. Event support varies by game. For RiftClips, the full match options apply to the [built-in recorder](#lightweight-recording).
+| Recording choice | RiftClips v1.3.0 | Medal | Outplayed |
+| --- | --- | --- | --- |
+| Automatic triggers | Kills, multikills, deaths, assists, Baron steals and Dragon steals. | [Examples][medal-events] include pentakills, Baron kills and steals, and Dragon kills and steals. | [Examples][outplayed-league] include kills, assists, deaths, ultimates, victories and objective kills. |
+| Individual clips | Choose events and set the time before and after each play. Use the built-in recorder or OBS Replay Buffer. | Enable [Auto Clipping][medal-auto] and choose which events to capture. | Choose events in [Highlights][outplayed-modes] and set the time before and after each event. |
+| Longer recordings | The [built-in recorder](#lightweight-recording) can record a detected match. | [Automatic session recording][medal-session] runs from game launch to exit. | [Full Match][outplayed-league] follows match boundaries. Full Session runs from game launch to exit. |
+| Events during longer recordings | The timeline marks detected plays even with **Save event clips too** off. Turn it on to also save separate clips for enabled events. | [Automatic events become bookmarks][medal-auto] in Full Session Recording. You can still [mark highlights manually][medal-session]. | [Full Match and Full Session][outplayed-modes] can bookmark selected events. |
+
+Checked 26 December 2026 against the linked vendor guides and RiftClips v1.3.0. If game events are unavailable, [Outplayed can fall back to Full Session without automatic bookmarks][outplayed-modes].
+
+[medal-events]: https://support.medal.tv/support/solutions/articles/48001152414
+[medal-auto]: https://support.medal.tv/support/solutions/articles/48001167701
+[medal-session]: https://support.medal.tv/support/solutions/articles/48001157616
+[outplayed-league]: https://outplayed.tv/games/league-of-legends
+[outplayed-modes]: https://support.overwolf.com/support/solutions/articles/9000284659-how-to-use-outplayed
 
 ## Install RiftClips
 

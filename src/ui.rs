@@ -189,6 +189,7 @@ pub struct App {
     updater: Updater,
     development: crate::development::Launcher,
     workers: Option<Workers>,
+    section: usize,
     page: Page,
     settings: Settings,
     draft: Settings,
@@ -240,6 +241,7 @@ impl App {
             updater: Updater::default(),
             development: crate::development::Launcher::new(),
             workers: Some(workers),
+            section: 0,
             page: Page::Clips,
             draft: settings.clone(),
             settings,
@@ -382,6 +384,7 @@ impl App {
             if matches!(self.updater.status, Some(Status::Available(..)))
                 && primary(ui, "Update available")
             {
+                self.section = 4;
                 self.page = Page::Settings;
             }
             if cfg!(debug_assertions) {
@@ -414,6 +417,10 @@ impl App {
         });
     }
     fn updates(&mut self, ui: &mut Ui) {
+        // Surface a pending installer on the recording page before a game starts.
+        if self.section != 4 && !matches!(self.updater.status, Some(Status::Available(..))) {
+            return;
+        }
         ui.horizontal_wrapped(|ui| {
             ui.strong(concat!("RiftClips v", env!("CARGO_PKG_VERSION")));
             if ui
@@ -552,6 +559,28 @@ impl App {
         );
     }
     fn settings(&mut self, ui: &mut Ui) {
+        let obs = self.draft.engine == Engine::Obs;
+        match self.section {
+            0 => {
+                self.recording(ui);
+                if obs && self.settings.engine == Engine::Obs {
+                    self.obs_setup(ui);
+                }
+            }
+            1 if obs => muted(
+                ui,
+                "Choose recording devices in OBS under Settings → Audio.",
+            ),
+            1 => self.audio_settings(ui),
+            2 => self.sharing(ui, obs),
+            3 => self.league(ui, obs),
+            _ => {
+                self.updates(ui);
+                self.development.show(ui);
+            }
+        }
+    }
+    fn recording(&mut self, ui: &mut Ui) {
         self.updates(ui);
         ui.horizontal_wrapped(|ui| {
             ui.selectable_value(&mut self.draft.engine, Engine::Obs, "OBS Replay Buffer");
@@ -568,7 +597,7 @@ impl App {
                 "League game window only   ·   720p / 30 fps   ·   Game audio   ·   Automatic AMD or NVIDIA H.264",
             );
         }
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             if !obs {
                 ui.checkbox(&mut self.draft.force_hdr, "Force HDR tone mapping")
                     .on_hover_text(
@@ -651,11 +680,12 @@ impl App {
                 ui.end_row();
             }
         });
-        if !obs {
-            ui.add_space(10.);
-            self.audio_settings(ui);
-        }
-        ui.add_space(10.);
+    }
+    fn sharing(&mut self, ui: &mut Ui, obs: bool) {
+        muted(
+            ui,
+            "Choose a file size limit for Discord copies. Originals stay in your library.",
+        );
         ui.horizontal(|ui| {
             ui.checkbox(
                 &mut self.draft.auto_export,
@@ -671,6 +701,8 @@ impl App {
                 "Exports include the first audio track, which may contain voice chat.",
             );
         }
+    }
+    fn league(&mut self, ui: &mut Ui, obs: bool) {
         ui.checkbox(
             &mut self.draft.exact_queue,
             "Read exact queue from the local League client at match start",
@@ -725,26 +757,31 @@ impl App {
                 );
             });
         }
-        if obs && self.settings.engine == Engine::Obs {
-            ui.add_space(10.);
-            muted(
-                ui,
-                "Setup switches to a new RiftClips profile and scene in OBS. Global audio devices stay active. Save connection settings first.",
-            );
-            if ui
-                .add_enabled(
-                    !self.settings.rank || self.overlay_ready,
-                    Button::new("Create OBS profile and scene"),
-                )
-                .clicked()
-            {
-                self.command(Task::SetupObs, "Configuring OBS...");
-            }
+    }
+    fn obs_setup(&mut self, ui: &mut Ui) {
+        ui.add_space(10.);
+        muted(
+            ui,
+            "Setup switches to a new RiftClips profile and scene in OBS. Global audio devices stay active. Save connection settings first.",
+        );
+        if ui
+            .add_enabled(
+                !self.settings.rank || self.overlay_ready,
+                Button::new("Create OBS profile and scene"),
+            )
+            .clicked()
+        {
+            self.command(Task::SetupObs, "Configuring OBS...");
         }
-        ui.add_space(12.);
+    }
+    fn settings_page(&mut self, ui: &mut Ui) {
+        let obs = self.draft.engine == Engine::Obs;
         ui.horizontal_wrapped(|ui| {
             if primary(ui, "Save settings") {
                 self.save();
+            }
+            if self.settings != self.draft || !self.password.is_empty() {
+                ui.strong("Unsaved changes");
             }
             if obs && self.settings.engine == Engine::Obs && ui.button("Check connection").clicked()
             {
@@ -770,6 +807,25 @@ impl App {
                 "Tests use saved settings. Start a Practice Tool game to test game video and sound."
             },
         );
+        ui.add_space(8.);
+        ui.horizontal_wrapped(|ui| {
+            for (index, title) in [
+                "Recording & paths",
+                "Audio",
+                "Discord",
+                "League & rank",
+                "Updates",
+            ]
+            .iter()
+            .enumerate()
+            {
+                ui.selectable_value(&mut self.section, index, *title);
+            }
+        });
+        ui.separator();
+        ScrollArea::vertical()
+            .id_salt(("preferences", self.section))
+            .show(ui, |ui| self.settings(ui));
     }
     fn events(&mut self, ui: &mut Ui) {
         muted(
@@ -1143,10 +1199,7 @@ impl eframe::App for App {
                         ScrollArea::vertical().show(ui, |ui| self.events(ui));
                     }
                     Page::Settings => {
-                        ScrollArea::vertical().show(ui, |ui| {
-                            self.settings(ui);
-                            self.development.show(ui);
-                        });
+                        self.settings_page(ui);
                     }
                     _ => self.gallery(ui),
                 }

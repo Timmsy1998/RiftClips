@@ -376,6 +376,7 @@ impl App {
                 ui.ctx().data_mut(|d| d.insert_temp(Id::new("quit"), true));
                 ui.ctx().send_viewport_cmd(ViewportCommand::Close);
             }
+            muted(ui, concat!("RiftClips v", env!("CARGO_PKG_VERSION")));
             if matches!(self.updater.status, Some(Status::Available(..)))
                 && primary(ui, "Update available")
             {

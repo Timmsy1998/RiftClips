@@ -12,7 +12,6 @@ use std::{
 };
 use tempfile::NamedTempFile;
 
-pub mod annotation;
 pub struct Clip {
     pub details: crate::catalog::Details,
     pub file: PathBuf,
@@ -36,6 +35,7 @@ impl Clip {
             && jiff::civil::Time::strptime("%H-%M-%S", stamp).is_ok()
     }
 }
+pub mod annotation;
 pub fn scan(root: &Path) -> Result<Vec<Clip>> {
     let mut clips = vec![];
     if !root.try_exists()? {

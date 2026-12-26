@@ -1,0 +1,52 @@
+* { box-sizing: border-box }
+:root { color-scheme: dark; --accent: #bff872; --line: #343842 }
+body { margin: auto; width: min(1120px, 89%); background: #15171d; color: #f3f4ef; font: 17px/1.55 "Segoe UI", sans-serif }
+header, nav, footer, .brand, .download, figcaption { display: flex; align-items: center; gap: 24px }
+header, footer { padding: 24px 0; font-size: 16px }
+header, figcaption { justify-content: space-between }
+a { color: inherit; text-underline-offset: 4px }
+header a, .download { text-decoration: none }
+a:hover { color: var(--accent) }
+:focus-visible { outline: 3px solid white; outline-offset: 5px }
+.brand { font-size: 23px; font-weight: 700; gap: 8px }
+.brand svg { width: 38px }
+.intro, ol, .controls { display: grid; gap: 40px }
+.intro { grid-template-columns: 1.15fr 1fr; align-items: center; padding: 7vh 0 10vh }
+h1 { font-size: clamp(40px, 5vw, 66px); line-height: 1.04; letter-spacing: -.045em; margin: 0 }
+span, li a, output { color: var(--accent) }
+p, li, small, footer { color: #bbc1cd }
+p { max-width: 48ch; margin: 24px 0; font-size: 18px }
+.download { width: fit-content; background: var(--accent); color: #15171d; padding: 13px 20px; font-weight: 650; border-radius: 7px; gap: 12px }
+.download:hover { background: #d4ffa0; color: #15171d }
+small { display: block; margin-top: 9px }
+figure { margin: 0; padding: clamp(16px, 2vw, 28px); border-radius: 12px; border: 1px solid var(--line); background: #1d2028; font-size: 15px }
+figcaption { font-weight: 600; font-size: 17px }
+.track { position: relative; margin: 60px 0 24px; height: 124px; background: #16181e }
+.track b { position: absolute; top: -32px; left: 66.667%; transform: translateX(-50%); font-size: 14px; white-space: nowrap }
+.track::after { content: ""; position: absolute; inset: -6px auto -6px 66.667%; border-left: 2px solid white }
+.wave, .selection { position: absolute; inset: 0 }
+.wave { display: flex; align-items: center; justify-content: space-around; color: #515763 }
+.wave i { width: .67%; background: currentColor }
+.selection { background: #252f25; clip-path: inset(0 var(--right) 0 var(--left)) }
+.selection .wave { color: var(--accent) }
+.controls { grid-template-columns: 1fr 1fr; gap: 24px }
+label span { float: right; font-variant-numeric: tabular-nums }
+input { display: block; width: 100%; margin: 10px 0 0; accent-color: var(--accent); cursor: pointer }
+#setup { border-block: 1px solid var(--line); padding: 38px 0 48px }
+h2 { font-size: 30px; margin: 0 0 26px; letter-spacing: -.03em }
+ol { grid-template-columns: repeat(3, 1fr); padding: 0; list-style: none; margin: 0 }
+h3 { font-size: 19px; color: #f3f4ef; margin: 0 0 8px }
+li, footer { font-size: 16px }
+footer { flex-wrap: wrap }
+@media (max-width: 850px) {
+  body { max-width: 580px }
+  .intro, ol { grid-template-columns: minmax(0, 1fr) }
+  label, input { min-width: 0 }
+  .controls { grid-template-columns: repeat(2, minmax(0,1fr)) }
+  .intro { padding: 36px 0 48px }
+  nav, footer { gap: 16px; font-size: 14px }
+  figcaption { font-size: 15px; gap: 8px }
+  .download { font-size: 15px; padding: 13px }
+  ol { gap: 24px }
+}
+@media (scripting: none) { figure { display: none } .intro { display: block } }

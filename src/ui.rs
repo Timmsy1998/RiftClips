@@ -559,10 +559,30 @@ impl App {
                 }
             }
         });
+        if !obs {
+            use crate::config::Quality;
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Video quality");
+                for (level, label) in [
+                    (Quality::Compact, "Compact · 2 Mbps"),
+                    (Quality::Balanced, "Balanced · 4 Mbps"),
+                    (Quality::High, "High · 5 Mbps"),
+                ] {
+                    ui.selectable_value(&mut self.draft.quality, level, label);
+                }
+            });
+        }
         if self.draft.record_match() {
             muted(
                 ui,
-                "Allow about 2 GB per hour plus temporary space. Saving settings splits a recording.",
+                format!(
+                    "Allow about {} GB per hour plus temporary space. Saving settings splits a recording.",
+                    match self.draft.quality {
+                        config::Quality::Compact => "1",
+                        config::Quality::Balanced => "2",
+                        config::Quality::High => "2.5",
+                    }
+                ),
             );
         } else {
             muted(ui, "Choose which plays to save in Events.");

@@ -8,7 +8,7 @@ use crate::{
 use anyhow::{Context, Result, ensure};
 use std::{
     collections::VecDeque,
-    io::{BufReader, Read, Write},
+    io::{Read, Write},
     os::windows::process::CommandExt,
     process::{Child, Command, Stdio},
     sync::{Arc, Mutex, Weak},
@@ -23,10 +23,15 @@ use std::{
 const LIMIT: usize = 64 * 1024 * 1024;
 const HISTORY: Duration = Duration::from_secs(94);
 const PACKET: usize = 188;
-const FILTER: &str = concat!(
-    "gfxcapture=hwnd={window}:max_framerate=30:",
-    "width=1280:height=720:resize_mode=scale_aspect:display_border=1"
-);
+
+fn capture_source(s: &Settings, window: usize) -> String {
+    let (width, height) = s.resolution.dimensions();
+    let fps = s.frame_rate.fps();
+    format!(
+        "gfxcapture=hwnd={window}:max_framerate={fps}:width={width}:height={height}:resize_mode=scale_aspect:display_border=1"
+    )
+}
+
 // Suppress periodic PATs. The MPEG-TS muxer still sends PAT/PMT before
 // each video keyframe, so each group can start an independent replay.
 const MUX: [&str; 9] = [
@@ -51,6 +56,7 @@ struct Ring {
     groups: VecDeque<Group>,
     size: usize,
     last: Option<Instant>,
+    match_only: bool,
 }
 impl Ring {
     fn push(&mut self, p: &[u8; PACKET], now: Instant) {
@@ -61,10 +67,17 @@ impl Ring {
                 complete: 0,
             });
         }
+        // Even without automatic highlights, Save test clip needs eight seconds
+        // plus a preceding keyframe and polling slack.
+        let history = if self.match_only {
+            Duration::from_secs(12)
+        } else {
+            HISTORY
+        };
         while self
             .groups
             .front()
-            .is_some_and(|g| now.duration_since(g.start) > HISTORY || self.size + PACKET > LIMIT)
+            .is_some_and(|g| now.duration_since(g.start) > history || self.size + PACKET > LIMIT)
         {
             self.size -= self.groups.pop_front().unwrap().bytes.len();
         }
@@ -143,6 +156,7 @@ impl MatchWriter {
                 raw,
                 folder: folder.into(),
                 title,
+                timeline: Default::default(),
                 settings: s.clone(),
             },
             work: work.clone(),
@@ -176,19 +190,46 @@ impl MatchWriter {
 }
 
 fn receive(input: impl Read, ring: &Mutex<Ring>, mut recording: Option<MatchWriter>) {
-    let mut input = BufReader::with_capacity(64 * 1024, input);
-    let mut p = [0; PACKET];
-    while input.read_exact(&mut p).is_ok() && p[0] == 0x47 {
-        if let Some(writer) = &mut recording
-            && writer.out.write_all(&p).is_err()
-        {
-            let _ = writer.ui.send(Update::Notice(
-                "Match write failed. Check disk space.".into(),
-            ));
-            recording = None;
+    // One lock and timestamp per pipe read. Preserve partial transport
+    // packets between reads and never hold the replay lock across disk I/O.
+    let mut input = input;
+    let mut buf = vec![0u8; PACKET * 256];
+    let mut pending = 0;
+    loop {
+        let n = match input.read(&mut buf[pending..]) {
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) | Ok(0) => break,
+            Ok(n) => n,
+        };
+        let total = pending + n;
+        let count = buf[..total]
+            .as_chunks::<PACKET>()
+            .0
+            .iter()
+            .take_while(|p| p[0] == 0x47)
+            .count()
+            * PACKET;
+        if count > 0 {
+            let bytes = &buf[..count];
+            if let Some(writer) = &mut recording
+                && writer.out.write_all(bytes).is_err()
+            {
+                let _ = writer.ui.send(Update::Notice(
+                    "Match write failed. Check disk space.".into(),
+                ));
+                recording = None;
+            }
+            let Ok(mut ring) = ring.lock() else { break };
+            let now = Instant::now();
+            for p in bytes.as_chunks::<PACKET>().0 {
+                ring.push(p, now);
+            }
         }
-        let Ok(mut ring) = ring.lock() else { break };
-        ring.push(&p, Instant::now());
+        pending = total - count;
+        if pending >= PACKET {
+            break;
+        }
+        buf.copy_within(count..total, 0);
     }
     if let Some(writer) = recording {
         writer.finish();
@@ -202,6 +243,7 @@ pub struct Recorder {
     audio: Option<JoinHandle<Result<()>>>,
     reader: Option<JoinHandle<()>>,
     ring: Arc<Mutex<Ring>>,
+    timeline: crate::media::Timeline,
     started: Instant,
     outstanding: Vec<Weak<Chunks>>,
     pub audio_warnings: std::sync::mpsc::Receiver<usize>,
@@ -234,6 +276,61 @@ fn video_filter(
     source
 }
 
+// Try a real frame. An encoder listed by FFmpeg may lack compatible hardware or drivers.
+fn detect(s: &Settings) -> Result<[&'static str; 5]> {
+    ensure!(
+        s.engine == Engine::Lightweight && s.ffmpeg.is_file(),
+        "Check Lightweight Recorder and FFmpeg settings"
+    );
+    let (width, height) = s.resolution.dimensions();
+    let probe_input = format!(
+        "color=size={width}x{height}:rate={},format=nv12",
+        s.frame_rate.fps()
+    );
+    for encoder in [
+        ["h264_nvenc", "-preset", "p1", "-tune", "ll"],
+        ["h264_amf", "-quality", "speed", "-usage", "lowlatency"],
+    ] {
+        let mut probe = Command::new(&s.ffmpeg)
+            .creation_flags(0x08000000)
+            .args([
+                "-nostdin",
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                &probe_input,
+                "-frames:v",
+                "1",
+                "-c:v",
+            ])
+            .args(encoder)
+            .args(["-f", "null", "-"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .context("Cannot start FFmpeg for GPU detection")?;
+        let start = Instant::now();
+        loop {
+            if let Some(status) = probe.try_wait()? {
+                if status.success() {
+                    return Ok(encoder);
+                }
+                break;
+            }
+            if start.elapsed() > Duration::from_secs(3) {
+                let _ = probe.kill();
+                probe.wait()?;
+                break;
+            }
+            thread::sleep(Duration::from_millis(25));
+        }
+    }
+    anyhow::bail!("No working NVIDIA or AMD H.264 encoder. Check drivers or use OBS.")
+}
+
 impl Recorder {
     pub fn start(
         s: &Settings,
@@ -242,16 +339,18 @@ impl Recorder {
         work: &SyncSender<Work>,
         ui: &Sender<Update>,
     ) -> Result<Self> {
-        let encoder = match s.engine {
-            Engine::Amd => ["h264_amf", "-quality", "speed", "-usage", "lowlatency"],
-            Engine::Nvidia => ["h264_nvenc", "-preset", "p1", "-tune", "ll"],
-            Engine::Obs => anyhow::bail!("Select a hardware encoder"),
-        };
         // Resize before readback. A single conversion thread avoids the
         // incompatible BGRA surfaces on some AMD D3D11 drivers.
         let (warning, audio_warnings) = std::sync::mpsc::channel();
         let game = crate::audio::Game::find(&s.audio_sources, warning)?;
-        let source = FILTER.replace("{window}", &game.hwnd.to_string());
+        let encoder = detect(s)?;
+        let amd = encoder[0] == "h264_amf";
+        let _ = ui.send(Update::Notice(format!(
+            "Lightweight Recorder selected {}.",
+            if amd { "AMD" } else { "NVIDIA" }
+        )));
+        let source = capture_source(s, game.hwnd);
+        let fps = s.frame_rate.fps();
         let mut cmd = Command::new(&s.ffmpeg);
         cmd.creation_flags(0x08000000).args([
             "-nostdin",
@@ -271,7 +370,7 @@ impl Recorder {
             "pipe:0",
         ]);
         let (filter, hdr) = if let Some(white) = hdr::white_level(game.hwnd, s.force_hdr) {
-            let writer = hdr::video_input(&mut cmd)?;
+            let writer = hdr::video_input(&mut cmd, s)?;
             let filter = video_filter(&mut cmd, "[1:v]format=bgra".into(), 2, badge);
             (filter, Some((white, writer)))
         } else {
@@ -279,6 +378,7 @@ impl Recorder {
             let input = format!("{source},hwdownload,format=bgra");
             (video_filter(&mut cmd, input, 1, badge), None)
         };
+        let (target, peak) = s.quality.rates();
         let mut child = cmd
             .args([
                 "-filter_complex_threads",
@@ -308,25 +408,21 @@ impl Recorder {
             ])
             .args([
                 "-b:v",
-                "4M",
+                target,
                 "-maxrate",
-                "5M",
+                peak,
                 "-bufsize",
-                "5M",
+                peak,
                 "-g",
-                "60",
+                &(fps * 2).to_string(),
                 "-force_key_frames",
                 "expr:gte(t,n_forced*2)",
-                if s.engine == Engine::Amd {
-                    "-forced_idr"
-                } else {
-                    "-forced-idr"
-                },
+                if amd { "-forced_idr" } else { "-forced-idr" },
                 "1",
                 "-bf",
                 "0",
                 "-r",
-                "30",
+                &fps.to_string(),
             ])
             .args(MUX)
             .stdin(Stdio::piped())
@@ -336,7 +432,10 @@ impl Recorder {
         drop(cmd);
         let audio = child.stdin.take().expect("piped stdin");
         let pipe = child.stdout.take().expect("piped stdout");
-        let ring = Arc::new(Mutex::new(Ring::default()));
+        let ring = Arc::new(Mutex::new(Ring {
+            match_only: s.record_match() && !s.events_enabled(),
+            ..Default::default()
+        }));
         let mut recorder = Self {
             folder: folder.into(),
             child,
@@ -344,16 +443,22 @@ impl Recorder {
             reader: None,
             audio: None,
             ring: ring.clone(),
+            timeline: Default::default(),
             started: Instant::now(),
             outstanding: vec![],
             audio_warnings,
         };
         if let Some((white, writer)) = hdr {
-            recorder.hdr = Some(hdr::Capture::start(&s.ffmpeg, &source, white, writer)?);
+            recorder.hdr = Some(hdr::Capture::start(s, &source, white, writer)?);
         }
         let recording = if s.record_match() && !folder.is_empty() {
             match MatchWriter::open(s, folder, work, ui) {
-                Ok(writer) => Some(writer),
+                Ok(writer) => {
+                    if let Work::Match { timeline, .. } = &writer.job {
+                        recorder.timeline = timeline.clone();
+                    }
+                    Some(writer)
+                }
                 Err(_) => {
                     let _ = ui.send(Update::Notice(
                         "Cannot start full match. Check library and free space.".into(),
@@ -368,6 +473,20 @@ impl Recorder {
             Some(thread::Builder::new().spawn(move || receive(pipe, &ring, recording))?);
         recorder.audio = Some(thread::Builder::new().spawn(move || game.stream(audio))?);
         Ok(recorder)
+    }
+    pub fn mark(&self, markers: &mut Vec<(Instant, usize)>) {
+        if markers.is_empty() {
+            return;
+        }
+        if let Ok(mut timeline) = self.timeline.lock() {
+            for (at, kind) in markers.drain(..) {
+                if timeline.len() < 2048
+                    && let Some(t) = at.checked_duration_since(self.started)
+                {
+                    timeline.push((t.as_secs_f64(), kind));
+                }
+            }
+        }
     }
     pub fn ready(&mut self) -> Result<bool> {
         ensure!(
@@ -421,6 +540,47 @@ impl Drop for Recorder {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn capture_uses_selected_video_format() {
+        let s = Settings {
+            resolution: crate::config::Resolution::P1080,
+            frame_rate: crate::config::FrameRate::Fps60,
+            ..Default::default()
+        };
+        assert!(
+            capture_source(&s, 42).contains("hwnd=42:max_framerate=60:width=1920:height=1080:")
+        );
+    }
+
+    #[test]
+    fn partial_pipe_reads_preserve_packets() {
+        let mut bytes = vec![0; PACKET * 3 + 7];
+        for (i, p) in bytes.as_chunks_mut::<PACKET>().0.iter_mut().enumerate() {
+            p[0] = 0x47;
+            p[1] = if i == 0 { 0x40 } else { 0x41 };
+        }
+        let ring = Mutex::new(Ring::default());
+        receive(bytes[..207].chain(&bytes[207..]), &ring, None);
+        assert_eq!(ring.into_inner().unwrap().size, PACKET * 3);
+    }
+    #[test]
+    fn match_only_retains_test_window_without_long_history() {
+        let mut ring = Ring {
+            match_only: true,
+            ..Default::default()
+        };
+        let start = Instant::now();
+        for n in 0..100 {
+            for pid in [0x40, 0x41, 0x41] {
+                let mut p = [0; PACKET];
+                p[1] = pid;
+                ring.push(&p, start + Duration::from_secs(n));
+            }
+        }
+        assert_eq!(ring.size, 13 * 3 * PACKET);
+        assert_eq!(ring.snapshot(8).unwrap().0.len(), 9);
+    }
+
     #[test]
     fn history_expires_and_snapshots_are_immutable() {
         let mut ring = Ring::default();
@@ -532,6 +692,7 @@ mod tests {
             folder,
             title,
             settings,
+            ..
         } = jobs.try_recv().unwrap()
         else {
             panic!()
@@ -544,6 +705,10 @@ mod tests {
         let full = crate::media::finish_match(&settings, &raw, &folder, &title).unwrap();
         assert!(!raw.exists());
         assert!(crate::media::thumbnail(&s, &full).is_ok());
+        let edit = crate::media::cut(&s, &full, 0.25, 1.5).unwrap();
+        assert_ne!(edit, full);
+        assert!(full.exists() && crate::media::thumbnail(&s, &edit).is_ok());
+        assert_ne!(edit, crate::media::cut(&s, &full, 0.25, 1.5).unwrap());
         let mut ring = ring.into_inner().unwrap();
         assert_eq!(ring.groups.len(), 3);
         ring.groups.pop_front();

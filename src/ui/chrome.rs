@@ -3,8 +3,7 @@ use super::*;
 pub(super) fn titlebar(ctx: &Context, logo: &TextureHandle, engine: Engine) {
     let source = match engine {
         Engine::Obs => "OBS Replay Buffer",
-        Engine::Amd => "Game capture   /   AMD",
-        Engine::Nvidia => "Game capture   /   NVIDIA",
+        Engine::Lightweight => "Lightweight Recorder",
     };
     let suffix = if cfg!(debug_assertions) {
         "    ·    Development"

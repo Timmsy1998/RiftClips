@@ -26,14 +26,18 @@ pub enum Source {
     Game(Snapshot),
 }
 pub enum Work {
+    Summary(PathBuf, String, crate::events::Summary),
     Trim(Source, Job, Settings),
     Export(PathBuf, Settings),
+    Cut(PathBuf, Settings, f64, f64),
     Match {
+        timeline: media::Timeline,
         raw: PathBuf,
         folder: String,
         title: String,
         settings: Settings,
     },
+    Remove(media::Removal),
     Scan(PathBuf),
 }
 pub enum Update {
@@ -93,16 +97,41 @@ impl Workers {
 type Ui = mpsc::Sender<Update>;
 fn process(job: Work, ui: &Ui) -> Result<()> {
     let root = match job {
+        Work::Remove(request) => {
+            let root = request
+                .execute()
+                .context("Cannot delete. Close the video and refresh the library.")?;
+            let _ = ui.send(Update::Notice("Recording deleted".into()));
+            root
+        }
         Work::Scan(root) => root,
+        Work::Cut(file, s, start, end) => {
+            media::cut(&s, &file, start, end)
+                .context("Cannot save selection. Check the recording and FFmpeg.")?;
+            let _ = ui.send(Update::Notice("Selection saved to Clips".into()));
+            s.library
+        }
         Work::Match {
+            timeline,
             raw,
             folder,
             title,
             settings,
         } => {
-            media::finish_match(&settings, &raw, &folder, &title)?;
-            let _ = ui.send(Update::Notice("Full match saved".into()));
+            let path = media::finish_match(&settings, &raw, &folder, &title)?;
+            let msg = if media::save_markers(&path, &timeline).is_err() {
+                "Match saved without event markers"
+            } else {
+                "Full match saved"
+            };
+            let _ = ui.send(Update::Notice(msg.into()));
             settings.library
+        }
+        Work::Summary(root, folder, summary) => {
+            summary
+                .save(&root, &folder)
+                .context("Could not save match summary")?;
+            root
         }
         Work::Trim(raw, job, s) => {
             let clip = match raw {
@@ -288,6 +317,7 @@ fn game_capture(
             ui,
         )?),
     };
+    rec.mark(&mut tracker.markers);
     let status = rec.ready();
     if matches!(status, Ok(false)) {
         return Ok(false);
@@ -332,6 +362,21 @@ fn capture(
 ) -> Result<()> {
     let http = league::client()?;
     let mut tracker = Tracker::default();
+    let finish = |tracker: &mut Tracker, s: &Settings| {
+        if let Some(summary) = tracker.summary.take()
+            && work
+                .try_send(Work::Summary(
+                    s.library.clone(),
+                    tracker.folder().to_owned(),
+                    summary,
+                ))
+                .is_err()
+        {
+            let _ = ui.send(Update::Notice(
+                "Media queue busy. Match summary could not be saved.".into(),
+            ));
+        }
+    };
     let mut owned = None;
     let mut recorder = None;
     let mut retry = Instant::now();
@@ -349,6 +394,7 @@ fn capture(
                 stop(&mut owned, ui);
                 recorder = None;
                 retry = Instant::now();
+                finish(&mut tracker, &s);
                 tracker = Tracker::default();
                 last_seen = None;
                 launched = false;
@@ -425,6 +471,7 @@ fn capture(
         }
         let playing = last_seen.is_some_and(|t| now.duration_since(t) < Duration::from_secs(15));
         if !playing && test.is_none() && tracker.pending.is_empty() {
+            finish(&mut tracker, &s);
             tracker = Tracker::default();
         }
         let active = (playing && (s.record_match() || s.events_enabled()))
@@ -548,6 +595,7 @@ fn capture(
             previous = state;
         }
     }
+    finish(&mut tracker, &s);
     stop(&mut owned, ui);
     Ok(())
 }

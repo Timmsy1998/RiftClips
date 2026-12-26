@@ -1,3 +1,4 @@
+mod editor;
 mod fallback;
 use super::*;
 use std::{
@@ -15,6 +16,7 @@ thread_local! {
 }
 
 struct Session {
+    editor: editor::Editor,
     video: native::Video,
     scrub: Option<f64>,
     last: Option<Controls>,
@@ -29,6 +31,7 @@ pub(super) struct Player {
     title: String,
     status: Arc<AtomicU8>,
     fallback: fallback::Playback,
+    source: Option<Arc<editor::Source>>,
 }
 impl Player {
     pub fn new(file: PathBuf, title: String) -> Self {
@@ -36,10 +39,24 @@ impl Player {
             file,
             title,
             fallback: fallback::Playback::Idle,
+            source: None,
             status: Arc::new(AtomicU8::new(OPEN)),
         }
     }
-    pub fn poll(&mut self, ctx: &Context, logo: &TextureHandle) -> anyhow::Result<bool> {
+    pub fn poll(
+        &mut self,
+        ctx: &Context,
+        logo: &TextureHandle,
+        settings: &Settings,
+        queue: &mpsc::SyncSender<Work>,
+    ) -> anyhow::Result<bool> {
+        self.source.get_or_insert_with(|| {
+            Arc::new(editor::Source {
+                file: self.file.clone(),
+                settings: settings.clone(),
+                queue: queue.clone(),
+            })
+        });
         match self.status.load(Ordering::Acquire) {
             CLOSED => Ok(true),
             FAILED => self.fallback.finished(&self.file),
@@ -57,13 +74,14 @@ impl Player {
             self.status.clone(),
             logo.clone(),
         );
+        let source = self.source.as_ref().unwrap().clone();
         ctx.show_viewport_deferred(
             ViewportId::from_hash_of("player"),
             ViewportBuilder::default()
                 .with_title(native::TITLE)
                 .with_decorations(false)
-                .with_inner_size([960., 664.])
-                .with_min_inner_size([480., 300.]),
+                .with_inner_size([960., 732.])
+                .with_min_inner_size([540., 380.]),
             move |ctx, _| {
                 if status.load(Ordering::Acquire) != OPEN {
                     return;
@@ -80,6 +98,7 @@ impl Player {
                         Some(session) => session,
                         None => video.insert(Session {
                             video: native::Video::open(&file)?,
+                            editor: editor::Editor::new(source.clone()),
                             scrub: None,
                             last: None,
                         }),
@@ -113,7 +132,7 @@ fn render(
     if !fullscreen {
         chrome::window_bar(ctx, logo, title);
     }
-    const HEIGHT: f32 = 80.;
+    const HEIGHT: f32 = 148.;
     let mut area = ctx.available_rect();
     area.max.y -= HEIGHT;
     let defer = native::in_send_message();
@@ -134,6 +153,7 @@ fn render(
         .show(ctx, |ui| {
             ui.add_enabled_ui(before.is_some(), |ui| {
                 toggle |= controls.draw(ui, fullscreen, &mut session.scrub);
+                session.editor.draw(ui, &mut controls);
             });
         });
     CentralPanel::default()

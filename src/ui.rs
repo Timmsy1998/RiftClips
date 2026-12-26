@@ -1,6 +1,9 @@
 mod chrome;
+mod editor;
 mod native;
 mod player;
+mod setup;
+mod source_picker;
 use crate::{
     catalog,
     config::{self, Engine, Settings},
@@ -186,9 +189,11 @@ impl Thumbs {
 }
 
 pub struct App {
+    setup: Option<setup::Wizard>,
     updater: Updater,
     development: crate::development::Launcher,
     workers: Option<Workers>,
+    section: usize,
     page: Page,
     settings: Settings,
     draft: Settings,
@@ -201,13 +206,17 @@ pub struct App {
     sheets: HashMap<usize, TextureHandle>,
     tray: Option<TrayIcon>,
     clips: Vec<Clip>,
+    source_picker_open: bool,
+    device_scan: Option<std::thread::JoinHandle<(Vec<crate::audio::Source>, bool)>>,
     applications: Vec<crate::audio::Source>,
-    search: String,
+    search: [String; 2],
     filter: usize,
     reverse: bool,
     player: Option<player::Player>,
+    removal: Option<media::Removal>,
     thumbs: Thumbs,
     loading: bool,
+    editor: Option<editor::Editor>,
 }
 impl App {
     pub fn new(ctx: &Context, icon: IconData, settings: Settings) -> Self {
@@ -236,9 +245,11 @@ impl App {
         let workers = Workers::start(settings.clone());
         let tray = tray(ctx, &icon).ok();
         let mut app = Self {
+            setup: setup::Wizard::first_run(),
             updater: Updater::default(),
             development: crate::development::Launcher::new(),
             workers: Some(workers),
+            section: 0,
             page: Page::Clips,
             draft: settings.clone(),
             settings,
@@ -255,13 +266,17 @@ impl App {
             sheets: HashMap::new(),
             tray,
             clips: vec![],
+            source_picker_open: false,
+            device_scan: None,
             applications: vec![],
-            search: String::new(),
+            search: Default::default(),
             filter: 0,
             reverse: false,
             player: None,
+            removal: None,
             thumbs: Thumbs::new(),
             loading: false,
+            editor: None,
         };
         app.refresh();
         app
@@ -291,6 +306,7 @@ impl App {
             self.notice = e.to_string();
             return;
         }
+        self.setup = None;
         self.password = String::new();
         self.settings = self.draft.clone();
         self.command(Task::Configure(self.settings.clone()), "Settings saved");
@@ -376,9 +392,11 @@ impl App {
                 ui.ctx().data_mut(|d| d.insert_temp(Id::new("quit"), true));
                 ui.ctx().send_viewport_cmd(ViewportCommand::Close);
             }
+            muted(ui, concat!("RiftClips v", env!("CARGO_PKG_VERSION")));
             if matches!(self.updater.status, Some(Status::Available(..)))
                 && primary(ui, "Update available")
             {
+                self.section = 4;
                 self.page = Page::Settings;
             }
             if cfg!(debug_assertions) {
@@ -411,6 +429,10 @@ impl App {
         });
     }
     fn updates(&mut self, ui: &mut Ui) {
+        // Surface a pending installer on the recording page before a game starts.
+        if self.section != 4 && !matches!(self.updater.status, Some(Status::Available(..))) {
+            return;
+        }
         ui.horizontal_wrapped(|ui| {
             ui.strong(concat!("RiftClips v", env!("CARGO_PKG_VERSION")));
             if ui
@@ -461,7 +483,20 @@ impl App {
         ui.separator();
     }
     fn audio_settings(&mut self, ui: &mut Ui) {
-        use crate::audio::{LIMIT, Source};
+        use crate::audio::LIMIT;
+        if self.device_scan.as_ref().is_some_and(|h| h.is_finished()) {
+            match self.device_scan.take().unwrap().join() {
+                Ok((list, ok)) => {
+                    self.applications = list;
+                    if !ok {
+                        self.notice =
+                            "Unable to list Windows audio devices. Try Refresh devices.".into();
+                    }
+                }
+                Err(_) => self.notice = "Audio device scan stopped.".into(),
+            }
+        }
+        let mut refresh = false;
         let sources = &mut self.draft.audio_sources;
         ui.horizontal_wrapped(|ui| {
             ui.strong("Audio");
@@ -469,40 +504,45 @@ impl App {
                 ui,
                 format!("Game audio on, {} of {LIMIT} added", sources.len()),
             );
-            ui.add_enabled_ui(sources.len() < LIMIT, |ui| {
-                let menu = ui.menu_button("Add source", |ui| {
-                    if !sources.contains(&Source::Microphone)
-                        && ui.button("Default microphone").clicked()
-                    {
-                        sources.push(Source::Microphone);
-                        ui.close();
-                    }
-                    ui.separator();
-                    ui.set_max_width(320.);
-                    ScrollArea::vertical().max_height(205.).show(ui, |ui| {
-                        for app in &self.applications {
-                            if let Source::Application(path) = app
-                                && !sources.contains(app)
-                                && ui
-                                    .button(app.label())
-                                    .on_hover_text(path.display().to_string())
-                                    .clicked()
-                            {
-                                sources.push(app.clone());
-                                ui.close();
-                            }
-                        }
-                    });
-                });
-                if menu.response.clicked() {
-                    self.applications = crate::audio::applications();
-                }
-            });
+            if ui
+                .add_enabled(sources.len() < LIMIT, Button::new("Add source"))
+                .clicked()
+            {
+                self.source_picker_open = true;
+                refresh = true;
+            }
+            if self.device_scan.is_some() {
+                ui.spinner();
+            } else if ui.button("Refresh devices").clicked() {
+                refresh = true;
+            }
         });
+        if self.source_picker_open {
+            self.source_picker_open = source_picker::show(
+                ui.ctx(),
+                sources,
+                &self.applications,
+                self.device_scan.is_some(),
+                &mut refresh,
+            );
+        }
+        if refresh && self.device_scan.is_none() {
+            self.device_scan = Some(std::thread::spawn(|| {
+                let devices = crate::audio::devices();
+                let ok = devices.is_ok();
+                let mut list = devices.unwrap_or_default();
+                list.extend(crate::audio::applications());
+                (list, ok)
+            }));
+        }
         let mut remove = None;
         for (i, source) in sources.iter().enumerate() {
             ui.horizontal(|ui| {
-                ui.label(format!("{}. {}", i + 1, source.label()));
+                ui.add_sized(
+                    [(ui.available_width() - 85.).max(80.), 22.],
+                    Label::new(format!("{}. {}", i + 1, source.label())).truncate(),
+                )
+                .on_hover_text(source.label());
                 if ui.small_button("Remove").clicked() {
                     remove = Some(i);
                 }
@@ -513,28 +553,55 @@ impl App {
         }
         muted(
             ui,
-            "Open an app before adding it. Selected audio is mixed into recordings and Discord copies.",
+            "Outputs include all playback, including calls and possibly duplicate game sound. All sources mix into clips and Discord copies.",
         );
     }
     fn settings(&mut self, ui: &mut Ui) {
+        let obs = self.draft.engine == Engine::Obs;
+        match self.section {
+            0 => {
+                self.recording(ui);
+                if obs && self.settings.engine == Engine::Obs {
+                    self.obs_setup(ui);
+                }
+            }
+            1 if obs => muted(
+                ui,
+                "Choose recording devices in OBS under Settings → Audio.",
+            ),
+            1 => self.audio_settings(ui),
+            2 => self.sharing(ui, obs),
+            3 => self.league(ui, obs),
+            _ => {
+                self.updates(ui);
+                self.development.show(ui);
+            }
+        }
+    }
+    fn recording(&mut self, ui: &mut Ui) {
         self.updates(ui);
+        self.choose_engine(ui);
+        self.recording_options(ui);
+    }
+    fn choose_engine(&mut self, ui: &mut Ui) {
         ui.horizontal_wrapped(|ui| {
             ui.selectable_value(&mut self.draft.engine, Engine::Obs, "OBS Replay Buffer");
-            ui.selectable_value(&mut self.draft.engine, Engine::Amd, "Lightweight / AMD");
             ui.selectable_value(
                 &mut self.draft.engine,
-                Engine::Nvidia,
-                "Lightweight / NVIDIA",
+                Engine::Lightweight,
+                "Lightweight Recorder",
             );
         });
+    }
+    fn recording_options(&mut self, ui: &mut Ui) {
         let obs = self.draft.engine == Engine::Obs;
         if !obs {
             muted(
                 ui,
-                "League game window only   ·   720p / 30 fps   ·   Game audio   ·   Hardware H.264",
+                "League game window only   ·   Game audio   ·   Automatic AMD or NVIDIA H.264",
             );
         }
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             if !obs {
                 ui.checkbox(&mut self.draft.force_hdr, "Force HDR tone mapping")
                     .on_hover_text(
@@ -545,7 +612,7 @@ impl App {
                     ui.checkbox(&mut self.draft.match_clips, "Save event clips too");
                 }
             } else {
-                muted(ui, "Event clips use the OBS replay buffer.");
+                muted(ui, "Event clips use the OBS replay buffer. Set resolution and FPS in OBS under Settings → Video.");
             }
             if obs && ui.button("Import from OBS").clicked() {
                 match config::import() {
@@ -559,10 +626,47 @@ impl App {
                 }
             }
         });
+        if !obs {
+            use crate::config::{FrameRate, Quality, Resolution};
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Resolution");
+                for resolution in Resolution::ALL {
+                    let (width, height) = resolution.dimensions();
+                    ui.selectable_value(
+                        &mut self.draft.resolution,
+                        resolution,
+                        format!("{height}p"),
+                    )
+                    .on_hover_text(format!("{width} × {height}"));
+                }
+                ui.separator();
+                ui.label("FPS");
+                for rate in FrameRate::ALL {
+                    ui.selectable_value(&mut self.draft.frame_rate, rate, rate.fps().to_string());
+                }
+            });
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Video quality");
+                for (level, label) in [
+                    (Quality::Compact, "Compact · 2 Mbps"),
+                    (Quality::Balanced, "Balanced · 4 Mbps"),
+                    (Quality::High, "High · 5 Mbps"),
+                ] {
+                    ui.selectable_value(&mut self.draft.quality, level, label);
+                }
+            });
+        }
         if self.draft.record_match() {
             muted(
                 ui,
-                "Allow about 2 GB per hour plus temporary space. Saving settings splits a recording.",
+                format!(
+                    "Allow about {} GB per hour plus temporary space. Saving settings splits a recording.",
+                    match self.draft.quality {
+                        config::Quality::Compact => "1",
+                        config::Quality::Balanced => "2",
+                        config::Quality::High => "2.5",
+                    }
+                ),
             );
         } else {
             muted(ui, "Choose which plays to save in Events.");
@@ -617,11 +721,12 @@ impl App {
                 ui.end_row();
             }
         });
-        if !obs {
-            ui.add_space(10.);
-            self.audio_settings(ui);
-        }
-        ui.add_space(10.);
+    }
+    fn sharing(&mut self, ui: &mut Ui, obs: bool) {
+        muted(
+            ui,
+            "Choose a file size limit for Discord copies. Originals stay in your library.",
+        );
         ui.horizontal(|ui| {
             ui.checkbox(
                 &mut self.draft.auto_export,
@@ -637,6 +742,8 @@ impl App {
                 "Exports include the first audio track, which may contain voice chat.",
             );
         }
+    }
+    fn league(&mut self, ui: &mut Ui, obs: bool) {
         ui.checkbox(
             &mut self.draft.exact_queue,
             "Read exact queue from the local League client at match start",
@@ -691,26 +798,31 @@ impl App {
                 );
             });
         }
-        if obs && self.settings.engine == Engine::Obs {
-            ui.add_space(10.);
-            muted(
-                ui,
-                "Setup switches to a new RiftClips profile and scene in OBS. Global audio devices stay active. Save connection settings first.",
-            );
-            if ui
-                .add_enabled(
-                    !self.settings.rank || self.overlay_ready,
-                    Button::new("Create OBS profile and scene"),
-                )
-                .clicked()
-            {
-                self.command(Task::SetupObs, "Configuring OBS...");
-            }
+    }
+    fn obs_setup(&mut self, ui: &mut Ui) {
+        ui.add_space(10.);
+        muted(
+            ui,
+            "Setup switches to a new RiftClips profile and scene in OBS. Global audio devices stay active. Save connection settings first.",
+        );
+        if ui
+            .add_enabled(
+                !self.settings.rank || self.overlay_ready,
+                Button::new("Create OBS profile and scene"),
+            )
+            .clicked()
+        {
+            self.command(Task::SetupObs, "Configuring OBS...");
         }
-        ui.add_space(12.);
+    }
+    fn settings_page(&mut self, ui: &mut Ui) {
+        let obs = self.draft.engine == Engine::Obs;
         ui.horizontal_wrapped(|ui| {
             if primary(ui, "Save settings") {
                 self.save();
+            }
+            if self.settings != self.draft || !self.password.is_empty() {
+                ui.strong("Unsaved changes");
             }
             if obs && self.settings.engine == Engine::Obs && ui.button("Check connection").clicked()
             {
@@ -736,6 +848,25 @@ impl App {
                 "Tests use saved settings. Start a Practice Tool game to test game video and sound."
             },
         );
+        ui.add_space(8.);
+        ui.horizontal_wrapped(|ui| {
+            for (index, title) in [
+                "Recording & paths",
+                "Audio",
+                "Discord",
+                "League & rank",
+                "Updates",
+            ]
+            .iter()
+            .enumerate()
+            {
+                ui.selectable_value(&mut self.section, index, *title);
+            }
+        });
+        ui.separator();
+        ScrollArea::vertical()
+            .id_salt(("preferences", self.section))
+            .show(ui, |ui| self.settings(ui));
     }
     fn events(&mut self, ui: &mut Ui) {
         muted(
@@ -765,14 +896,68 @@ impl App {
             self.save();
         }
     }
+    fn confirm_removal(&mut self, ctx: &Context) {
+        let Some(request) = self.removal.as_ref() else {
+            return;
+        };
+        let mut cancel = false;
+        let mut delete = false;
+        let dialog = Modal::new(Id::new("delete-recording")).show(ctx, |ui| {
+            ui.set_width(400.);
+            ui.heading("Permanently delete this video?");
+            ui.label(request.file.display().to_string());
+            muted(
+                ui,
+                "This removes the file from disk and skips the Recycle Bin. Other copies are kept.",
+            );
+            ui.horizontal(|ui| {
+                cancel = ui.button("Cancel").clicked();
+                delete = ui
+                    .button(RichText::new("Delete permanently").color(Color32::LIGHT_RED))
+                    .clicked();
+            });
+        });
+        if delete {
+            let request = self.removal.take().unwrap();
+            self.notice = if self
+                .workers
+                .as_ref()
+                .unwrap()
+                .media
+                .try_send(Work::Remove(request))
+                .is_ok()
+            {
+                "Deleting video…"
+            } else {
+                "Queue busy. Video kept."
+            }
+            .into();
+        } else if cancel || dialog.should_close() {
+            self.removal = None;
+        }
+    }
     fn gallery(&mut self, ui: &mut Ui) {
         let matches = self.page == Page::Matches;
         ui.horizontal_wrapped(|ui| {
-            ui.add(
-                TextEdit::singleline(&mut self.search)
-                    .desired_width(210.)
-                    .hint_text("Champion, queue, date..."),
-            );
+            let search = ui
+                .add(
+                    TextEdit::singleline(&mut self.search[usize::from(matches)])
+                        .desired_width(210.)
+                        .hint_text("Search library   Ctrl+F"),
+                )
+                .on_hover_text("Filter by champion, queue, event or date");
+            if ui.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::F)) {
+                search.request_focus();
+            }
+            if (!self.search[usize::from(matches)].is_empty() || (!matches && self.filter != 0))
+                && (ui.button("Clear").clicked()
+                    || (search.lost_focus() && ui.input(|i| i.key_pressed(Key::Escape))))
+            {
+                self.search[usize::from(matches)].clear();
+                if !matches {
+                    self.filter = 0;
+                }
+            }
             if !matches {
                 ComboBox::from_id_salt("filter")
                     .selected_text(if self.filter == 0 {
@@ -799,17 +984,18 @@ impl App {
             }
         });
         ui.add_space(12.);
-        let query = self.search.trim().to_lowercase();
+        let query = self.search[usize::from(matches)].trim().to_lowercase();
+        let event =
+            (!matches && self.filter > 0).then(|| format!(" - {}", EVENTS[self.filter - 1]));
         let mut rows = self
             .clips
             .iter()
             .filter(|c| {
                 !c.export
                     && c.is_match() == matches
-                    && (matches
-                        || self.filter == 0
-                        || c.title.contains(&format!(" - {}", EVENTS[self.filter - 1])))
-                    && (c.title.to_lowercase().contains(&query)
+                    && event.as_ref().is_none_or(|name| c.title.contains(name))
+                    && (query.is_empty()
+                        || c.title.to_lowercase().contains(&query)
                         || c.details.queue.to_lowercase().contains(&query)
                         || c.details.headline.to_lowercase().contains(&query)
                         || c.details.captured.to_lowercase().contains(&query)
@@ -829,7 +1015,7 @@ impl App {
                 if !query.is_empty() || (!matches && self.filter != 0) {
                     ui.heading("No matches found");
                     if ui.button("Clear filters").clicked() {
-                        self.search.clear();
+                        self.search[usize::from(matches)].clear();
                         if !matches {
                             self.filter = 0;
                         }
@@ -870,8 +1056,35 @@ impl App {
             });
             return;
         }
+        let count = rows.len();
+        ui.horizontal(|ui| {
+            let unit = match (matches, count) {
+                (true, 1) => "match",
+                (true, _) => "matches",
+                (false, 1) => "clip",
+                _ => "clips",
+            };
+            muted(ui, format!("{count} {unit}"));
+            if self.loading {
+                ui.spinner();
+            }
+        });
         let id = self.page.title();
-        ScrollArea::vertical().id_salt(id).show(ui, |ui| {
+        let mut scroll = ScrollArea::vertical().id_salt(id);
+        let changed = ui.data_mut(|data| {
+            let key = Id::new(("filters", id));
+            let current = (query, self.filter, self.reverse);
+            let old = data.get_temp::<(String, usize, bool)>(key);
+            let changed = old.as_ref() != Some(&current);
+            if changed {
+                data.insert_temp(key, current);
+            }
+            changed
+        });
+        if changed {
+            scroll = scroll.vertical_scroll_offset(0.);
+        }
+        scroll.show(ui, |ui| {
             let mut previous: Option<&Clip> = None;
             for clip in rows {
                 let d = &clip.details;
@@ -884,8 +1097,11 @@ impl App {
                     ui.add(
                         Label::new(
                             RichText::new(format!(
-                                "{}    {}    {}",
-                                d.match_name, d.queue, d.started
+                                "{}    {}    {}    {}",
+                                d.match_name,
+                                d.queue,
+                                d.started,
+                                clip.summary.map(|s| s.label()).unwrap_or_default()
                             ))
                             .color(SOFT),
                         )
@@ -916,20 +1132,37 @@ impl App {
                                 StrokeKind::Inside,
                             );
                         }
-                        if response
-                            .on_hover_text(if matches { "Play match" } else { "Play clip" })
-                            .clicked()
-                        {
-                            if self.player.is_some() {
-                                self.notice =
-                                    "Close the current player to open another recording.".into();
-                            } else {
-                                self.player = Some(player::Player::new(
-                                    clip.file.clone(),
-                                    d.headline.clone(),
-                                ));
+                        let mut play = false;
+                        let mut share = false;
+                        let mut remove = false;
+                        let mut folder = false;
+                        let mut menu = |ui: &mut Ui| {
+                            ui.set_min_width(158.);
+                            if ui.button("Play").clicked() {
+                                play = true;
+                                ui.close();
                             }
-                        }
+                            if ui.button("Open folder").clicked() {
+                                folder = true;
+                                ui.close();
+                            }
+                            if !matches && ui.button("Copy for Discord").clicked() {
+                                share = true;
+                                ui.close();
+                            }
+                            ui.separator();
+                            if ui
+                                .button(RichText::new("Delete video…").color(Color32::LIGHT_RED))
+                                .clicked()
+                            {
+                                remove = true;
+                                ui.close();
+                            }
+                        };
+                        response.context_menu(&mut menu);
+                        let clicked = response
+                            .on_hover_text(if matches { "Play match" } else { "Play clip" })
+                            .clicked();
                         if let Some(c) = d.portrait {
                             portrait(ui, &mut self.sheets, c);
                         }
@@ -942,7 +1175,8 @@ impl App {
                                 ui.add(
                                     Label::new(RichText::new(title).size(17.).strong()).truncate(),
                                 )
-                                .on_hover_text(&clip.title);
+                                .on_hover_text(&clip.title)
+                                .context_menu(&mut menu);
                                 let info = {
                                     let size = if clip.bytes < 1_000_000 {
                                         format!("{} KB", clip.bytes.div_ceil(1000))
@@ -956,33 +1190,82 @@ impl App {
                                         .truncate(),
                                 )
                                 .on_hover_text(info);
+                                ui.horizontal(|ui| {
+                                    editor::Editor::button(
+                                        &mut self.editor,
+                                        ui,
+                                        clip,
+                                        media::annotation::Field::Name,
+                                    );
+                                    editor::Editor::button(
+                                        &mut self.editor,
+                                        ui,
+                                        clip,
+                                        media::annotation::Field::Note,
+                                    );
+                                    if let Some((_, text)) = &clip.note
+                                        && !text.is_empty()
+                                        && ui.available_width() > 40.
+                                    {
+                                        ui.add(
+                                            Label::new(
+                                                RichText::new(
+                                                    text.lines().next().unwrap_or_default(),
+                                                )
+                                                .small()
+                                                .color(SOFT),
+                                            )
+                                            .truncate(),
+                                        )
+                                        .on_hover_text(text);
+                                    }
+                                });
                             },
                         );
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if ui.button("Folder").clicked()
-                                && media::open_folder(&clip.file).is_err()
+                        let copy = ui
+                            .with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                ui.menu_button("More", menu);
+                                !matches && ui.button("Copy for Discord").clicked()
+                            })
+                            .inner;
+
+                        if play || clicked {
+                            if self.player.is_some() {
+                                self.notice =
+                                    "Close the current player to open another recording.".into();
+                            } else {
+                                self.player = Some(player::Player::new(
+                                    clip.file.clone(),
+                                    d.headline.clone(),
+                                ));
+                            }
+                        }
+                        if remove {
+                            if self.player.is_some() {
+                                self.notice = "Close the player before deleting a video.".into();
+                            } else {
+                                self.removal =
+                                    Some(media::Removal::new(&self.settings.library, clip));
+                            }
+                        }
+                        if folder && media::open_folder(&clip.file).is_err() {
+                            self.notice = "Cannot open folder".into();
+                        }
+                        if copy || share {
+                            self.notice = if self
+                                .workers
+                                .as_ref()
+                                .unwrap()
+                                .media
+                                .try_send(Work::Export(clip.file.clone(), self.settings.clone()))
+                                .is_ok()
                             {
-                                self.notice = "Cannot open folder".into();
+                                "Preparing MP4..."
+                            } else {
+                                "Queue busy"
                             }
-                            if !matches && ui.button("Copy for Discord").clicked() {
-                                self.notice = if self
-                                    .workers
-                                    .as_ref()
-                                    .unwrap()
-                                    .media
-                                    .try_send(Work::Export(
-                                        clip.file.clone(),
-                                        self.settings.clone(),
-                                    ))
-                                    .is_ok()
-                                {
-                                    "Preparing MP4..."
-                                } else {
-                                    "Queue busy"
-                                }
-                                .into();
-                            }
-                        });
+                            .into();
+                        }
                     },
                 );
             }
@@ -1017,7 +1300,12 @@ impl eframe::App for App {
             }
         }
         if let Some(player) = &mut self.player {
-            match player.poll(ctx, &self.logo) {
+            match player.poll(
+                ctx,
+                &self.logo,
+                &self.settings,
+                &self.workers.as_ref().unwrap().media,
+            ) {
                 Ok(false) => {}
                 Ok(true) => self.player = None,
                 Err(_) => {
@@ -1027,6 +1315,10 @@ impl eframe::App for App {
             }
         }
         chrome::titlebar(ctx, &self.logo, self.settings.engine);
+        if self.setup.is_some() {
+            self.welcome(ctx);
+            return;
+        }
         SidePanel::left("nav")
             .resizable(false)
             .exact_width(200.)
@@ -1036,6 +1328,7 @@ impl eframe::App for App {
                     .inner_margin(Margin::symmetric(14, 22)),
             )
             .show(ctx, |ui| self.sidebar(ui));
+        self.edit_recording(ctx);
         CentralPanel::default()
             .frame(
                 Frame::new()
@@ -1067,14 +1360,12 @@ impl eframe::App for App {
                         ScrollArea::vertical().show(ui, |ui| self.events(ui));
                     }
                     Page::Settings => {
-                        ScrollArea::vertical().show(ui, |ui| {
-                            self.settings(ui);
-                            self.development.show(ui);
-                        });
+                        self.settings_page(ui);
                     }
                     _ => self.gallery(ui),
                 }
             });
+        self.confirm_removal(ctx);
     }
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
         self.workers.take().unwrap().shutdown();

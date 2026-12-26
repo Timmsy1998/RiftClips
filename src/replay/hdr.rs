@@ -135,16 +135,21 @@ fn transfer(white: f32) -> Vec<u8> {
         .collect()
 }
 
-fn convert(mut input: impl Read, mut output: impl Write, white: f32) -> io::Result<()> {
+fn convert(
+    mut input: impl Read,
+    mut output: impl Write,
+    white: f32,
+    width: usize,
+) -> io::Result<()> {
     let table = transfer(white);
     let lut = table.as_slice();
-    // Work in strips of 8 rows. Discard capture alpha before compositing the badge.
-    let mut src = vec![0u8; 1280 * 8 * 8];
-    let mut dst = vec![0u8; 1280 * 8 * 3];
+    // Four rows divide every supported frame height, including 540p.
+    let mut src = vec![0u8; width * 4 * 8];
+    let mut dst = vec![0u8; width * 4 * 3];
     loop {
         input.read_exact(&mut src)?;
         // Decode the three little-endian indices directly. Nested channel iterators
-        // and per-channel conversions exceed the 33 ms frame budget in dev builds.
+        // and per-channel conversions can exceed the frame budget in dev builds.
         let pixels = src.as_chunks::<8>().0;
         let rgb = dst.as_chunks_mut::<3>().0;
         for (pixel, out) in pixels.iter().zip(rgb) {
@@ -159,7 +164,8 @@ fn convert(mut input: impl Read, mut output: impl Write, white: f32) -> io::Resu
     }
 }
 
-pub(super) fn video_input(cmd: &mut Command) -> io::Result<PipeWriter> {
+pub(super) fn video_input(cmd: &mut Command, s: &Settings) -> io::Result<PipeWriter> {
+    let (width, height) = s.resolution.dimensions();
     let (reader, writer) = std::io::pipe()?;
     // Audio uses stdin and encoded packets use stdout. Pass the anonymous
     // video pipe as the remaining inherited handle, with logging disabled.
@@ -171,9 +177,9 @@ pub(super) fn video_input(cmd: &mut Command) -> io::Result<PipeWriter> {
         "-pixel_format",
         "rgb24",
         "-video_size",
-        "1280x720",
+        &format!("{width}x{height}"),
         "-framerate",
-        "30",
+        &s.frame_rate.fps().to_string(),
         "-i",
         "pipe:2",
     ]);
@@ -186,16 +192,13 @@ pub(super) struct Capture {
 }
 
 impl Capture {
-    pub(super) fn start(
-        ffmpeg: &std::path::Path,
-        source: &str,
-        white: f32,
-        sink: PipeWriter,
-    ) -> Result<Self> {
+    pub(super) fn start(s: &Settings, source: &str, white: f32, sink: PipeWriter) -> Result<Self> {
+        let (width, _) = s.resolution.dimensions();
+        let fps = s.frame_rate.fps();
         let filter = format!(
-            "{source}:output_fmt=rgbaf16,hwdownload,format=rgbaf16le,setpts=PTS-STARTPTS,fps=30"
+            "{source}:output_fmt=rgbaf16,hwdownload,format=rgbaf16le,setpts=PTS-STARTPTS,fps={fps}"
         );
-        let child = Command::new(ffmpeg)
+        let child = Command::new(&s.ffmpeg)
             .creation_flags(0x08000000)
             .args([
                 "-nostdin",
@@ -216,7 +219,8 @@ impl Capture {
             worker: None,
         };
         let input = capture.child.stdout.take().expect("piped stdout");
-        capture.worker = Some(thread::Builder::new().spawn(move || convert(input, sink, white))?);
+        capture.worker =
+            Some(thread::Builder::new().spawn(move || convert(input, sink, white, width))?);
         Ok(capture)
     }
     pub(super) fn stopped(&self) -> bool {
@@ -275,7 +279,7 @@ mod tests {
             }
         }
         let mut output = Vec::new();
-        let err = convert(&input[..], &mut output, 2.0).unwrap_err();
+        let err = convert(&input[..], &mut output, 2.0, 1280).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::UnexpectedEof);
         assert_eq!(output.len(), 1280 * 720 * 3 * 2);
         for (pixel, actual) in input
@@ -299,7 +303,26 @@ mod tests {
             &path,
             &serde_json::json!({"tier":"PLATINUM","division":"IV","queue":"League client","basis":"Solo/Duo","lp":0}),
         )?;
-        let mut cmd = Command::new(Settings::default().ffmpeg);
+        use crate::config::{FrameRate, Resolution};
+        for (resolution, frame_rate) in [
+            (Resolution::P540, FrameRate::Fps24),
+            (Resolution::P720, FrameRate::Fps30),
+            (Resolution::P1080, FrameRate::Fps60),
+            (Resolution::P1440, FrameRate::Fps60),
+        ] {
+            let settings = Settings {
+                resolution,
+                frame_rate,
+                ..Default::default()
+            };
+            check_hdr_frame(&settings, &path)?;
+        }
+        Ok(())
+    }
+
+    fn check_hdr_frame(s: &Settings, path: &std::path::Path) -> Result<()> {
+        let (width, height) = s.resolution.dimensions();
+        let mut cmd = Command::new(&s.ffmpeg);
         cmd.args([
             "-nostdin",
             "-f",
@@ -307,8 +330,8 @@ mod tests {
             "-i",
             "anullsrc=r=48000:cl=stereo",
         ]);
-        let writer = video_input(&mut cmd)?;
-        let filter = video_filter(&mut cmd, "[1:v]format=bgra".into(), 2, Some(&path));
+        let writer = video_input(&mut cmd, s)?;
+        let filter = video_filter(&mut cmd, "[1:v]format=bgra".into(), 2, Some(path));
         let child = cmd
             .args([
                 "-filter_complex_threads",
@@ -331,9 +354,9 @@ mod tests {
             let mut frame = Vec::new();
             for bits in [0u16, 0x3800, 0x3c00, 0x4000, 0x4400, 0x4800] {
                 let [a, b] = bits.to_le_bytes();
-                frame.extend([a, b, a, b, a, b, 0, 0x3c].repeat(1280 * 120));
+                frame.extend([a, b, a, b, a, b, 0, 0x3c].repeat(width * (height / 6)));
             }
-            convert(&frame[..], writer, 2.0)
+            convert(&frame[..], writer, 2.0, width)
         });
         let output = child.wait_with_output()?;
         assert_eq!(
@@ -342,11 +365,11 @@ mod tests {
         );
         assert!(output.status.success());
         let frame = output.stdout;
-        assert_eq!(frame.len(), 1280 * 720 * 3 / 2);
-        let levels = [60, 180, 300, 420, 540, 660].map(|y| frame[y * 1280 + 640]);
+        assert_eq!(frame.len(), width * height * 3 / 2);
+        let levels = [1, 3, 5, 7, 9, 11].map(|band| frame[band * height / 12 * width + width / 2]);
         assert!(levels.windows(2).all(|w| w[0] < w[1]), "{levels:?}");
-        assert!(frame[630 * 1280 + 14] < 100);
-        assert!(frame[630 * 1280 + 10] > 220);
+        assert!(frame[(height - 90) * width + 14] < 100);
+        assert!(frame[(height - 90) * width + 10] > 220);
         Ok(())
     }
 }

@@ -15,10 +15,10 @@ const PROFILE: &str = if cfg!(debug_assertions) {
 pub enum Engine {
     #[default]
     Obs,
-    Amd,
-    Nvidia,
+    #[serde(alias = "Amd", alias = "Nvidia")]
+    Lightweight,
 }
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
     pub library: PathBuf,
@@ -26,6 +26,9 @@ pub struct Settings {
     pub obs: PathBuf,
     pub league: PathBuf,
     pub port: u16,
+    pub quality: Quality,
+    pub resolution: Resolution,
+    pub frame_rate: FrameRate,
     pub force_hdr: bool,
     pub full_match: bool,
     pub match_clips: bool,
@@ -77,6 +80,9 @@ impl Default for Settings {
             obs: r"C:\Program Files\obs-studio\bin\64bit\obs64.exe".into(),
             league: r"C:\Riot Games\League of Legends".into(),
             port: 4455,
+            quality: Quality::default(),
+            resolution: Resolution::default(),
+            frame_rate: FrameRate::default(),
             force_hdr: false,
             full_match: false,
             match_clips: true,
@@ -90,6 +96,100 @@ impl Default for Settings {
             audio_sources: vec![],
             rules: defaults(),
         }
+    }
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Quality {
+    Compact,
+    #[default]
+    Balanced,
+    High,
+}
+impl Quality {
+    // Keep peaks within the replay buffer budget even at longest pre-roll.
+    pub fn rates(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Compact => ("2M", "3M"),
+            Self::Balanced => ("4M", "5M"),
+            Self::High => ("5M", "5M"),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Resolution {
+    P540,
+    #[default]
+    P720,
+    P1080,
+    P1440,
+}
+
+impl Resolution {
+    pub const ALL: [Self; 4] = [Self::P540, Self::P720, Self::P1080, Self::P1440];
+
+    pub fn dimensions(self) -> (usize, usize) {
+        match self {
+            Self::P540 => (960, 540),
+            Self::P720 => (1280, 720),
+            Self::P1080 => (1920, 1080),
+            Self::P1440 => (2560, 1440),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FrameRate {
+    Fps24 = 24,
+    #[default]
+    Fps30 = 30,
+    Fps60 = 60,
+}
+
+impl FrameRate {
+    pub const ALL: [Self; 3] = [Self::Fps24, Self::Fps30, Self::Fps60];
+
+    pub fn fps(self) -> u32 {
+        self as u32
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn video_options_preserve_defaults_and_roundtrip() {
+    let mut s: Settings = serde_json::from_str("{}").unwrap();
+    assert_eq!(s.resolution.dimensions(), (1280, 720));
+    assert_eq!(s.frame_rate.fps(), 30);
+    for resolution in Resolution::ALL {
+        for rate in FrameRate::ALL {
+            s.resolution = resolution;
+            s.frame_rate = rate;
+            let saved = serde_json::to_vec(&s).unwrap();
+            let loaded: Settings = serde_json::from_slice(&saved).unwrap();
+            assert!(loaded.resolution == resolution && loaded.frame_rate == rate);
+        }
+    }
+    assert!(serde_json::from_str::<Settings>(r#"{"frame_rate":0}"#).is_err());
+    assert!(serde_json::from_str::<Settings>(r#"{"resolution":"P9999"}"#).is_err());
+}
+
+#[cfg(test)]
+#[test]
+fn quality_roundtrips_and_preserves_old_bitrate() {
+    let mut s: Settings = serde_json::from_str("{}").unwrap();
+    assert_eq!(s.quality.rates(), ("4M", "5M"));
+    for (quality, rate) in [(Quality::Compact, "2M"), (Quality::High, "5M")] {
+        s.quality = quality;
+        let saved = serde_json::to_vec(&s).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Settings>(&saved)
+                .unwrap()
+                .quality
+                .rates()
+                .0,
+            rate
+        );
     }
 }
 
@@ -257,7 +357,13 @@ mod tests {
         s.full_match = true;
         s.match_clips = false;
         assert!(s.events_enabled() && !s.record_match());
-        s.engine = Engine::Amd;
+        for old in ["Amd", "Nvidia", "Lightweight"] {
+            assert!(
+                serde_json::from_value::<Engine>(serde_json::json!(old)).unwrap()
+                    == Engine::Lightweight
+            );
+        }
+        s.engine = Engine::Lightweight;
         assert!(s.record_match() && !s.events_enabled());
         s.full_match = false;
         assert!(s.events_enabled());

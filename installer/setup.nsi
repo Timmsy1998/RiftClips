@@ -59,8 +59,11 @@ Section
   File "..\target\media\README.txt"
   SetOutPath "$INSTDIR"
   WriteUninstaller "$INSTDIR\Uninstall.exe"
-  CreateShortcut "$SMPROGRAMS\RiftClips (Rust).lnk" "$INSTDIR\riftclips.exe"
-  WriteRegStr HKCU "${APPKEY}" "DisplayName" "RiftClips (Rust)"
+  ClearErrors
+  CreateShortcut "$SMPROGRAMS\RiftClips.lnk" "$INSTDIR\riftclips.exe"
+  IfErrors +2
+    Delete "$SMPROGRAMS\RiftClips (Rust).lnk"
+  WriteRegStr HKCU "${APPKEY}" "DisplayName" "RiftClips"
   WriteRegStr HKCU "${APPKEY}" "DisplayVersion" "${VERSION}"
   WriteRegStr HKCU "${APPKEY}" "DisplayIcon" "$INSTDIR\riftclips.exe"
   WriteRegStr HKCU "${APPKEY}" "UninstallString" '"$INSTDIR\Uninstall.exe"'
@@ -88,6 +91,7 @@ Section "Uninstall"
   Delete "$INSTDIR\assets\mark.png"
   RMDir "$INSTDIR\assets"
   Delete "$INSTDIR\Uninstall.exe"
+  Delete "$SMPROGRAMS\RiftClips.lnk"
   Delete "$SMPROGRAMS\RiftClips (Rust).lnk"
   DeleteRegKey HKCU "${APPKEY}"
   RMDir "$INSTDIR"

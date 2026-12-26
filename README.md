@@ -24,6 +24,25 @@ Save the whole fight leading up to a Baron steal or a pentakill. Choose which pl
 
 Record with a compatible AMD or NVIDIA GPU on Windows 11, or use your existing OBS setup. After the game, find a play by champion and use **Copy for Discord** to share it.
 
+## How does RiftClips compare with Medal and Outplayed?
+
+All three apps can save League of Legends highlights automatically on Windows. If you want a full match **and** separate clips, enable **Record full matches** and **Save event clips too** in RiftClips and select your events.
+
+| Recording choice | RiftClips v1.3.0 | Medal | Outplayed |
+| --- | --- | --- | --- |
+| Automatic triggers | Kills, multikills, deaths, assists, Baron steals and Dragon steals. | [Examples][medal-events] include pentakills, Baron kills and steals, and Dragon kills and steals. | [Examples][outplayed-league] include kills, assists, deaths, ultimates, victories and objective kills. |
+| Individual clips | Choose events and set the time before and after each play. Use the built-in recorder or OBS Replay Buffer. | Enable [Auto Clipping][medal-auto] and choose which events to capture. | Choose events in [Highlights][outplayed-modes] and set the time before and after each event. |
+| Longer recordings | The [built-in recorder](#lightweight-recording) can record a detected match. | [Automatic session recording][medal-session] runs from game launch to exit. | [Full Match][outplayed-league] follows match boundaries. Full Session runs from game launch to exit. |
+| Events during longer recordings | The timeline marks detected plays even with **Save event clips too** off. Turn it on to also save separate clips for enabled events. | [Automatic events become bookmarks][medal-auto] in Full Session Recording. You can still [mark highlights manually][medal-session]. | [Full Match and Full Session][outplayed-modes] can bookmark selected events. |
+
+Checked 26 December 2026 against the linked vendor guides and RiftClips v1.3.0. If game events are unavailable, [Outplayed can fall back to Full Session without automatic bookmarks][outplayed-modes].
+
+[medal-events]: https://support.medal.tv/support/solutions/articles/48001152414
+[medal-auto]: https://support.medal.tv/support/solutions/articles/48001167701
+[medal-session]: https://support.medal.tv/support/solutions/articles/48001157616
+[outplayed-league]: https://outplayed.tv/games/league-of-legends
+[outplayed-modes]: https://support.overwolf.com/support/solutions/articles/9000284659-how-to-use-outplayed
+
 ## Install RiftClips
 
 1. Open the [latest release](https://github.com/Timmsy1998/RiftClips/releases/latest) and expand **Assets**.
@@ -66,13 +85,17 @@ Existing names block setup. If setup stops partway through, check the new profil
 
 ### Lightweight recording
 
-1. Select **Lightweight / AMD** or **Lightweight / NVIDIA** to match your GPU, then click **Save settings**. You can leave OBS closed.
+1. Select **Lightweight Recorder**, then click **Save settings**. You can leave OBS closed. At capture startup RiftClips tests NVIDIA then AMD with a synthetic frame and uses the first working hardware encoder. Previous AMD and NVIDIA settings migrate automatically.
 2. Optionally choose **Add source** in Settings to include the default microphone or open applications such as Discord. Select up to four extras, then save. Keep each app open before capture starts. RiftClips stores the selected executable path locally and includes its process tree. If an app update changes its path, remove it and add it again. All selected audio is mixed into the same track, including Discord copies. Check consent before recording conversations.
 3. Start a **Practice Tool** game. Wait until you can see your champion on the map. Keep the game visible. RiftClips captures the League game window and sound from its process tree. Game audio stays on. No additional sources are selected by default. In-game voice chat played by the game may still be audible.
 
+**Audio devices.** Use **Refresh devices** after connecting hardware. Add a Windows input or output by name. Named devices stay bound to their Windows ID. An output includes all playback on that device and may duplicate game sound or include private calls.
+
 **Record full matches** is off by default. In Lightweight mode it saves the detected game as an MKV beside its clips. Turn off **Save event clips too** to keep only the match. Disabling full matches restores normal event clipping. Upgrading with automatic capture off leaves all event triggers unchecked. Allow about 2 GB per hour and the same again for finalising. Changing settings or restarting capture creates separate parts. OBS users manage long recordings in OBS.
 
-The recorder targets 720p at 30 fps and 4 Mbps. It runs during detected matches or tests and keeps up to 94 seconds or 64 MiB of compressed video in memory, plus overhead and pending saves. It saves clips without re-encoding. Leave **Prepare Discord copies automatically** off to reduce CPU use.
+Under **Settings → Recording & paths → Lightweight Recorder**, select 540p, 720p, 1080p or 1440p and 24, 30 or 60 fps for both highlights and full matches. The default is **720p at 30 fps**. Higher resolutions and frame rates increase processing load, especially with HDR, and share the same bitrate budget.
+
+Choose **Compact** (2 Mbps) for smaller files, **Balanced** (4 Mbps, default) for everyday recording or **High** (5 Mbps) for more detail in motion. The same preset applies to highlights and full matches. The 2 GB estimate assumes Balanced. Allow roughly 1 GB per hour for Compact or 2.5 GB for High, plus finalisation space. OBS uses its own settings. The built-in recorder runs during detected matches or tests and keeps up to 94 seconds or 64 MiB of compressed video in memory, plus overhead and pending saves. It saves clips without re-encoding. Leave **Prepare Discord copies automatically** off to reduce CPU use.
 
 With Windows HDR enabled, Lightweight recording tone maps the game to SDR before adding the rank overlay. This uses extra CPU. If Windows HDR is on and the driver misses detection, enable **Force HDR tone mapping** in Lightweight settings and save. Leave it unchecked for automatic detection. When Windows cannot report SDR brightness on HDR displays, RiftClips assumes 200 nits. Restart recording after changing HDR, adjusting SDR brightness or moving the game to another display. Existing clips and OBS recordings are unchanged.
 

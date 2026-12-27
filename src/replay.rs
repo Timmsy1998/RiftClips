@@ -352,10 +352,15 @@ fn stereo_tracks_survive_transport() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("audio.raw");
     for tracks in 3..=crate::audio::LIMIT + 2 {
-        let frame = (1..=tracks * 2)
-            .flat_map(|i| (i as f32 / 16.).to_le_bytes())
-            .collect::<Vec<_>>();
-        std::fs::write(&path, frame.repeat(4800))?;
+        // Distinct tones catch channel layout remapping and accidental downmixes.
+        let mut input = Vec::new();
+        for t in 0..12000 {
+            for i in 1..=tracks * 2 {
+                let phase = std::f32::consts::TAU * (t * i) as f32 / 240.;
+                input.extend((0.5 * phase.sin()).to_le_bytes());
+            }
+        }
+        std::fs::write(&path, input)?;
         let mut filter = String::new();
         let maps = audio_maps(&mut filter, tracks);
         let output = Command::new(Settings::default().ffmpeg)
@@ -381,6 +386,29 @@ fn stereo_tracks_survive_transport() -> Result<()> {
             "{}",
             String::from_utf8_lossy(&output.stderr)
         );
+        let ts = dir.path().join("tracks.ts");
+        std::fs::write(&ts, output.stdout)?;
+        for i in 0..tracks {
+            let audio = Command::new(Settings::default().ffmpeg)
+                .args(["-v", "error", "-f", "mpegts", "-i"])
+                .arg(&ts)
+                .args(["-map", &format!("0:a:{i}"), "-f", "f32le", "pipe:1"])
+                .output()?;
+            assert!(audio.status.success());
+            let samples = audio.stdout.as_chunks::<8>().0;
+            for ch in [0, 4] {
+                let read =
+                    |pair: &[u8; 8]| f32::from_le_bytes(pair[ch..ch + 4].try_into().unwrap());
+                let cycles = samples[2400..9600]
+                    .windows(2)
+                    .filter(|w| read(&w[0]) < 0. && read(&w[1]) >= 0.)
+                    .count();
+                assert!(
+                    cycles.abs_diff(30 * (2 * i + 1 + ch / 4)) <= 2,
+                    "{tracks} tracks, stream {i}, offset {ch}, cycles {cycles}"
+                );
+            }
+        }
     }
     Ok(())
 }
@@ -396,11 +424,6 @@ impl Recorder {
         // incompatible BGRA surfaces on some AMD D3D11 drivers.
         let (warning, audio_warnings) = std::sync::mpsc::channel();
         let game = crate::audio::Game::find(&s.audio_sources, warning)?;
-        let tracks = if s.separate_audio && !s.audio_sources.is_empty() {
-            2 + s.audio_sources.len()
-        } else {
-            1
-        };
         let encoder = detect(s)?;
         let amd = encoder[0] == "h264_amf";
         let _ = ui.send(Update::Notice(format!(
@@ -408,6 +431,11 @@ impl Recorder {
             if amd { "AMD" } else { "NVIDIA" }
         )));
         let source = capture_source(s, game.hwnd);
+        let tracks = if s.separate_audio && !s.audio_sources.is_empty() {
+            2 + s.audio_sources.len()
+        } else {
+            1
+        };
         let fps = s.frame_rate.fps();
         let mut cmd = Command::new(&s.ffmpeg);
         cmd.creation_flags(0x08000000).args([

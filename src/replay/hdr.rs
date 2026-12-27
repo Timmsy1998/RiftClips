@@ -180,6 +180,10 @@ pub(super) fn video_input(cmd: &mut Command, s: &Settings) -> io::Result<PipeWri
         &format!("{width}x{height}"),
         "-framerate",
         &s.frame_rate.fps().to_string(),
+        // Raw RGB carries no timestamps. Preserve gaps between converted frames
+        // so the encoder's output rate can fill them without slowing the audio.
+        "-use_wallclock_as_timestamps",
+        "1",
         "-i",
         "pipe:2",
     ]);
@@ -194,10 +198,10 @@ pub(super) struct Capture {
 impl Capture {
     pub(super) fn start(s: &Settings, source: &str, white: f32, sink: PipeWriter) -> Result<Self> {
         let (width, _) = s.resolution.dimensions();
-        let fps = s.frame_rate.fps();
-        let filter = format!(
-            "{source}:output_fmt=rgbaf16,hwdownload,format=rgbaf16le,setpts=PTS-STARTPTS,fps={fps}"
-        );
+
+        // Pass only captured frames through the expensive conversion. Duplicating
+        // here when capture falls behind would delay the next real frame further.
+        let filter = format!("{source}:output_fmt=rgbaf16,hwdownload,format=rgbaf16le");
         let child = Command::new(&s.ffmpeg)
             .creation_flags(0x08000000)
             .args([
@@ -208,6 +212,8 @@ impl Capture {
                 &filter,
                 "-f",
                 "rawvideo",
+                "-fps_mode",
+                "passthrough",
                 "pipe:1",
             ])
             .stdin(Stdio::null())
@@ -292,6 +298,40 @@ mod tests {
                 [0, 2, 4].map(|i| lut[u16::from_le_bytes([pixel[i], pixel[i + 1]]) as usize]);
             assert_eq!(*actual, expected);
         }
+    }
+
+    #[test]
+    #[ignore = "requires FFmpeg"]
+    fn late_hdr_frame_keeps_elapsed_video_time() -> Result<()> {
+        let s = Settings {
+            resolution: crate::config::Resolution::P540,
+            frame_rate: crate::config::FrameRate::Fps30,
+            ..Default::default()
+        };
+        let mut cmd = Command::new(&s.ffmpeg);
+        let mut writer = video_input(&mut cmd, &s)?;
+        let child = cmd
+            .args(["-r", "30", "-fps_mode", "cfr", "-f", "framecrc", "pipe:1"])
+            .stdout(Stdio::piped())
+            .spawn()?;
+        drop(cmd);
+        let (width, height) = s.resolution.dimensions();
+        let mut frame = vec![0; width * height * 3];
+        writer.write_all(&frame)?;
+        thread::sleep(Duration::from_millis(250));
+        frame.fill(255);
+        writer.write_all(&frame)?;
+        drop(writer);
+        let output = child.wait_with_output()?;
+        assert!(output.status.success());
+        let text = String::from_utf8(output.stdout)?;
+        let frames: Vec<_> = text.lines().filter(|line| line.starts_with("0,")).collect();
+        // With sequential rawvideo timestamps the gap collapses to a single tick.
+        assert!(frames.len() >= 6, "{text}");
+        let checksum = |index: usize| frames[index].rsplit(',').next().unwrap();
+        assert_eq!(checksum(0), checksum(1));
+        assert_ne!(checksum(0), checksum(frames.len() - 1));
+        Ok(())
     }
 
     #[test]

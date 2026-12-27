@@ -12,6 +12,7 @@ use std::{
 };
 use tempfile::NamedTempFile;
 
+pub mod highlights;
 mod removal;
 pub use removal::{Removal, plan};
 pub struct Clip {
@@ -153,17 +154,25 @@ fn run(
     input: &[&str],
     output: &[&str],
 ) -> Result<()> {
+    run_inputs(s, src, tmp, std::iter::once(input.to_vec()), output)
+}
+
+fn run_inputs<'a>(
+    s: &Settings,
+    src: &Path,
+    tmp: &NamedTempFile,
+    inputs: impl Iterator<Item = Vec<&'a str>>,
+    output: &[&str],
+) -> Result<()> {
     ensure!(
         local(src) && src.is_file() && s.ffmpeg.is_file(),
         "Check clip and FFmpeg paths"
     );
-    let mut child = Command::new(&s.ffmpeg)
-        .creation_flags(0x08000000)
-        .args([
-            "-nostdin",
-            "-v",
-            "error",
-            "-y",
+    let mut cmd = Command::new(&s.ffmpeg);
+    cmd.creation_flags(0x08000000)
+        .args(["-nostdin", "-v", "error", "-y"]);
+    for input in inputs {
+        cmd.args([
             "-protocol_whitelist",
             "file",
             "-format_whitelist",
@@ -175,7 +184,9 @@ fn run(
         ])
         .args(input)
         .arg("-i")
-        .arg(src)
+        .arg(src);
+    }
+    let mut child = cmd
         .args(output)
         .arg(tmp.path())
         .stdout(Stdio::null())
@@ -380,6 +391,48 @@ fn library_video(s: &Settings, src: &Path) -> Result<()> {
     Ok(())
 }
 
+pub fn waveform(s: &Settings, src: &Path, track: usize, start: f64) -> Result<Vec<u8>> {
+    library_video(s, src)?;
+    ensure!(
+        track < 8 && (0.0..=86400.).contains(&start),
+        "Invalid waveform range"
+    );
+    let tmp = NamedTempFile::new_in(src.parent().context("Missing folder")?)?;
+    run(
+        s,
+        src,
+        &tmp,
+        &["-ss", &format!("{start:.3}")],
+        &[
+            "-t",
+            "60",
+            "-map",
+            &format!("0:a:{track}"),
+            "-ac",
+            "1",
+            "-ar",
+            "8000",
+            "-f",
+            "u8",
+        ],
+    )?;
+    ensure!(
+        tmp.as_file().metadata()?.len() <= 480000,
+        "Unexpected waveform size"
+    );
+    let data = fs::read(tmp.path())?;
+    Ok(data
+        .chunks(800)
+        .map(|samples| {
+            samples
+                .iter()
+                .map(|x| x.abs_diff(128))
+                .max()
+                .unwrap_or_default()
+        })
+        .collect())
+}
+
 pub fn tracks(s: &Settings, src: &Path) -> Result<usize> {
     library_video(s, src)?;
     let tmp = NamedTempFile::new()?;
@@ -401,6 +454,14 @@ pub fn tracks(s: &Settings, src: &Path) -> Result<usize> {
         .count())
 }
 
+fn edit_dir<'a>(s: &Settings, src: &'a Path) -> Result<&'a Path> {
+    let mut dir = src.parent().context("Missing folder")?;
+    if dir.ends_with("Discord") && dir != s.library {
+        dir = dir.parent().context("Missing original folder")?;
+    }
+    Ok(dir)
+}
+
 pub fn cut(s: &Settings, src: &Path, start: f64, end: f64, levels: &[u16]) -> Result<PathBuf> {
     ensure!(
         (0.0..86400.).contains(&start) && (1.0..=21600.).contains(&(end - start)),
@@ -411,10 +472,7 @@ pub fn cut(s: &Settings, src: &Path, start: f64, end: f64, levels: &[u16]) -> Re
         "Invalid mix"
     );
     library_video(s, src)?;
-    let mut dir = src.parent().context("Missing folder")?;
-    if dir.ends_with("Discord") && dir != s.library {
-        dir = dir.parent().context("Missing original folder")?;
-    }
+    let dir = edit_dir(s, src)?;
     let tmp = NamedTempFile::new_in(dir)?;
     let duration = format!("{:.3}", end - start);
     let mut output = vec!["-t", &duration, "-map", "0:v:0"];
@@ -622,6 +680,48 @@ mod tests {
             .unwrap();
         assert!(export(&s, &first).is_err());
         assert_eq!(scan(&s.library).unwrap().len(), 3);
+        let mut picks = highlights::moments(&[(2., 0)], 3.);
+        picks.push(highlights::Moment {
+            start: 4.,
+            end: 6.,
+            ..picks[0]
+        });
+        let reel = highlights::reel(&s, &first, &picks).unwrap();
+        assert_eq!(tracks(&s, &reel).unwrap(), 0);
+        let audio = first.with_file_name("stems.mkv");
+        assert!(
+            Command::new(&s.ffmpeg)
+                .args(["-v", "error", "-i"])
+                .arg(&first)
+                .args([
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "sine=duration=9",
+                    "-map",
+                    "0:v",
+                    "-map",
+                    "1:a",
+                    "-map",
+                    "1:a",
+                    "-c:v",
+                    "copy",
+                    "-c:a",
+                    "aac"
+                ])
+                .arg(&audio)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let mixed = highlights::reel(&s, &audio, &picks).unwrap();
+        assert_eq!(tracks(&s, &mixed).unwrap(), 2);
+        let peaks = waveform(&s, &mixed, 1, 0.).unwrap();
+        assert!((48..=53).contains(&peaks.len()));
+        assert!(peaks.iter().all(|p| *p > 0));
+        assert!(waveform(&s, &mixed, 8, 0.).is_err());
+        picks.reverse();
+        assert!(highlights::reel(&s, &first, &picks).is_err());
         assert!(raw.exists());
     }
 }

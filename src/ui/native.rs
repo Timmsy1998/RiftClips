@@ -290,6 +290,8 @@ impl Video {
                 i64::try_from(&value).map(|ticks| ticks as f64 / 10_000_000.)
             };
             Ok(Some(super::player::Controls {
+                rate: self.player.GetRate().unwrap_or(1.),
+                step: false,
                 playing: state == MFP_MEDIAPLAYER_STATE_PLAYING,
                 position: self
                     .player
@@ -311,7 +313,7 @@ impl Video {
         &self,
         before: &super::player::Controls,
         after: &super::player::Controls,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         // SAFETY: commands are issued on the owning STA, in 100 ns units.
         unsafe {
             if after.position != before.position {
@@ -334,8 +336,14 @@ impl Video {
                     self.player.Pause()?;
                 }
             }
+            if after.rate != before.rate && self.player.SetRate(after.rate).is_err() {
+                return Ok(false);
+            }
+            if after.step && !before.playing && self.player.FrameStep().is_err() {
+                return Ok(false);
+            }
         }
-        Ok(())
+        Ok(true)
     }
 }
 

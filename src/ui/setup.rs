@@ -9,16 +9,20 @@ pub(super) struct Wizard {
     motion: bool,
 }
 
+pub(super) fn motion_enabled() -> bool {
+    let mut enabled = 0i32;
+    // SPI_GETCLIENTAREAANIMATION writes one Windows BOOL.
+    (unsafe {
+        SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, (&raw mut enabled).cast(), 0) != 0
+    }) && enabled != 0
+}
+
 impl Wizard {
     pub(super) fn first_run() -> Option<Self> {
         if !matches!(config::data().join("settings.json").try_exists(), Ok(false)) {
             return None;
         }
-        let mut enabled = 0i32;
-        // SPI_GETCLIENTAREAANIMATION writes one Windows BOOL.
-        let motion = unsafe {
-            SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, (&raw mut enabled).cast(), 0) != 0
-        } && enabled != 0;
+        let motion = motion_enabled();
         Some(Self { step: 0, motion })
     }
 }

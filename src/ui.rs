@@ -7,6 +7,7 @@ mod player;
 mod preferences;
 mod setup;
 mod source_picker;
+mod startup;
 use crate::{
     catalog,
     config::{self, Engine, Settings},
@@ -411,6 +412,7 @@ pub struct App {
     removal: Option<media::Removal>,
     thumbs: Thumbs,
     loading: bool,
+    startup: Option<startup::Splash>,
     editor: Option<editor::Editor>,
 }
 impl App {
@@ -494,6 +496,7 @@ impl App {
             removal: None,
             thumbs: Thumbs::new(),
             loading: false,
+            startup: Some(startup::Splash::new()),
             editor: None,
         };
         app.refresh();
@@ -1734,6 +1737,7 @@ impl App {
 impl eframe::App for App {
     fn update(&mut self, ctx: &Context, _: &mut eframe::Frame) {
         if ctx.input(|i| i.viewport().close_requested())
+            && self.startup.is_none()
             && self.tray.is_some()
             && !ctx.data(|d| d.get_temp::<bool>(Id::new("quit")).unwrap_or_default())
         {
@@ -1744,7 +1748,8 @@ impl eframe::App for App {
         self.updater.poll(self.settings.check_updates);
         for msg in self.workers.as_ref().unwrap().rx.try_iter() {
             match msg {
-                Update::Notice(n) => {
+                Update::Notice(n) => self.notice = n,
+                Update::ScanFailed(n) => {
                     self.notice = n;
                     self.loading = false;
                 }
@@ -1753,6 +1758,9 @@ impl eframe::App for App {
                 Update::Session(s) => self.session = s,
                 Update::Points(s) => self.points = s,
                 Update::State(s, retrying) => {
+                    if let Some(splash) = &mut self.startup {
+                        splash.recorder_ready = true;
+                    }
                     self.state = s;
                     self.retrying = retrying;
                 }
@@ -1761,6 +1769,13 @@ impl eframe::App for App {
                     self.loading = false;
                 }
             }
+        }
+        if let Some(splash) = &self.startup {
+            if let Some(status) = splash.status(self.loading) {
+                splash.show(ctx, &self.logo, status);
+                return;
+            }
+            self.startup = None;
         }
         if let Some(player) = &mut self.player {
             match player.poll(

@@ -255,6 +255,7 @@ pub struct App {
     settings: Settings,
     draft: Settings,
     password: String,
+    retrying: bool,
     state: String,
     notice: String,
     session: String,
@@ -315,6 +316,7 @@ impl App {
             draft: settings.clone(),
             settings,
             password: String::new(),
+            retrying: false,
             state: "Starting".into(),
             notice: if tray.is_none() {
                 "Tray unavailable. Closing exits RiftClips.".into()
@@ -486,13 +488,16 @@ impl App {
                         / 1e9
                 ),
             );
-            ui.label(
-                RichText::new(&self.state).color(if self.state.contains("active") {
-                    GREEN
-                } else {
-                    SOFT
-                }),
-            );
+            if self.retrying && ui.button("Retry capture now").clicked() {
+                self.command(Task::Retry, "Retrying capture...");
+            }
+            ui.label(RichText::new(&self.state).color(if self.retrying {
+                Color32::LIGHT_RED
+            } else if self.state.ends_with("Buffer active") {
+                GREEN
+            } else {
+                SOFT
+            }));
             ui.separator();
         });
     }
@@ -1567,7 +1572,10 @@ impl eframe::App for App {
                 Update::Overlay(ready) => self.overlay_ready = ready,
                 Update::Session(s) => self.session = s,
                 Update::Points(s) => self.points = s,
-                Update::State(s) => self.state = s,
+                Update::State(s, retrying) => {
+                    self.state = s;
+                    self.retrying = retrying;
+                }
                 Update::Library(c) => {
                     self.clips = c;
                     self.loading = false;

@@ -200,6 +200,8 @@ pub struct App {
     password: String,
     state: String,
     notice: String,
+    session: String,
+    points: String,
     rank: String,
     overlay_ready: bool,
     logo: TextureHandle,
@@ -260,6 +262,8 @@ impl App {
             } else {
                 String::new()
             },
+            session: String::new(),
+            points: String::new(),
             rank: String::new(),
             overlay_ready: false,
             logo,
@@ -745,6 +749,10 @@ impl App {
     }
     fn league(&mut self, ui: &mut Ui, obs: bool) {
         ui.checkbox(
+            &mut self.draft.track_lp,
+            "Track Solo/Duo and Flex LP this session (private)",
+        );
+        ui.checkbox(
             &mut self.draft.exact_queue,
             "Read exact queue from the local League client at match start",
         );
@@ -938,6 +946,9 @@ if key=="Shutdown" {response.on_hover_text("End an enemy streak of at least thre
         }
     }
     fn gallery(&mut self, ui: &mut Ui) {
+        if !self.session.is_empty() || !self.points.is_empty() {
+            ui.horizontal_wrapped(|ui|{ui.strong("This session").on_hover_text("Completed League matches since RiftClips opened. LP changes start at the first available reading.");ui.label(&self.session);ui.label(&self.points);});
+        }
         let matches = self.page == Page::Matches;
         ui.horizontal_wrapped(|ui| {
             let search = ui
@@ -1293,6 +1304,8 @@ impl eframe::App for App {
                 }
                 Update::Rank(r) => self.rank = r,
                 Update::Overlay(ready) => self.overlay_ready = ready,
+                Update::Session(s) => self.session = s,
+                Update::Points(s) => self.points = s,
                 Update::State(s) => self.state = s,
                 Update::Library(c) => {
                     self.clips = c;

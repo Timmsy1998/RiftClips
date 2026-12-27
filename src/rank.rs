@@ -78,17 +78,20 @@ struct Rank {
     lp: Option<u64>,
     index: Option<usize>,
 }
-fn parse(stats: &Value, key: &str) -> Option<Rank> {
+fn queue_row<'a>(stats: &'a Value, key: &str) -> Option<&'a Value> {
     let map = stats["queueMap"].as_object();
     let rows = stats["queues"].as_array();
-    if map.is_none_or(|m| m.is_empty()) && rows.is_none_or(|r| r.is_empty()) {
-        return None;
-    }
-    let row = map
-        .and_then(|m| m.get(key))
+    map.and_then(|m| m.get(key))
         .filter(|r| r.as_object().is_some_and(|o| !o.is_empty()))
         .or_else(|| rows?.iter().find(|r| r["queueType"] == key))
-        .unwrap_or(&Value::Null);
+}
+fn parse(stats: &Value, key: &str) -> Option<Rank> {
+    if stats["queueMap"].as_object().is_none_or(|m| m.is_empty())
+        && stats["queues"].as_array().is_none_or(|a| a.is_empty())
+    {
+        return None;
+    }
+    let row = queue_row(stats, key).unwrap_or(&Value::Null);
     let tier = row["tier"].as_str().unwrap_or_default();
     let Some(n) = TIERS.iter().position(|t| t.eq_ignore_ascii_case(tier)) else {
         return Some(Rank {
@@ -118,6 +121,79 @@ fn parse(stats: &Value, key: &str) -> Option<Rank> {
             div.map(|d| 4 * n + d)
         },
     })
+}
+#[derive(Default)]
+pub struct Points {
+    account: String,
+    baseline: [Option<i64>; 2],
+}
+impl Points {
+    pub fn read(&mut self, mut get: impl FnMut(&str) -> Value) -> String {
+        let account = get("/lol-summoner/v1/current-summoner");
+        let Some(id) = account["puuid"].as_str().filter(|id| {
+            (20..=120).contains(&id.len())
+                && id
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+        }) else {
+            return "Waiting for League client".into();
+        };
+        if id != self.account {
+            self.account = id.to_owned();
+            self.baseline = [None; 2];
+        }
+        let stats = get(&format!("/lol-ranked/v1/ranked-stats/{id}"));
+        let mut labels = Vec::new();
+        for (slot, (key, label)) in self
+            .baseline
+            .iter_mut()
+            .zip([(SOLO, "Solo/Duo"), (FLEX, "Flex")])
+        {
+            let Some(row) = queue_row(&stats, key) else {
+                continue;
+            };
+            if row["tier"] == "UNRANKED" {
+                *slot = None;
+                continue;
+            }
+            let Some(index) = parse(&stats, key).and_then(|rank| rank.index) else {
+                continue;
+            };
+            let lp = &row["leaguePoints"];
+            let Some(points) = lp
+                .as_i64()
+                .or_else(|| lp.as_str()?.parse().ok())
+                .filter(|p| (0..=10000).contains(p))
+            else {
+                continue;
+            };
+            let total = index.min(28) as i64 * 100 + points;
+            let change = total - *slot.get_or_insert(total);
+            labels.push(format!("{label} {change:+} LP"));
+        }
+        if labels.is_empty() {
+            "No ranked LP available".into()
+        } else {
+            labels.join("   ")
+        }
+    }
+}
+#[test]
+fn points_cross_divisions_and_reset_on_account_change() {
+    let mut tracker = Points::default();
+    let mut read = |id: &str, tier: &str, division: &str, lp: u32| {
+        tracker.read(|path| {
+            if path.ends_with("summoner") {
+                json!({"puuid":id.repeat(20)})
+            } else {
+                json!({"queueMap":{(SOLO):{"tier":tier,"division":division,"leaguePoints":lp}}})
+            }
+        })
+    };
+    assert_eq!(read("a", "GOLD", "I", 90), "Solo/Duo +0 LP");
+    assert_eq!(read("a", "PLATINUM", "IV", 12), "Solo/Duo +22 LP");
+    assert_eq!(read("b", "MASTER", "I", 230), "Solo/Duo +0 LP");
+    assert_eq!(read("b", "GRANDMASTER", "I", 280), "Solo/Duo +50 LP");
 }
 fn eligible(p: &Value) -> bool {
     ["isBot", "isAnonymous", "isHidden", "isMasked"]

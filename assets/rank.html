@@ -19,6 +19,7 @@ section {margin:3px 0 0;font:700 30px/36px Georgia,"Times New Roman",serif}
 #track {height:2px;background:#3d4140;margin-top:7px}
 #fill {height:100%;background:#c5a364}
 footer {margin-top:7px;font-size:14px;line-height:17px;color:#bac4c8}
+footer.teams {font-size:12px}
 </style>
 <div id="card" hidden>
   <div id="badge" hidden><img alt="" id="emblem"></div>
@@ -59,11 +60,12 @@ function draw(d){
  $('fill').style.width=(d.division?Math.min(100,d.lp):0)+'%';
  $('track').hidden=!d.division || d.lp==null;
  $('basis').textContent=d.queue==='Ranked '+d.basis?'':d.basis+' rank';
+ $('avg').classList.toggle('teams',!!d.blue);
  $('avg').hidden=!d.count;
- $('avg').textContent=d.count?'Lobby average: '+d.average+' ('+d.count+' ranked)':'';
+ $('avg').textContent=d.blue&&d.red?'Lobby '+d.average+'  ·  Blue '+d.blue+'  ·  Red '+d.red:d.count?'Lobby average: '+d.average+' ('+d.count+' ranked)':'';
 }
 async function poll(){try{draw(await (await fetch('/data',{cache:'no-store'})).json())}catch{draw({})}setTimeout(poll,2500)}
-if(location.pathname==='/sample'||location.protocol==='file:'){draw({tier:'EMERALD',division:'II',queue:'Normal Draft',lp:67,basis:'Solo/Duo',average:'Platinum I',count:9});document.title='Sample rank • RiftClips'}else poll()
+if(location.pathname==='/sample'||location.protocol==='file:'){draw({tier:'EMERALD',division:'II',queue:'Normal Draft',lp:67,basis:'Solo/Duo',average:'Platinum I',count:9,blue:'Platinum II',red:'Emerald IV'});document.title='Sample rank • RiftClips'}else poll()
 </script>
 
 </html>

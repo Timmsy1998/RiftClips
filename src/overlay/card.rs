@@ -116,7 +116,16 @@ fn render(data: &Value) -> Result<RgbaImage> {
         label(&format!("{points} LP"), 18., 47., true, GOLD);
     }
     if let Some(avg) = data["average"].as_str().filter(|a| !a.is_empty()) {
-        label(&format!("Lobby average   {avg}"), 14., 72., false, CREAM);
+        if let (Some(blue), Some(red)) = (data["blue"].as_str(), data["red"].as_str()) {
+            let line = format!("Lobby {avg}  ·  Blue {blue}  ·  Red {red}");
+            let width: f32 = line
+                .chars()
+                .map(|c| font.as_scaled(12.).h_advance(font.glyph_id(c)))
+                .sum();
+            label(&line, 12. * (222. / width).min(1.), 72., false, CREAM);
+        } else {
+            label(&format!("Lobby average   {avg}"), 14., 72., false, CREAM);
+        }
     }
     if let Some(points) = lp {
         let end = left + (298 - left) * points.min(100) as u32 / 100;

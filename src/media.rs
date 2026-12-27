@@ -12,9 +12,12 @@ use std::{
 };
 use tempfile::NamedTempFile;
 
+pub mod highlights;
 mod removal;
 pub use removal::{Removal, plan};
 pub struct Clip {
+    search: String,
+    full_match: bool,
     pub protection: Option<String>,
     modified: Option<std::time::SystemTime>,
     pub details: crate::catalog::Details,
@@ -32,7 +35,13 @@ impl Clip {
         matches!(self.protection.as_deref(), Some("star" | "saved"))
     }
     pub fn is_match(&self) -> bool {
-        let Some((stamp, label)) = self.title.split_once(" - ") else {
+        self.full_match
+    }
+    pub fn matches_terms(&self, terms: &[&str]) -> bool {
+        terms.iter().all(|term| self.search.contains(term))
+    }
+    fn match_title(title: &str) -> bool {
+        let Some((stamp, label)) = title.split_once(" - ") else {
             return false;
         };
         (label == "Full match"
@@ -80,15 +89,18 @@ pub fn scan(root: &Path) -> Result<Vec<Clip>> {
             .unwrap_or_default()
             .to_string_lossy()
             .into_owned();
+        let meta = e.metadata()?;
         clips.push(Clip {
-            protection: annotation::protection(p, &e.metadata()?).ok(),
-            modified: e.metadata()?.modified().ok(),
+            search: String::new(),
+            full_match: Clip::match_title(&title),
+            protection: annotation::protection(p, &meta).ok(),
+            modified: meta.modified().ok(),
             details: crate::catalog::Details::parse(&group, &title),
             group,
             title,
             file: p.to_owned(),
             name: annotation::Field::Name
-                .location(p, &e.metadata()?)
+                .location(p, &meta)
                 .ok()
                 .and_then(|path| {
                     annotation::Field::Name
@@ -97,7 +109,7 @@ pub fn scan(root: &Path) -> Result<Vec<Clip>> {
                         .map(|name| (path, name))
                 }),
             note: annotation::Field::Note
-                .location(p, &e.metadata()?)
+                .location(p, &meta)
                 .ok()
                 .and_then(|path| {
                     annotation::Field::Note
@@ -105,7 +117,7 @@ pub fn scan(root: &Path) -> Result<Vec<Clip>> {
                         .ok()
                         .map(|note| (path, note))
                 }),
-            bytes: e.metadata()?.len(),
+            bytes: meta.len(),
             export,
             summary: None,
         });
@@ -124,6 +136,21 @@ pub fn scan(root: &Path) -> Result<Vec<Clip>> {
         let summary = crate::events::Summary::load(root, &group[0].group);
         for clip in group {
             clip.summary = summary;
+            let d = &clip.details;
+            let note = clip.note.as_ref().map_or("", |(_, text)| text.as_str());
+            clip.search = [
+                clip.title.as_str(),
+                &clip.group,
+                &d.headline,
+                &d.queue,
+                &d.match_name,
+                &d.captured,
+                &d.day,
+                note,
+                &summary.map(|v| v.label()).unwrap_or_default(),
+            ]
+            .join("\n")
+            .to_lowercase();
         }
     }
     Ok(clips)
@@ -153,17 +180,22 @@ fn run(
     input: &[&str],
     output: &[&str],
 ) -> Result<()> {
-    ensure!(
-        local(src) && src.is_file() && s.ffmpeg.is_file(),
-        "Check clip and FFmpeg paths"
-    );
-    let mut child = Command::new(&s.ffmpeg)
-        .creation_flags(0x08000000)
-        .args([
-            "-nostdin",
-            "-v",
-            "error",
-            "-y",
+    run_inputs(s, src, tmp, std::iter::once(input.to_vec()), output)
+}
+
+fn run_inputs<'a>(
+    s: &Settings,
+    src: &Path,
+    tmp: &NamedTempFile,
+    inputs: impl Iterator<Item = Vec<&'a str>>,
+    output: &[&str],
+) -> Result<()> {
+    ensure!(local(src) && src.is_file(), "Check clip path");
+    let mut cmd = Command::new(s.ffmpeg_executable()?);
+    cmd.creation_flags(0x08000000)
+        .args(["-nostdin", "-v", "error", "-y"]);
+    for input in inputs {
+        cmd.args([
             "-protocol_whitelist",
             "file",
             "-format_whitelist",
@@ -175,7 +207,9 @@ fn run(
         ])
         .args(input)
         .arg("-i")
-        .arg(src)
+        .arg(src);
+    }
+    let mut child = cmd
         .args(output)
         .arg(tmp.path())
         .stdout(Stdio::null())
@@ -270,13 +304,100 @@ pub fn save_markers(path: &Path, timeline: &Timeline) -> Result<()> {
     }
     Ok(())
 }
-pub fn markers(path: &Path) -> Option<Vec<(f64, usize)>> {
+// Existing match files store seconds from the start. OBS stream-copy trims can
+// include an extra keyframe prefix, so resolve those offsets from the real end.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(untagged)]
+pub enum Markers {
+    Start(Vec<(f64, usize)>),
+    End { before_end: Vec<(f64, usize)> },
+}
+impl Markers {
+    pub fn from_start(events: &[(Instant, usize)], start: Instant) -> Self {
+        Self::Start(
+            events
+                .iter()
+                .filter_map(|&(at, kind)| {
+                    Some((at.checked_duration_since(start)?.as_secs_f64(), kind))
+                })
+                .collect(),
+        )
+    }
+    pub fn from_end(events: &[(Instant, usize)], end: Instant) -> Self {
+        Self::End {
+            before_end: events
+                .iter()
+                .filter_map(|&(at, kind)| {
+                    Some((end.checked_duration_since(at)?.as_secs_f64(), kind))
+                })
+                .collect(),
+        }
+    }
+    pub fn selection(events: &[(f64, usize)], start: f64, end: f64) -> Self {
+        Self::Start(
+            events
+                .iter()
+                .filter_map(|&(at, kind)| (start..end).contains(&at).then_some((at - start, kind)))
+                .collect(),
+        )
+    }
+    pub fn save(&self, path: &Path) -> Result<()> {
+        let (Self::Start(list) | Self::End { before_end: list }) = self;
+        if !list.is_empty() {
+            crate::config::write(&marker_key(path)?, &serde_json::to_vec(self)?)?;
+        }
+        Ok(())
+    }
+    fn resolve(self, duration: f64) -> Vec<(f64, usize)> {
+        let mut list = match self {
+            Self::Start(list) => list,
+            Self::End { mut before_end } => {
+                for (time, _) in &mut before_end {
+                    *time = duration - *time;
+                }
+                before_end
+            }
+        };
+        list.truncate(2048);
+        list.retain(|(time, kind)| {
+            (0.0..=duration).contains(time) && crate::events::marker_label(*kind).is_some()
+        });
+        list.sort_by(|a, b| a.0.total_cmp(&b.0));
+        list
+    }
+}
+pub fn markers(path: &Path, duration: f64) -> Option<Vec<(f64, usize)>> {
     use std::io::Read;
     let input = fs::File::open(crate::config::data().join(marker_key(path).ok()?)).ok()?;
-    let mut list: Vec<(f64, usize)> = serde_json::from_reader(input.take(96 * 1024)).ok()?;
-    list.truncate(2048);
-    list.retain(|(time, kind)| (0.0..86400.).contains(time) && *kind < crate::events::EVENTS.len());
-    Some(list)
+    let markers: Markers = serde_json::from_reader(input.take(96 * 1024)).ok()?;
+    Some(markers.resolve(duration))
+}
+
+#[test]
+fn timeline_offsets_and_cuts() {
+    let now = Instant::now();
+    let events = [
+        (now - Duration::from_secs(10), 0),
+        (now - Duration::from_secs(3), 5),
+    ];
+    assert_eq!(
+        Markers::from_start(&events, now - Duration::from_secs(6)).resolve(6.),
+        [(3., 5)]
+    );
+    let bytes = serde_json::to_vec(&Markers::from_end(&events, now)).unwrap();
+    assert_eq!(
+        serde_json::from_slice::<Markers>(&bytes)
+            .unwrap()
+            .resolve(7.),
+        [(4., 5)]
+    );
+    let old: Markers = serde_json::from_str("[[5,1],[1,0],[4,7],[2,999],[9,0]]").unwrap();
+    let list = old.resolve(6.);
+    assert_eq!(list, [(1., 0), (4., 7), (5., 1)]);
+    assert_eq!(
+        Markers::selection(&list, 1., 5.).resolve(4.),
+        [(0., 0), (3., 7)]
+    );
 }
 
 fn library_video(s: &Settings, src: &Path) -> Result<()> {
@@ -291,6 +412,48 @@ fn library_video(s: &Settings, src: &Path) -> Result<()> {
         "Choose a library video"
     );
     Ok(())
+}
+
+pub fn waveform(s: &Settings, src: &Path, track: usize, start: f64) -> Result<Vec<u8>> {
+    library_video(s, src)?;
+    ensure!(
+        track < 8 && (0.0..=86400.).contains(&start),
+        "Invalid waveform range"
+    );
+    let tmp = NamedTempFile::new_in(src.parent().context("Missing folder")?)?;
+    run(
+        s,
+        src,
+        &tmp,
+        &["-ss", &format!("{start:.3}")],
+        &[
+            "-t",
+            "60",
+            "-map",
+            &format!("0:a:{track}"),
+            "-ac",
+            "1",
+            "-ar",
+            "8000",
+            "-f",
+            "u8",
+        ],
+    )?;
+    ensure!(
+        tmp.as_file().metadata()?.len() <= 480000,
+        "Unexpected waveform size"
+    );
+    let data = fs::read(tmp.path())?;
+    Ok(data
+        .chunks(800)
+        .map(|samples| {
+            samples
+                .iter()
+                .map(|x| x.abs_diff(128))
+                .max()
+                .unwrap_or_default()
+        })
+        .collect())
 }
 
 pub fn tracks(s: &Settings, src: &Path) -> Result<usize> {
@@ -314,6 +477,14 @@ pub fn tracks(s: &Settings, src: &Path) -> Result<usize> {
         .count())
 }
 
+fn edit_dir<'a>(s: &Settings, src: &'a Path) -> Result<&'a Path> {
+    let mut dir = src.parent().context("Missing folder")?;
+    if dir.ends_with("Discord") && dir != s.library {
+        dir = dir.parent().context("Missing original folder")?;
+    }
+    Ok(dir)
+}
+
 pub fn cut(s: &Settings, src: &Path, start: f64, end: f64, levels: &[u16]) -> Result<PathBuf> {
     ensure!(
         (0.0..86400.).contains(&start) && (1.0..=21600.).contains(&(end - start)),
@@ -324,10 +495,7 @@ pub fn cut(s: &Settings, src: &Path, start: f64, end: f64, levels: &[u16]) -> Re
         "Invalid mix"
     );
     library_video(s, src)?;
-    let mut dir = src.parent().context("Missing folder")?;
-    if dir.ends_with("Discord") && dir != s.library {
-        dir = dir.parent().context("Missing original folder")?;
-    }
+    let dir = edit_dir(s, src)?;
     let tmp = NamedTempFile::new_in(dir)?;
     let duration = format!("{:.3}", end - start);
     let mut output = vec!["-t", &duration, "-map", "0:v:0"];
@@ -478,6 +646,18 @@ mod tests {
         }
         let items = scan(root.path()).unwrap();
         assert_eq!(items.len(), 4);
+        assert_eq!(
+            items
+                .iter()
+                .filter(|item| item.matches_terms(&["kill", "jinx"]))
+                .count(),
+            1
+        );
+        assert!(
+            !items
+                .iter()
+                .any(|item| item.matches_terms(&["jinx", "full match"]))
+        );
         assert_eq!(items.iter().filter(|item| item.is_match()).count(), 2);
     }
 
@@ -535,6 +715,48 @@ mod tests {
             .unwrap();
         assert!(export(&s, &first).is_err());
         assert_eq!(scan(&s.library).unwrap().len(), 3);
+        let mut picks = highlights::moments(&[(2., 0)], 3.);
+        picks.push(highlights::Moment {
+            start: 4.,
+            end: 6.,
+            ..picks[0]
+        });
+        let reel = highlights::reel(&s, &first, &picks).unwrap();
+        assert_eq!(tracks(&s, &reel).unwrap(), 0);
+        let audio = first.with_file_name("stems.mkv");
+        assert!(
+            Command::new(&s.ffmpeg)
+                .args(["-v", "error", "-i"])
+                .arg(&first)
+                .args([
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "sine=duration=9",
+                    "-map",
+                    "0:v",
+                    "-map",
+                    "1:a",
+                    "-map",
+                    "1:a",
+                    "-c:v",
+                    "copy",
+                    "-c:a",
+                    "aac"
+                ])
+                .arg(&audio)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let mixed = highlights::reel(&s, &audio, &picks).unwrap();
+        assert_eq!(tracks(&s, &mixed).unwrap(), 2);
+        let peaks = waveform(&s, &mixed, 1, 0.).unwrap();
+        assert!((48..=53).contains(&peaks.len()));
+        assert!(peaks.iter().all(|p| *p > 0));
+        assert!(waveform(&s, &mixed, 8, 0.).is_err());
+        picks.reverse();
+        assert!(highlights::reel(&s, &first, &picks).is_err());
         assert!(raw.exists());
     }
 }

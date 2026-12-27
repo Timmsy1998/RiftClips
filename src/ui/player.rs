@@ -132,9 +132,11 @@ fn render(
     if !fullscreen {
         chrome::window_bar(ctx, logo, title);
     }
-    const HEIGHT: f32 = 148.;
+    // The native video child window always paints over egui. Reserve space
+    // for the expanded editor in both the video bounds and the transport.
+    let height = session.editor.height(ctx.available_rect().height());
     let mut area = ctx.available_rect();
-    area.max.y -= HEIGHT;
+    area.max.y -= height;
     let defer = native::in_send_message();
     if !defer {
         session.last = session.video.update(area, ctx.pixels_per_point())?;
@@ -144,7 +146,7 @@ fn render(
     let mut toggle =
         ctx.input(|i| i.key_pressed(Key::F) || (fullscreen && i.key_pressed(Key::Escape)));
     TopBottomPanel::bottom("transport")
-        .exact_height(HEIGHT)
+        .exact_height(height)
         .frame(
             Frame::new()
                 .fill(SIDE)
@@ -152,6 +154,8 @@ fn render(
         )
         .show(ctx, |ui| {
             ui.add_enabled_ui(before.is_some(), |ui| {
+                ui.spacing_mut().item_spacing.y = 6.;
+                session.editor.markers(ui, &mut controls);
                 toggle |= controls.draw(ui, fullscreen, &mut session.scrub);
                 session.editor.draw(ui, &mut controls);
             });
@@ -173,8 +177,10 @@ fn render(
     }
     if defer {
         ctx.request_repaint_after(Duration::from_millis(16));
-    } else if let Some(before) = before {
-        session.video.apply(&before, &controls)?;
+    } else if let Some(before) = before
+        && !session.video.apply(&before, &controls)?
+    {
+        session.editor.notice = "Unsupported";
     }
     ctx.request_repaint_after(Duration::from_millis(100));
     Ok(())
@@ -183,6 +189,8 @@ fn render(
 #[derive(Default, Clone, Copy)]
 pub(super) struct Controls {
     pub playing: bool,
+    pub rate: f32,
+    pub step: bool,
     pub position: f64,
     pub duration: f64,
     pub volume: Option<f32>,

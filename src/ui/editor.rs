@@ -25,11 +25,12 @@ impl Editor {
             ),
         };
         if ui
-            .add_enabled(data.is_some(), Button::new(label).small())
+            .add_enabled(data.is_some(), Button::new(label))
             .on_disabled_hover_text("Local information unavailable. Refresh the library.")
             .clicked()
             && let Some((path, text)) = data
         {
+            ui.close();
             *slot = Some(Self {
                 field,
                 file: clip.file.clone(),
@@ -73,7 +74,7 @@ impl App {
  Field::Note=>{
  ui.heading("Recording note");
  ui.label("Saved on this PC, even after video deletion. Clear the note to remove it.");
- TextEdit::multiline(&mut editor.draft).desired_rows(5).hint_text("What should you review?")
+ TextEdit::multiline(&mut editor.draft).desired_rows(5).hint_text("Add a note or searchable #tags")
  }
                     Field::Name => {
                         ui.heading("Recording name");

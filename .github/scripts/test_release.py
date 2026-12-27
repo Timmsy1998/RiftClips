@@ -41,6 +41,43 @@ class ReleasePolicy(unittest.TestCase):
         check_topic_history({"base": {"ref": "master"}})
         run.assert_not_called()
 
+    @patch("release.run")
+    def test_release_sync(self, run):
+        repo = {"full_name": "owner/app"}
+        base = {"ref": "v1.5.0", "sha": "base", "repo": repo}
+        head = {"ref": "fix/reconcile-v1.5.0", "sha": "sync", "repo": repo}
+        pr = {"base": base, "head": head}
+        outputs = {
+            ("git", "merge-base", "base", "sync"): "fork",
+            ("git", "rev-parse", "--verify", "refs/remotes/origin/master"): "master",
+            ("git", "show", "-s", "--format=%P", "sync"): "fork master",
+            ("git", "rev-parse", "--verify", "sync^{tree}"): "old",
+            ("git", "rev-parse", "--verify", "fork^{tree}"): "old",
+            ("git", "rev-parse", "--verify", "HEAD^{tree}"): "current",
+            ("git", "rev-parse", "--verify", "base^{tree}"): "current",
+        }
+        run.side_effect = lambda *args: outputs[args]
+        check_topic_history(pr)
+        for source in (None, {"full_name": "fork/app"}):
+            with self.assertRaisesRegex(ValueError, "same repository"):
+                check_topic_history(dict(pr, head=dict(head, repo=source)))
+        for parents in ("fork", "fork stale", "topic master", "master fork", "fork master extra"):
+            with self.subTest(parents=parents), patch.dict(outputs, {
+                ("git", "show", "-s", "--format=%P", "sync"): parents
+            }), self.assertRaisesRegex(ValueError, "direct merge"):
+                check_topic_history(pr)
+        for commit in ("sync", "HEAD"):
+            with self.subTest(commit=commit), patch.dict(outputs, {
+                ("git", "rev-parse", "--verify", commit + "^{tree}"): "changed"
+            }), self.assertRaisesRegex(ValueError, "change any files"):
+                check_topic_history(pr)
+        run.side_effect = None
+        run.return_value = "merge"
+        for other in (dict(pr, base=dict(base, ref="v1.6.0")),
+                      dict(pr, head=dict(head, ref="fix/other"))):
+            with self.assertRaisesRegex(ValueError, "linear"):
+                check_topic_history(other)
+
     def test_exact_merge(self):
         pr = {"merged_at": "now", "base": {"ref": "master"},
               "head": {"sha": "topic"}, "merge_commit_sha": "merged"}

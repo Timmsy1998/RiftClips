@@ -36,6 +36,7 @@ pub struct Settings {
     pub full_match: bool,
     pub match_clips: bool,
     pub check_updates: bool,
+    pub high_contrast: bool,
     pub rank: bool,
     pub rank_avg: bool,
     pub track_lp: bool,
@@ -70,7 +71,7 @@ impl Default for Settings {
         let ffmpeg = bundled_ffmpeg()
             .or_else(|| {
                 env::split_paths(&env::var_os("PATH").unwrap_or_default())
-                    .filter(|p| p.is_absolute())
+                    .filter(|p| local(p))
                     .map(|p| p.join("ffmpeg.exe"))
                     .find(|p| p.is_file())
             })
@@ -97,6 +98,7 @@ impl Default for Settings {
             full_match: false,
             match_clips: true,
             check_updates: !cfg!(debug_assertions),
+            high_contrast: false,
             rank: false,
             rank_avg: false,
             track_lp: false,
@@ -211,6 +213,13 @@ pub fn data() -> PathBuf {
     PathBuf::from(env::var_os("LOCALAPPDATA").expect("Windows Local AppData")).join(PROFILE)
 }
 
+fn local_executable(path: &Path, name: &str) -> bool {
+    local(path)
+        && path
+            .file_name()
+            .is_some_and(|n| n.eq_ignore_ascii_case(name))
+}
+
 pub fn local(p: &Path) -> bool {
     use std::path::{Component, Prefix};
     let mut parts = p.components();
@@ -250,6 +259,16 @@ pub fn import() -> Result<(u16, String)> {
 }
 
 impl Settings {
+    // Require an absolute executable path at launch, even for unsaved settings.
+    // Callers pass arguments directly to Command, never through a shell.
+    pub fn ffmpeg_executable(&self) -> Result<&Path> {
+        ensure!(
+            local_executable(&self.ffmpeg, "ffmpeg.exe") && self.ffmpeg.is_file(),
+            "Choose a local ffmpeg.exe"
+        );
+        Ok(&self.ffmpeg)
+    }
+
     pub fn load() -> Result<Self> {
         let p = data().join("settings.json");
         if !p.try_exists()? {
@@ -291,11 +310,7 @@ impl Settings {
         crate::audio::validate(&self.audio_sources)?;
         for (path, exe) in [(&self.ffmpeg, "ffmpeg.exe"), (&self.obs, "obs64.exe")] {
             ensure!(
-                path.as_os_str().is_empty()
-                    || (local(path)
-                        && path
-                            .file_name()
-                            .is_some_and(|n| n.eq_ignore_ascii_case(exe))),
+                path.as_os_str().is_empty() || local_executable(path, exe),
                 "Use a local path to {exe}"
             );
         }
@@ -350,6 +365,26 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ffmpeg_launch_requires_a_local_executable() -> Result<()> {
+        let dir = tempfile::Builder::new()
+            .prefix("tools & media ")
+            .tempdir()?;
+        let mut settings = Settings::default();
+        for name in ["ffmpeg.cmd", "ffmpeg.bat", "other.exe"] {
+            settings.ffmpeg = dir.path().join(name);
+            std::fs::write(&settings.ffmpeg, [])?;
+            assert!(settings.ffmpeg_executable().is_err());
+        }
+        settings.ffmpeg = "ffmpeg.exe".into();
+        assert!(settings.ffmpeg_executable().is_err());
+        settings.ffmpeg = dir.path().join("FFmpeg.exe");
+        assert!(settings.ffmpeg_executable().is_err());
+        std::fs::write(&settings.ffmpeg, [])?;
+        assert_eq!(settings.ffmpeg_executable()?, settings.ffmpeg);
+        Ok(())
+    }
 
     #[test]
     fn reject_unsafe_or_inconsistent_settings() {

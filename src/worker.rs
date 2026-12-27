@@ -16,6 +16,7 @@ use std::{
 
 pub enum Task {
     Configure(Box<Settings>),
+    Retry,
     Test,
     Check,
     SetupObs,
@@ -23,15 +24,22 @@ pub enum Task {
     Quit,
 }
 pub enum Source {
-    Obs(PathBuf),
+    Obs(PathBuf, Instant),
     Game(Snapshot),
 }
 pub enum Work {
     Summary(PathBuf, String, crate::events::Summary),
     Trim(Source, Job, Settings),
     Export(PathBuf, Settings),
+    Waveform(PathBuf, Settings, usize, f64, mpsc::Sender<Option<Vec<u8>>>),
     Probe(PathBuf, Settings, mpsc::Sender<Option<usize>>),
-    Cut(PathBuf, Settings, f64, f64, Vec<u16>),
+    Reel(
+        PathBuf,
+        Settings,
+        Vec<media::highlights::Moment>,
+        media::Markers,
+    ),
+    Cut(PathBuf, Settings, f64, f64, Vec<u16>, media::Markers),
     Match {
         timeline: media::Timeline,
         raw: PathBuf,
@@ -46,10 +54,11 @@ pub enum Work {
 }
 pub enum Update {
     Notice(String),
-    State(String),
+    State(String, bool),
     Session(String),
     Points(String),
     Library(Vec<media::Clip>),
+    ScanFailed(String),
     Rank(String),
     Overlay(bool),
 }
@@ -80,7 +89,7 @@ impl Workers {
         handles.push(thread::spawn(move || rank_loop(rank_rx, rank_ui)));
         handles.push(thread::spawn(move || {
             if let Err(err) = capture(settings, rx, output, &updates, rank_tx) {
-                let _ = updates.send(Update::Notice(format!("Capture stopped. {err}")));
+                let _ = updates.send(Update::State(format!("Capture stopped. {err}"), false));
             }
         }));
         Self {
@@ -140,14 +149,34 @@ fn process(job: Work, ui: &Ui) -> Result<()> {
             root
         }
         Work::Scan(root) => root,
+        Work::Waveform(file, s, track, start, reply) => {
+            let _ = reply.send(media::waveform(&s, &file, track, start).ok());
+            return Ok(());
+        }
         Work::Probe(file, s, reply) => {
             let _ = reply.send(media::tracks(&s, &file).ok());
             return Ok(());
         }
-        Work::Cut(file, s, start, end, levels) => {
-            media::cut(&s, &file, start, end, &levels)
+        Work::Reel(file, s, picks, markers) => {
+            let path = media::highlights::reel(&s, &file, &picks)
+                .context("Cannot render highlights. Check the source video and free space.")?;
+            let msg = if markers.save(&path).is_ok() {
+                "Highlight reel saved to Clips"
+            } else {
+                "Reel saved without event markers"
+            };
+            let _ = ui.send(Update::Notice(msg.into()));
+            s.library
+        }
+        Work::Cut(file, s, start, end, levels, events) => {
+            let path = media::cut(&s, &file, start, end, &levels)
                 .context("Cannot save selection. Check the recording and FFmpeg.")?;
-            let _ = ui.send(Update::Notice("Selection saved to Clips".into()));
+            let msg = if events.save(&path).is_ok() {
+                "Selection saved to Clips"
+            } else {
+                "Selection saved without event markers"
+            };
+            let _ = ui.send(Update::Notice(msg.into()));
             s.library
         }
         Work::Match {
@@ -174,13 +203,22 @@ fn process(job: Work, ui: &Ui) -> Result<()> {
             root
         }
         Work::Trim(raw, job, s) => {
+            let events = match &raw {
+                Source::Obs(_, end) => media::Markers::from_end(&job.events, *end),
+                Source::Game(snapshot) => media::Markers::from_start(&job.events, snapshot.start),
+            };
             let clip = match raw {
-                Source::Obs(path) => media::trim(&s, &path, &job)
+                Source::Obs(path, _) => media::trim(&s, &path, &job)
                     .context("Trim failed. The original is in the OBS recording folder.")?,
                 Source::Game(snapshot) => media::save_replay(&s, snapshot, &job)
                     .context("Cannot save game replay. Check FFmpeg and free space.")?,
             };
-            let _ = ui.send(Update::Notice(format!("Saved {}", job.title)));
+            let msg = if events.save(&clip).is_ok() {
+                format!("Saved {}", job.title)
+            } else {
+                format!("Saved {} without event markers", job.title)
+            };
+            let _ = ui.send(Update::Notice(msg));
             if s.auto_export
                 && let Err(e) = media::export(&s, &clip)
             {
@@ -222,7 +260,10 @@ fn process(job: Work, ui: &Ui) -> Result<()> {
             cleanup(items, ui);
         }
     }
-    let _ = ui.send(Update::Library(media::scan(&root)?));
+    let _ = ui.send(match media::scan(&root) {
+        Ok(clips) => Update::Library(clips),
+        Err(err) => Update::ScanFailed(format!("Library scan failed. {err}")),
+    });
     Ok(())
 }
 
@@ -360,8 +401,10 @@ fn rank_loop(rx: Receiver<RankConfig>, ui: Ui) {
 }
 
 fn save(port: u16, job: Job, work: &SyncSender<Work>, s: &Settings) -> Result<()> {
-    let path = Obs::connect(port)?.save()?;
-    work.try_send(Work::Trim(Source::Obs(path), job, s.clone()))
+    let mut obs = Obs::connect(port)?;
+    let end = Instant::now();
+    let path = obs.save()?;
+    work.try_send(Work::Trim(Source::Obs(path, end), job, s.clone()))
         .map_err(|_| anyhow::anyhow!("Queue full. Replay kept in OBS folder."))
 }
 fn stop(owned: &mut Option<Obs>, ui: &Ui) {
@@ -393,10 +436,19 @@ fn save_tft(
     s: &Settings,
     closing: bool,
 ) -> Result<()> {
-    let job = tracker.highlight(match outcome {
-        tft::Outcome::Banner(name) => name,
-        _ => "TFT match end",
-    });
+    let at = if outcome == tft::Outcome::Live {
+        Some(Instant::now())
+    } else {
+        tracker.tft.banner_time()
+    };
+    let job = tracker.highlight(
+        match outcome {
+            tft::Outcome::Banner(name) => name,
+            _ => "TFT match end",
+        },
+        at,
+    );
+    rec.mark(&mut tracker.markers);
     // Only a new live event still needs post-roll. OCR already waited five seconds.
     if outcome == tft::Outcome::Live && !closing {
         tracker.pending.push(job);
@@ -471,7 +523,7 @@ fn game_capture(
         .iter()
         .position(|j| status.is_err() || j.due <= Instant::now())
     {
-        let job = tracker.pending.remove(i);
+        let job = tracker.take_job(i);
         let result = rec
             .snapshot(job.length)
             .and_then(|data| queue_clip(work, s, job, data));
@@ -480,6 +532,52 @@ fn game_capture(
         }
     }
     status
+}
+
+#[derive(Default)]
+struct Recovery {
+    failures: u32,
+    until: Option<Instant>,
+}
+
+impl Recovery {
+    fn failed(&mut self, now: Instant, reason: &str) -> String {
+        self.failures = self.failures.saturating_add(1);
+        let seconds = (1u64 << self.failures.min(5)).min(30);
+        self.until = Some(now + Duration::from_secs(seconds));
+        format!(
+            "{reason}. Retrying in {seconds}s (attempt {}).",
+            self.failures
+        )
+    }
+    fn waiting(&self, now: Instant) -> bool {
+        self.until.is_some_and(|until| now < until)
+    }
+    fn healthy(&mut self, ui: &Ui) {
+        if self.failures != 0 {
+            let _ = ui.send(Update::Notice(
+                "Capture restored. Footage during the interruption may be missing.".into(),
+            ));
+            *self = Self::default();
+        }
+    }
+}
+
+#[test]
+fn recovery_backs_off_and_announces_once() {
+    let mut r = Recovery::default();
+    let now = Instant::now();
+    for delay in [2, 4, 8, 16, 30, 30] {
+        r.failed(now, "Offline");
+        assert!(r.waiting(now + Duration::from_secs(delay - 1)));
+        assert!(!r.waiting(now + Duration::from_secs(delay)));
+    }
+    let (tx, rx) = mpsc::channel();
+    r.healthy(&tx);
+    r.healthy(&tx);
+    assert_eq!(rx.try_iter().count(), 1);
+    assert!(!r.waiting(now));
+    assert_eq!(r.failures, 0);
 }
 
 fn capture(
@@ -513,7 +611,7 @@ fn capture(
     let mut owned = None;
     let mut recorder = None;
     let mut result = None;
-    let mut retry = Instant::now();
+    let mut recovery = Recovery::default();
     let mut ready = false;
     let mut checked = Instant::now();
     let mut last_seen: Option<Instant> = None;
@@ -529,7 +627,7 @@ fn capture(
                 stop(&mut owned, ui);
                 recorder = None;
                 result = None;
-                retry = Instant::now();
+                recovery = Recovery::default();
                 finish(&mut tracker, &s);
                 tracker = Tracker::default();
                 last_seen = None;
@@ -568,7 +666,9 @@ fn capture(
                 };
                 let _ = ui.send(Update::Notice(msg));
             }
+            Ok(Task::Retry) => recovery.until = None,
             Ok(Task::Test) => {
+                recovery.until = None;
                 if !s.ffmpeg.is_file() {
                     let _ = ui.send(Update::Notice("Save a valid FFmpeg path first.".into()));
                     continue;
@@ -642,7 +742,7 @@ fn capture(
                     "Skipped an event while game capture was unavailable.".into(),
                 ));
             }
-            if now < retry {
+            if recovery.waiting(now) {
                 continue;
             }
             let status = game_capture(
@@ -664,11 +764,14 @@ fn capture(
                 let _ = ui.send(Update::Notice(format!("Save failed. {err}")));
             }
             match status {
-                Ok(true) => format!("{}  /  Buffer active", champ.as_deref().unwrap_or("Game")),
+                Ok(true) => {
+                    recovery.healthy(ui);
+                    format!("{}  /  Buffer active", champ.as_deref().unwrap_or("Game"))
+                }
                 Ok(false) => "Starting game capture".into(),
                 Err(err) => {
                     recorder = None;
-                    retry = now + Duration::from_secs(12);
+
                     if test.take().is_some() {
                         let _ = ui.send(Update::Notice(format!("Test failed. {err}")));
                     }
@@ -678,10 +781,16 @@ fn capture(
                             "Game capture unavailable. Pending clips could not be saved.".into(),
                         ));
                     }
-                    err.to_string()
+                    recovery.failed(Instant::now(), &err.to_string())
                 }
             }
         } else if active {
+            if recovery.waiting(now) {
+                tracker
+                    .pending
+                    .retain(|j| now <= j.due + Duration::from_secs(5));
+                continue;
+            }
             if ready && checked.elapsed() >= Duration::from_secs(5) {
                 checked = now;
                 ready = match &mut owned {
@@ -718,9 +827,9 @@ fn capture(
                 })();
                 ready = result.is_ok();
                 if let Err(e) = result {
-                    let err = format!("OBS unavailable. {e}");
+                    let err = recovery.failed(Instant::now(), &format!("OBS unavailable. {e}"));
                     if err != previous {
-                        let _ = ui.send(Update::State(err.clone()));
+                        let _ = ui.send(Update::State(err.clone(), true));
                         previous = err;
                     }
                     tracker
@@ -733,18 +842,20 @@ fn capture(
                 tracker.pending.push(Job::test(request.folder, "OBS"));
             }
             while let Some(i) = tracker.pending.iter().position(|j| j.due <= Instant::now()) {
-                let job = tracker.pending.remove(i);
+                let job = tracker.take_job(i);
                 if let Err(e) = save(s.port, job, &work, &s) {
                     ready = false;
                     let _ = ui.send(Update::Notice(format!("Save failed. {e}")));
                 }
             }
             if ready {
+                recovery.healthy(ui);
                 format!("{}  /  Buffer active", champ.as_deref().unwrap_or("OBS"))
             } else {
                 "Reconnecting to OBS".into()
             }
         } else {
+            recovery = Recovery::default();
             stop(&mut owned, ui);
             recorder = None;
             ready = false;
@@ -760,7 +871,10 @@ fn capture(
             }
         };
         if previous != state {
-            let _ = ui.send(Update::State(state.clone()));
+            let _ = ui.send(Update::State(
+                state.clone(),
+                recovery.waiting(Instant::now()),
+            ));
             previous = state;
         }
     }

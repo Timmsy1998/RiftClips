@@ -25,6 +25,30 @@ pub const EVENTS: [&str; 16] = [
     "Turret kill",
     "Inhibitor kill",
 ];
+// Marker IDs are persisted. Keep League rule IDs stable and append banner IDs separately.
+const BANNERS: &[&str] = &[
+    "Augment selection",
+    "Portal selection",
+    "Ace",
+    "Clutch",
+    "Flawless",
+    "Spike planted",
+    "Round won",
+    "Round lost",
+    "Defuser planted",
+    "Match victory",
+    "Match defeat",
+    "Victory",
+    "Defeat",
+    "TFT match end",
+];
+pub fn marker_label(kind: usize) -> Option<&'static str> {
+    if kind < EVENTS.len() {
+        return Some(EVENTS[kind]);
+    }
+    BANNERS.get(kind - EVENTS.len()).copied()
+}
+
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct Rule {
     pub enabled: bool,
@@ -171,6 +195,7 @@ pub struct Job {
     pub title: String,
     pub length: u64,
     pub due: Instant,
+    pub events: Vec<(Instant, usize)>,
     at: Instant,
     kind: usize,
 }
@@ -182,6 +207,7 @@ impl Job {
             title: format!("{} - Test - {source}", now.strftime("%H-%M-%S")),
             length: TEST_SECONDS,
             due: Instant::now() + Duration::from_secs(TEST_SECONDS),
+            events: vec![],
             at: Instant::now(),
             kind: usize::MAX,
         }
@@ -191,6 +217,7 @@ impl Job {
 pub struct Tracker {
     pub tft: crate::tft::Session,
     pub markers: Vec<(Instant, usize)>,
+    recent: Vec<(Instant, usize)>,
     last: Option<u64>,
     game: f64,
     folder: String,
@@ -365,19 +392,50 @@ impl Tracker {
         }
         label.to_owned()
     }
-    pub fn highlight(&self, event: &str) -> Job {
+    fn note(&mut self, at: Instant, kind: usize, now: Instant, for_match: bool) {
+        if for_match && self.markers.len() < 2048 {
+            self.markers.push((at, kind));
+        }
+        // Include neighbouring events, even when their own clip rule is off or merged.
+        self.recent
+            .retain(|(t, _)| now.duration_since(*t) <= Duration::from_secs(100));
+        if self.recent.len() < 2048 {
+            self.recent.push((at, kind));
+        }
+    }
+
+    pub fn take_job(&mut self, index: usize) -> Job {
+        let mut job = self.pending.remove(index);
+        if job.kind != usize::MAX {
+            job.events.clone_from(&self.recent);
+        }
+        job
+    }
+
+    pub fn highlight(&mut self, event: &str, at: Option<Instant>) -> Job {
         let now = Instant::now();
+        let kind = BANNERS
+            .iter()
+            .position(|&name| name == event)
+            .map_or(usize::MAX, |i| i + EVENTS.len());
+        if let Some(at) = at
+            && kind != usize::MAX
+        {
+            self.note(at, kind, now, true);
+        }
         Job {
             folder: self.folder.clone(),
             title: format!("{} - {event}", Zoned::now().strftime("%H-%M-%S")),
             length: BANNER_SECONDS,
             due: now + Duration::from_secs(5),
+            events: self.recent.clone(),
             at: now,
-            kind: usize::MAX,
+            kind,
         }
     }
     pub fn banner(&mut self, event: &'static str) {
-        self.pending.push(self.highlight(event));
+        let job = self.highlight(event, Some(Instant::now()));
+        self.pending.push(job);
     }
     pub fn folder(&self) -> &str {
         &self.folder
@@ -431,12 +489,12 @@ impl Tracker {
                 }
                 _ => kind,
             };
-            if s.record_match() && self.markers.len() < 2048 {
+            {
                 let delay = e["EventTime"]
                     .as_f64()
                     .map_or(0., |t| (game - t).clamp(0., 86400.));
                 if let Some(at) = now.checked_sub(Duration::from_secs_f64(delay)) {
-                    self.markers.push((at, kind));
+                    self.note(at, kind, now, s.record_match());
                 }
             }
             let label = EVENTS[kind];
@@ -468,6 +526,7 @@ impl Tracker {
                     title: format!("{} - {champ} - {label}", stamp.strftime("%H-%M-%S")),
                     length: rule.before + rule.after,
                     due: now + Duration::from_secs(rule.after),
+                    events: vec![],
                     at: now,
                     kind,
                 });
@@ -539,7 +598,11 @@ mod tests {
         assert!(quiet.pending.is_empty());
         assert_eq!(tracker.pending.len(), 1);
         assert_eq!(tracker.pending[0].length, 40);
-        assert!(tracker.pending[0].title.ends_with("Double kill"));
+        let job = tracker.take_job(0);
+        assert_eq!(job.events.len(), 2);
+        assert_eq!(job.events[0], (job.at - Duration::from_secs(1), 0));
+        assert_eq!(job.events[1], (job.at, 1));
+        assert!(job.title.ends_with("Double kill"));
     }
     #[test]
     fn queue_lookup_is_opt_in_and_once_per_match() {

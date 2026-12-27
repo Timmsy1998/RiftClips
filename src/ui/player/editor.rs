@@ -1,4 +1,5 @@
 use super::*;
+mod timeline;
 
 pub(super) struct Source {
     pub file: PathBuf,
@@ -6,88 +7,31 @@ pub(super) struct Source {
     pub queue: mpsc::SyncSender<Work>,
 }
 
-#[derive(Default)]
-struct Mixer {
-    pending: Option<mpsc::Receiver<Option<usize>>>,
-    levels: Vec<u16>,
-    custom: bool,
-    error: bool,
-}
-impl Mixer {
-    fn draw(&mut self, ui: &mut Ui, source: &Source) {
-        if self.levels.is_empty() && self.pending.is_none() && !self.error {
-            let (tx, rx) = mpsc::channel();
-            self.error = source
-                .queue
-                .try_send(Work::Probe(
-                    source.file.clone(),
-                    source.settings.clone(),
-                    tx,
-                ))
-                .is_err();
-            if !self.error {
-                self.pending = Some(rx);
-            }
-        }
-        if let Some(rx) = &self.pending {
-            match rx.try_recv() {
-                Ok(Some(n @ 1..=8)) => {
-                    self.levels = vec![0; n];
-                    self.levels[0] = 100;
-                }
-                Err(mpsc::TryRecvError::Empty) => {
-                    ui.spinner();
-                    ui.ctx()
-                        .request_repaint_after(std::time::Duration::from_millis(100));
-                    return;
-                }
-                _ => self.error = true,
-            }
-            self.pending = None;
-        }
-        if self.error {
-            ui.label("Mixer needs 1–8 readable audio tracks.");
-            if ui.button("Retry").clicked() {
-                self.error = false;
-            }
-            return;
-        }
-        ui.checkbox(&mut self.custom, "Mix to one stereo track");
-        if !self.custom {
-            ui.small("Save all tracks separately.");
-            return;
-        }
-        ui.small("Preview plays the original. Levels apply on save.");
-        if self.levels.len() > 1 {
-            ui.small("RiftClips split audio uses 1 for the full mix, 2 for game, then added sources. Set 1 to zero to remix.");
-        }
-        for (i, gain) in self.levels.iter_mut().enumerate() {
-            ui.add(
-                Slider::new(gain, 0..=200)
-                    .suffix("%")
-                    .text(format!("Track {}", i + 1)),
-            );
-        }
-        if self.levels.iter().all(|v| *v == 0) {
-            ui.label("Saving without audio");
-        }
-    }
-}
+mod mixer;
+mod studio;
+use mixer::Mixer;
+use studio::Studio;
 
 pub(super) struct Editor {
     mixer: Mixer,
+    studio: Studio,
     source: Arc<Source>,
-    events: Vec<(f64, usize)>,
+    events: Option<Vec<(f64, usize)>>,
+    pub(super) expanded: bool,
+    next_event: usize,
     start: f64,
     end: Option<f64>,
     preview: bool,
-    notice: &'static str,
+    pub(super) notice: &'static str,
 }
 impl Editor {
     pub fn new(source: Arc<Source>) -> Self {
         Self {
             mixer: Mixer::default(),
-            events: media::markers(&source.file).unwrap_or_default(),
+            studio: Studio::default(),
+            events: None,
+            expanded: false,
+            next_event: 0,
             source,
             start: 0.,
             end: None,
@@ -96,148 +40,187 @@ impl Editor {
         }
     }
 
+    pub(super) fn markers(&mut self, ui: &mut Ui, c: &mut Controls) {
+        if !c.duration.is_finite() || c.duration <= 0. {
+            return;
+        }
+        let events = self.events.get_or_insert_with(|| {
+            media::markers(&self.source.file, c.duration).unwrap_or_default()
+        });
+        if let Some(time) = timeline::draw(
+            ui,
+            self.studio.filtered(events, c.duration),
+            c,
+            &mut self.next_event,
+        ) {
+            c.position = time;
+            self.preview = false;
+        }
+    }
+
+    pub(super) fn height(&self, available: f32) -> f32 {
+        let markers = if self.events.as_ref().is_none_or(|e| !e.is_empty()) {
+            30.
+        } else {
+            0.
+        };
+        markers
+            + if self.expanded {
+                if self.studio.tab == 0 {
+                    250.
+                } else {
+                    (available * 0.4).clamp(240., 350.)
+                }
+            } else {
+                126.
+            }
+    }
+
     pub fn draw(&mut self, ui: &mut Ui, c: &mut Controls) {
         if !c.duration.is_finite() || c.duration <= 0. {
             return;
         }
+        let previous = (self.start, self.end);
         let end = self.end.unwrap_or(c.duration);
-        if self.preview && (!c.playing || c.position >= end || c.position < self.start) {
+        if self.preview && self.studio.looping && c.position >= end {
+            c.position = self.start;
+            c.playing = true;
+        } else if self.preview && (!c.playing || c.position >= end || c.position < self.start) {
             if c.position >= end {
                 c.position = end;
                 c.playing = false;
             }
             self.preview = false;
         }
-        let (rect, bar) = ui.allocate_exact_size(vec2(ui.available_width(), 16.), Sense::click());
-        let x = |t: f64| rect.left() + rect.width() * (t / c.duration).clamp(0., 1.) as f32;
-        ui.painter().rect_filled(rect, 2, LINE);
-        if end > self.start {
-            ui.painter().rect_filled(
-                Rect::from_x_y_ranges(x(self.start)..=x(end), rect.y_range()),
-                2,
-                Color32::from_rgb(59, 85, 57),
-            );
-        }
-        let cursor = bar.hover_pos().or_else(|| bar.interact_pointer_pos());
-        let mut nearest = None;
-        let mut distance = 8.;
-        for &(time, kind) in &self.events {
-            if time > c.duration {
-                continue;
-            }
-            let point = pos2(x(time), rect.center().y);
-            ui.painter().circle_filled(point, 4., GREEN);
-            if let Some(p) = cursor
-                && (p.x - point.x).abs() < distance
-            {
-                nearest = Some((time, kind));
-                distance = (p.x - point.x).abs();
-            }
-        }
-        ui.painter()
-            .vline(x(c.position), rect.y_range(), Stroke::new(2_f32, WHITE));
-        bar.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, "Jump to match event"));
-        if let Some(p) = cursor {
-            let time = nearest.map_or_else(
-                || ((p.x - rect.left()) / rect.width()).clamp(0., 1.) as f64 * c.duration,
-                |e| e.0,
-            );
-            if bar.clicked() {
-                c.position = time;
-                self.preview = false;
-            }
-            bar.on_hover_text(format!(
-                "{}  {}",
-                clock(time),
-                nearest.map_or("Seek", |e| EVENTS[e.1])
-            ));
-        }
+        let events = self.events.as_deref().unwrap_or_default();
+        let expanded = self.expanded;
         ui.horizontal(|ui| {
-            if ui
-                .button(format!("Start  {}", clock(self.start)))
-                .on_hover_text("Set start at playhead")
-                .clicked()
-            {
+            ui.spacing_mut().interact_size.y = 32.;
+            if Icon::MarkIn.button(ui, "Set start at playhead").clicked() {
                 self.start = c.position;
                 self.preview = false;
                 self.notice = "";
             }
-            if ui
-                .button(format!("End  {}", clock(end)))
-                .on_hover_text("Set end at playhead")
-                .clicked()
-            {
+            ui.label(
+                RichText::new(format!("{}  -  {}", clock(self.start), clock(end)))
+                    .monospace()
+                    .color(SOFT),
+            );
+            if Icon::MarkOut.button(ui, "Set end at playhead").clicked() {
                 self.end = Some(c.position);
                 self.preview = false;
                 self.notice = "";
             }
-            ui.menu_button("Edit", |ui| {
-                ui.set_width(275.);
-                ui.horizontal(|ui| {
-                    ui.label("In");
-                    ui.add(
-                        DragValue::new(&mut self.start)
-                            .speed(0.01)
-                            .range(0.0..=c.duration)
-                            .suffix(" s"),
-                    );
-                    ui.label("Out");
-                    ui.add(
-                        DragValue::new(self.end.get_or_insert(c.duration))
-                            .speed(0.01)
-                            .range(0.0..=c.duration)
-                            .suffix(" s"),
-                    );
-                });
-                if ui.button("Whole video").clicked() {
-                    self.start = 0.;
-                    self.end = None;
-                    self.preview = false;
-                }
-                ui.separator();
-                self.mixer.draw(ui, &self.source);
-            });
+            ui.visuals_mut().selection.bg_fill = Color32::from_rgb(54, 82, 49);
+            if ui
+                .selectable_label(expanded, "Edit")
+                .on_hover_text("Show or hide editing tools")
+                .clicked()
+            {
+                self.expanded = !expanded;
+                ui.ctx().request_repaint();
+            }
             let end = self.end.unwrap_or(c.duration);
             let valid = (1.0..=21600.).contains(&(end - self.start));
-            if ui.add_enabled(valid, Button::new("Preview")).clicked() {
+            if ui
+                .add_enabled(valid, |ui: &mut Ui| {
+                    Icon::Preview.button(ui, "Preview selection")
+                })
+                .clicked()
+            {
                 self.preview = true;
                 c.position = self.start;
                 c.playing = true;
             }
-            if ui
-                .add_enabled(valid, Button::new("Save"))
-                .on_hover_text("Save as a new clip in this match")
-                .clicked()
-            {
-                self.notice = if self
-                    .source
-                    .queue
-                    .try_send(Work::Cut(
-                        self.source.file.clone(),
-                        self.source.settings.clone(),
-                        self.start,
-                        end,
-                        if self.mixer.custom {
-                            self.mixer.levels.clone()
-                        } else {
-                            vec![]
-                        },
-                    ))
-                    .is_ok()
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui
+                    .add_enabled(
+                        valid,
+                        Button::new(RichText::new("Save clip").color(SIDE))
+                            .fill(GREEN)
+                            .min_size(vec2(86., 32.)),
+                    )
+                    .on_hover_text("Save as a new clip in this match")
+                    .clicked()
                 {
-                    "Queued"
+                    self.notice = if self
+                        .source
+                        .queue
+                        .try_send(Work::Cut(
+                            self.source.file.clone(),
+                            self.source.settings.clone(),
+                            self.start,
+                            end,
+                            if self.mixer.custom {
+                                self.mixer.mix()
+                            } else {
+                                vec![]
+                            },
+                            media::Markers::selection(events, self.start, end),
+                        ))
+                        .is_ok()
+                    {
+                        "Queued"
+                    } else {
+                        "Busy"
+                    };
+                }
+                if !valid {
+                    ui.label("1 s–6 h");
+                } else if self.notice.is_empty() {
+                    muted(ui, format!("{:.1} s", end - self.start));
                 } else {
-                    "Busy"
-                };
-            }
-            if !valid {
-                ui.label("1 s–6 h");
-            } else if self.notice.is_empty() {
-                ui.label(format!("{:.1} s", end - self.start));
-            } else {
-                ui.label(self.notice);
-            }
+                    ui.label(self.notice);
+                }
+            });
         });
+        if expanded {
+            ui.separator();
+            let studio = &mut self.studio;
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 22.;
+                for (i, label) in ["Trim", "Playback", "Audio", "Highlights"]
+                    .iter()
+                    .enumerate()
+                {
+                    if studio::choice(ui, studio.tab == i, label) {
+                        studio.tab = i;
+                    }
+                }
+            });
+            ui.add_space(4.);
+            ScrollArea::vertical()
+                .id_salt(studio.tab)
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    match studio.tab {
+                        0 => studio.trim(ui, c, &mut self.start, &mut self.end),
+                        1 => studio.playback(ui, c),
+                        2 => self.mixer.draw(ui, &self.source, c),
+                        _ => {
+                            if let Some(m) =
+                                studio.highlights(ui, c, events, &self.source, &mut self.notice)
+                            {
+                                self.start = m.start;
+                                self.end = Some(m.end);
+                                c.position = m.start;
+                                c.playing = false;
+                                self.preview = false;
+                            }
+                        }
+                    }
+                });
+        }
+        self.studio.remember(
+            previous,
+            previous != (self.start, self.end),
+            ui.input(|i| i.pointer.primary_down()),
+        );
+        if previous != (self.start, self.end) {
+            self.preview = false;
+            self.notice = "";
+        }
     }
 }
 
@@ -249,15 +232,11 @@ fn preview_stops_at_selection_end_and_fits_window() {
         file: PathBuf::new(),
         queue,
     });
-    let mut edit = Editor {
-        mixer: Mixer::default(),
-        source,
-        events: vec![(2., 0)],
-        start: 1.,
-        end: Some(6.),
-        preview: true,
-        notice: "",
-    };
+    let mut edit = Editor::new(source);
+    edit.events = Some(vec![(2., 0)]);
+    edit.start = 1.;
+    edit.end = Some(6.);
+    edit.preview = true;
     let mut c = Controls {
         playing: true,
         duration: 10.,
@@ -279,4 +258,61 @@ fn preview_stops_at_selection_end_and_fits_window() {
     );
     assert!(!c.playing && !edit.preview);
     assert_eq!(c.position, 6.);
+    edit.studio.looping = true;
+    edit.preview = true;
+    let _ = ctx.run(RawInput::default(), |ctx| {
+        CentralPanel::default().show(ctx, |ui| edit.draw(ui, &mut c));
+    });
+    assert_eq!(c.position, 1.);
+    assert!(c.playing && edit.preview);
+}
+
+#[test]
+fn expanded_mixer_fits_minimum_transport() {
+    let (queue, _rx) = mpsc::sync_channel(1);
+    let mut edit = Editor::new(Arc::new(Source {
+        settings: Settings::default(),
+        file: PathBuf::new(),
+        queue,
+    }));
+    edit.expanded = true;
+    edit.events = Some(vec![(12., 0)]);
+    edit.mixer.levels = vec![100; 8];
+    edit.mixer.custom = true;
+    let mut c = Controls {
+        duration: 60.,
+        volume: Some(1.),
+        ..Default::default()
+    };
+    let ctx = Context::default();
+    ctx.style_mut(|s| {
+        s.spacing.button_padding = vec2(12., 7.);
+        s.text_styles
+            .insert(TextStyle::Body, FontId::proportional(15.));
+        s.text_styles
+            .insert(TextStyle::Button, FontId::proportional(14.));
+    });
+    for i in 0..8 {
+        edit.studio.tab = i / 2;
+        let height = edit.height(380.);
+        assert!(height <= 280.);
+        let _ = ctx.run(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(540., 380.))),
+                ..Default::default()
+            },
+            |ctx| {
+                let panel = TopBottomPanel::bottom("transport")
+                    .exact_height(height)
+                    .frame(Frame::new().inner_margin(Margin::symmetric(18, 8)))
+                    .show(ctx, |ui| {
+                        edit.markers(ui, &mut c);
+                        c.draw(ui, false, &mut None);
+                        edit.draw(ui, &mut c);
+                    });
+                assert_eq!(panel.response.rect.min, pos2(0., 380. - height));
+                assert_eq!(panel.response.rect.max, pos2(540., 380.));
+            },
+        );
+    }
 }

@@ -98,7 +98,11 @@ pub(super) fn events(ui: &mut Ui, draft: &mut Settings) {
                 }
                 ui.end_row();
                 for &key in &EVENTS[indices] {
-                    let r = draft.rules.get_mut(key).unwrap();
+                    let Some(r) = draft.rules.get_mut(key) else {
+                        ui.colored_label(ui.visuals().error_fg_color, format!("{key} unavailable"));
+                        ui.end_row();
+                        continue;
+                    };
                     let response = ui.checkbox(&mut r.enabled, key);
                     if key == "Shutdown" {
                         response.on_hover_text(
@@ -130,6 +134,21 @@ pub(super) fn events(ui: &mut Ui, draft: &mut Settings) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn missing_rule_does_not_block_event_settings() {
+        let ctx = Context::default();
+        let mut draft = Settings::default();
+        assert!(draft.rules.remove(EVENTS[0]).is_some());
+        let output = ctx.run(RawInput::default(), |ctx| {
+            CentralPanel::default().show(ctx, |ui| events(ui, &mut draft));
+        });
+        assert!(
+            output.shapes.iter().any(
+                |shape| matches!(&shape.shape, Shape::Text(t) if t.galley.text() == EVENTS[1])
+            )
+        );
+    }
 
     #[test]
     fn event_timings_fit_narrow_windows() {

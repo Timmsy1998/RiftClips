@@ -23,7 +23,7 @@ pub enum Task {
     Quit,
 }
 pub enum Source {
-    Obs(PathBuf),
+    Obs(PathBuf, Instant),
     Game(Snapshot),
 }
 pub enum Work {
@@ -31,7 +31,7 @@ pub enum Work {
     Trim(Source, Job, Settings),
     Export(PathBuf, Settings),
     Probe(PathBuf, Settings, mpsc::Sender<Option<usize>>),
-    Cut(PathBuf, Settings, f64, f64, Vec<u16>),
+    Cut(PathBuf, Settings, f64, f64, Vec<u16>, media::Markers),
     Match {
         timeline: media::Timeline,
         raw: PathBuf,
@@ -144,10 +144,15 @@ fn process(job: Work, ui: &Ui) -> Result<()> {
             let _ = reply.send(media::tracks(&s, &file).ok());
             return Ok(());
         }
-        Work::Cut(file, s, start, end, levels) => {
-            media::cut(&s, &file, start, end, &levels)
+        Work::Cut(file, s, start, end, levels, events) => {
+            let path = media::cut(&s, &file, start, end, &levels)
                 .context("Cannot save selection. Check the recording and FFmpeg.")?;
-            let _ = ui.send(Update::Notice("Selection saved to Clips".into()));
+            let msg = if events.save(&path).is_ok() {
+                "Selection saved to Clips"
+            } else {
+                "Selection saved without event markers"
+            };
+            let _ = ui.send(Update::Notice(msg.into()));
             s.library
         }
         Work::Match {
@@ -174,13 +179,22 @@ fn process(job: Work, ui: &Ui) -> Result<()> {
             root
         }
         Work::Trim(raw, job, s) => {
+            let events = match &raw {
+                Source::Obs(_, end) => media::Markers::from_end(&job.events, *end),
+                Source::Game(snapshot) => media::Markers::from_start(&job.events, snapshot.start),
+            };
             let clip = match raw {
-                Source::Obs(path) => media::trim(&s, &path, &job)
+                Source::Obs(path, _) => media::trim(&s, &path, &job)
                     .context("Trim failed. The original is in the OBS recording folder.")?,
                 Source::Game(snapshot) => media::save_replay(&s, snapshot, &job)
                     .context("Cannot save game replay. Check FFmpeg and free space.")?,
             };
-            let _ = ui.send(Update::Notice(format!("Saved {}", job.title)));
+            let msg = if events.save(&clip).is_ok() {
+                format!("Saved {}", job.title)
+            } else {
+                format!("Saved {} without event markers", job.title)
+            };
+            let _ = ui.send(Update::Notice(msg));
             if s.auto_export
                 && let Err(e) = media::export(&s, &clip)
             {
@@ -360,8 +374,10 @@ fn rank_loop(rx: Receiver<RankConfig>, ui: Ui) {
 }
 
 fn save(port: u16, job: Job, work: &SyncSender<Work>, s: &Settings) -> Result<()> {
-    let path = Obs::connect(port)?.save()?;
-    work.try_send(Work::Trim(Source::Obs(path), job, s.clone()))
+    let mut obs = Obs::connect(port)?;
+    let end = Instant::now();
+    let path = obs.save()?;
+    work.try_send(Work::Trim(Source::Obs(path, end), job, s.clone()))
         .map_err(|_| anyhow::anyhow!("Queue full. Replay kept in OBS folder."))
 }
 fn stop(owned: &mut Option<Obs>, ui: &Ui) {
@@ -393,10 +409,19 @@ fn save_tft(
     s: &Settings,
     closing: bool,
 ) -> Result<()> {
-    let job = tracker.highlight(match outcome {
-        tft::Outcome::Banner(name) => name,
-        _ => "TFT match end",
-    });
+    let at = if outcome == tft::Outcome::Live {
+        Some(Instant::now())
+    } else {
+        tracker.tft.banner_time()
+    };
+    let job = tracker.highlight(
+        match outcome {
+            tft::Outcome::Banner(name) => name,
+            _ => "TFT match end",
+        },
+        at,
+    );
+    rec.mark(&mut tracker.markers);
     // Only a new live event still needs post-roll. OCR already waited five seconds.
     if outcome == tft::Outcome::Live && !closing {
         tracker.pending.push(job);
@@ -471,7 +496,7 @@ fn game_capture(
         .iter()
         .position(|j| status.is_err() || j.due <= Instant::now())
     {
-        let job = tracker.pending.remove(i);
+        let job = tracker.take_job(i);
         let result = rec
             .snapshot(job.length)
             .and_then(|data| queue_clip(work, s, job, data));
@@ -733,7 +758,7 @@ fn capture(
                 tracker.pending.push(Job::test(request.folder, "OBS"));
             }
             while let Some(i) = tracker.pending.iter().position(|j| j.due <= Instant::now()) {
-                let job = tracker.pending.remove(i);
+                let job = tracker.take_job(i);
                 if let Err(e) = save(s.port, job, &work, &s) {
                     ready = false;
                     let _ = ui.send(Update::Notice(format!("Save failed. {e}")));

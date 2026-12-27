@@ -132,9 +132,11 @@ fn render(
     if !fullscreen {
         chrome::window_bar(ctx, logo, title);
     }
-    const HEIGHT: f32 = 148.;
+    // The native video child window always paints over egui. Reserve space
+    // for the expanded editor in both the video bounds and the transport.
+    let height = if session.editor.expanded { 280. } else { 148. };
     let mut area = ctx.available_rect();
-    area.max.y -= HEIGHT;
+    area.max.y -= height;
     let defer = native::in_send_message();
     if !defer {
         session.last = session.video.update(area, ctx.pixels_per_point())?;
@@ -144,7 +146,7 @@ fn render(
     let mut toggle =
         ctx.input(|i| i.key_pressed(Key::F) || (fullscreen && i.key_pressed(Key::Escape)));
     TopBottomPanel::bottom("transport")
-        .exact_height(HEIGHT)
+        .exact_height(height)
         .frame(
             Frame::new()
                 .fill(SIDE)

@@ -120,11 +120,14 @@ impl Session {
             return false;
         }
         if matches!(event, "Victory" | "Defeat") {
-            self.fallback
-                .get_or_insert((event, now + Duration::from_secs(5)));
+            self.fallback.get_or_insert((event, now));
             return false;
         }
         true
+    }
+
+    pub fn banner_time(&self) -> Option<Instant> {
+        self.fallback.map(|(_, at)| at)
     }
 
     pub fn outcome(&mut self, closing: bool, now: Instant) -> Option<Outcome> {
@@ -133,7 +136,11 @@ impl Session {
         }
         let outcome = if self.native {
             Outcome::Live
-        } else if closing || self.fallback.is_some_and(|(_, due)| now >= due) {
+        } else if closing
+            || self
+                .banner_time()
+                .is_some_and(|at| now.duration_since(at) >= Duration::from_secs(5))
+        {
             let banner = self.fallback.map(|(name, _)| name);
             match self.id {
                 Some(id) => Outcome::Check(id, banner),
@@ -330,7 +337,7 @@ mod tests {
         Some(Pending::new(
             42,
             fallback,
-            crate::events::Tracker::default().highlight("TFT match end"),
+            crate::events::Tracker::default().highlight("TFT match end", None),
             Snapshot::default(),
         ))
     }

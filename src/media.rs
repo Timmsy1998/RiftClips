@@ -15,6 +15,8 @@ use tempfile::NamedTempFile;
 mod removal;
 pub use removal::{Removal, plan};
 pub struct Clip {
+    search: String,
+    full_match: bool,
     pub protection: Option<String>,
     modified: Option<std::time::SystemTime>,
     pub details: crate::catalog::Details,
@@ -32,7 +34,13 @@ impl Clip {
         matches!(self.protection.as_deref(), Some("star" | "saved"))
     }
     pub fn is_match(&self) -> bool {
-        let Some((stamp, label)) = self.title.split_once(" - ") else {
+        self.full_match
+    }
+    pub fn matches_terms(&self, terms: &[&str]) -> bool {
+        terms.iter().all(|term| self.search.contains(term))
+    }
+    fn match_title(title: &str) -> bool {
+        let Some((stamp, label)) = title.split_once(" - ") else {
             return false;
         };
         (label == "Full match"
@@ -80,15 +88,18 @@ pub fn scan(root: &Path) -> Result<Vec<Clip>> {
             .unwrap_or_default()
             .to_string_lossy()
             .into_owned();
+        let meta = e.metadata()?;
         clips.push(Clip {
-            protection: annotation::protection(p, &e.metadata()?).ok(),
-            modified: e.metadata()?.modified().ok(),
+            search: String::new(),
+            full_match: Clip::match_title(&title),
+            protection: annotation::protection(p, &meta).ok(),
+            modified: meta.modified().ok(),
             details: crate::catalog::Details::parse(&group, &title),
             group,
             title,
             file: p.to_owned(),
             name: annotation::Field::Name
-                .location(p, &e.metadata()?)
+                .location(p, &meta)
                 .ok()
                 .and_then(|path| {
                     annotation::Field::Name
@@ -97,7 +108,7 @@ pub fn scan(root: &Path) -> Result<Vec<Clip>> {
                         .map(|name| (path, name))
                 }),
             note: annotation::Field::Note
-                .location(p, &e.metadata()?)
+                .location(p, &meta)
                 .ok()
                 .and_then(|path| {
                     annotation::Field::Note
@@ -105,7 +116,7 @@ pub fn scan(root: &Path) -> Result<Vec<Clip>> {
                         .ok()
                         .map(|note| (path, note))
                 }),
-            bytes: e.metadata()?.len(),
+            bytes: meta.len(),
             export,
             summary: None,
         });
@@ -124,6 +135,21 @@ pub fn scan(root: &Path) -> Result<Vec<Clip>> {
         let summary = crate::events::Summary::load(root, &group[0].group);
         for clip in group {
             clip.summary = summary;
+            let d = &clip.details;
+            let note = clip.note.as_ref().map_or("", |(_, text)| text.as_str());
+            clip.search = [
+                clip.title.as_str(),
+                &clip.group,
+                &d.headline,
+                &d.queue,
+                &d.match_name,
+                &d.captured,
+                &d.day,
+                note,
+                &summary.map(|v| v.label()).unwrap_or_default(),
+            ]
+            .join("\n")
+            .to_lowercase();
         }
     }
     Ok(clips)
@@ -565,6 +591,18 @@ mod tests {
         }
         let items = scan(root.path()).unwrap();
         assert_eq!(items.len(), 4);
+        assert_eq!(
+            items
+                .iter()
+                .filter(|item| item.matches_terms(&["kill", "jinx"]))
+                .count(),
+            1
+        );
+        assert!(
+            !items
+                .iter()
+                .any(|item| item.matches_terms(&["jinx", "full match"]))
+        );
         assert_eq!(items.iter().filter(|item| item.is_match()).count(), 2);
     }
 

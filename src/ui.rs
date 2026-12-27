@@ -188,7 +188,7 @@ type Preview = (PathBuf, Option<ColorImage>);
 struct Thumbs {
     queue: mpsc::SyncSender<(Settings, PathBuf)>,
     results: mpsc::Receiver<Preview>,
-    cache: HashMap<PathBuf, Option<TextureHandle>>,
+    cache: HashMap<PathBuf, (u64, Option<TextureHandle>)>,
 }
 impl Thumbs {
     fn new() -> Self {
@@ -212,11 +212,13 @@ impl Thumbs {
     }
     fn paint(&mut self, ui: &mut Ui, s: &Settings, path: &Path, r: Rect) {
         for (p, img) in self.results.try_iter() {
-            if let Some(t) = self.cache.get_mut(&p) {
+            if let Some((_, t)) = self.cache.get_mut(&p) {
                 *t = img.map(|im| ui.ctx().load_texture("preview", im, TextureOptions::LINEAR));
             }
         }
-        if let Some(Some(t)) = self.cache.get(path) {
+        let frame = ui.ctx().cumulative_frame_nr();
+        if let Some((last, Some(t))) = self.cache.get_mut(path) {
+            *last = frame;
             ui.painter().image(
                 t.id(),
                 r,
@@ -228,10 +230,16 @@ impl Thumbs {
             if !self.cache.contains_key(path)
                 && self.queue.try_send((s.clone(), path.into())).is_ok()
             {
-                if self.cache.len() >= 128 {
-                    self.cache.clear();
+                if self.cache.len() >= 128
+                    && let Some(old) = self
+                        .cache
+                        .iter()
+                        .min_by_key(|(_, (last, _))| *last)
+                        .map(|(path, _)| path.clone())
+                {
+                    self.cache.remove(&old);
                 }
-                self.cache.insert(path.into(), None);
+                self.cache.insert(path.into(), (frame, None));
             }
         }
         let c = r.center();
@@ -269,6 +277,7 @@ pub struct App {
     device_scan: Option<std::thread::JoinHandle<(Vec<crate::audio::Source>, bool)>>,
     applications: Vec<crate::audio::Source>,
     search: [String; 2],
+    collapsed: std::collections::HashSet<String>,
     filter: usize,
     reverse: bool,
     player: Option<player::Player>,
@@ -333,6 +342,7 @@ impl App {
             device_scan: None,
             applications: vec![],
             search: Default::default(),
+            collapsed: Default::default(),
             filter: 0,
             reverse: false,
             player: None,
@@ -403,6 +413,10 @@ impl App {
                         LINE
                     },
                 );
+            }
+            if r.has_focus() {
+                ui.painter()
+                    .rect_stroke(rect, 5, Stroke::new(2_f32, GREEN), StrokeKind::Inside);
             }
             let c = rect.left_center() + vec2(19., 0.);
             let p = ui.painter();
@@ -1166,6 +1180,7 @@ if key=="Shutdown" {response.on_hover_text("End an enemy streak of at least thre
         session_summary(ui, &self.session, &self.points);
         let matches = self.page == Page::Matches;
         ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().interact_size.y = 34.;
             ui.toggle_value(&mut self.favourites, "Favourites");
             let search = ui
                 .add(
@@ -1173,7 +1188,9 @@ if key=="Shutdown" {response.on_hover_text("End an enemy streak of at least thre
                         .desired_width(210.)
                         .hint_text("Search library   Ctrl+F"),
                 )
-                .on_hover_text("Filter by champion, queue, event or date");
+                .on_hover_text(
+                    "Combine champion, event, date, victory or defeat and #tags from notes",
+                );
             if ui.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::F)) {
                 search.request_focus();
             }
@@ -1216,6 +1233,7 @@ if key=="Shutdown" {response.on_hover_text("End an enemy streak of at least thre
         });
         ui.add_space(12.);
         let query = self.search[usize::from(matches)].trim().to_lowercase();
+        let terms: Vec<_> = query.split_whitespace().collect();
         let event =
             (!matches && self.filter > 0).then(|| format!(" - {}", EVENTS[self.filter - 1]));
         let mut rows = self
@@ -1226,12 +1244,7 @@ if key=="Shutdown" {response.on_hover_text("End an enemy streak of at least thre
                     && (!self.favourites || c.favourite())
                     && c.is_match() == matches
                     && event.as_ref().is_none_or(|name| c.title.contains(name))
-                    && (query.is_empty()
-                        || c.title.to_lowercase().contains(&query)
-                        || c.details.queue.to_lowercase().contains(&query)
-                        || c.details.headline.to_lowercase().contains(&query)
-                        || c.details.captured.to_lowercase().contains(&query)
-                        || c.group.to_lowercase().contains(&query))
+                    && c.matches_terms(&terms)
             })
             .collect::<Vec<_>>();
         if self.reverse {
@@ -1298,6 +1311,9 @@ if key=="Shutdown" {response.on_hover_text("End an enemy streak of at least thre
                 _ => "clips",
             };
             muted(ui, format!("{count} {unit}"));
+            if !matches && !self.collapsed.is_empty() && ui.button("Expand all").clicked() {
+                self.collapsed.clear();
+            }
             if self.loading {
                 ui.spinner();
             }
@@ -1306,8 +1322,8 @@ if key=="Shutdown" {response.on_hover_text("End an enemy streak of at least thre
         let mut scroll = ScrollArea::vertical().id_salt(id);
         let changed = ui.data_mut(|data| {
             let key = Id::new(("filters", id));
-            let current = (query, self.filter, self.reverse);
-            let old = data.get_temp::<(String, usize, bool)>(key);
+            let current = (query, self.filter, self.reverse, self.favourites);
+            let old = data.get_temp::<(String, usize, bool, bool)>(key);
             let changed = old.as_ref() != Some(&current);
             if changed {
                 data.insert_temp(key, current);
@@ -1315,6 +1331,7 @@ if key=="Shutdown" {response.on_hover_text("End an enemy streak of at least thre
             changed
         });
         if changed {
+            self.collapsed.clear();
             scroll = scroll.vertical_scroll_offset(0.);
         }
         scroll.show(ui, |ui| {
@@ -1326,37 +1343,56 @@ if key=="Shutdown" {response.on_hover_text("End an enemy streak of at least thre
                         ui.add_space(8.);
                         ui.label(RichText::new(&d.day).size(18.).strong());
                     }
-                    ui.add_space(4.);
-                    ui.add(
-                        Label::new(
-                            RichText::new(format!(
-                                "{}    {}    {}    {}",
-                                d.match_name,
-                                d.queue,
-                                d.started,
-                                clip.summary.map(|s| s.label()).unwrap_or_default()
-                            ))
-                            .color(SOFT),
-                        )
-                        .truncate(),
+                    ui.add_space(8.);
+                    let heading = format!(
+                        "{}    {}    {}    {}",
+                        d.match_name,
+                        d.queue,
+                        d.started,
+                        clip.summary.map(|s| s.label()).unwrap_or_default()
                     );
+                    ui.horizontal(|ui| {
+                        if !matches {
+                            let folded = self.collapsed.contains(&clip.group);
+                            if ui
+                                .small_button(if folded { "Expand" } else { "Collapse" })
+                                .clicked()
+                            {
+                                if folded {
+                                    self.collapsed.remove(&clip.group);
+                                } else {
+                                    self.collapsed.insert(clip.group.clone());
+                                }
+                            }
+                        }
+                        ui.add(Label::new(RichText::new(&heading).color(SOFT)).truncate())
+                            .on_hover_text(heading);
+                    });
                 }
                 previous = Some(clip);
+                if !matches && self.collapsed.contains(&clip.group) {
+                    continue;
+                }
                 if !ui.is_rect_visible(Rect::from_min_size(
                     ui.next_widget_position(),
-                    vec2(ui.available_width(), 86.),
+                    vec2(ui.available_width(), 100.),
                 )) {
-                    ui.allocate_space(vec2(ui.available_width(), 86.));
+                    ui.allocate_space(vec2(ui.available_width(), 100.));
                     continue;
                 }
                 ui.allocate_ui_with_layout(
-                    vec2(ui.available_width(), 86.),
+                    vec2(ui.available_width(), 100.),
                     Layout::left_to_right(Align::Center),
                     |ui| {
                         let (r, response) = ui.allocate_exact_size(vec2(144., 81.), Sense::click());
                         self.thumbs.paint(ui, &self.settings, &clip.file, r);
-                        response
-                            .widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, "Play"));
+                        response.widget_info(|| {
+                            WidgetInfo::labeled(
+                                WidgetType::Button,
+                                true,
+                                format!("Play {}", d.headline),
+                            )
+                        });
                         if response.has_focus() {
                             ui.painter().rect_stroke(
                                 r,

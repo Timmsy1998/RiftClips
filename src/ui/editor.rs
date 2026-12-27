@@ -73,7 +73,7 @@ impl App {
  Field::Note=>{
  ui.heading("Recording note");
  ui.label("Saved on this PC, even after video deletion. Clear the note to remove it.");
- TextEdit::multiline(&mut editor.draft).desired_rows(5).hint_text("What should you review?")
+ TextEdit::multiline(&mut editor.draft).desired_rows(5).hint_text("Add a note or searchable #tags")
  }
                     Field::Name => {
                         ui.heading("Recording name");

@@ -5,16 +5,76 @@ use std::os::windows::{
 };
 use windows_sys::Win32::Storage::FileSystem::*;
 
+pub fn plan(root: &Path, clips: &[Clip], limit: u64, newest: Option<&Path>) -> Vec<Removal> {
+    if limit == 0 {
+        return vec![];
+    }
+    let mut excess = clips
+        .iter()
+        .fold(0u64, |sum, c| sum.saturating_add(c.bytes))
+        .saturating_sub(limit);
+    let mut eligible = clips
+        .iter()
+        .filter(|c| {
+            c.file.starts_with(root)
+                && !c.export
+                && c.modified.is_some()
+                && c.bytes > 0
+                && Some(c.file.as_path()) != newest
+                && match c.protection.as_deref() {
+                    Some("managed") => true,
+                    Some("") => newest.is_none(),
+                    _ => false,
+                }
+        })
+        .collect::<Vec<_>>();
+    eligible.sort_by_key(|c| c.modified);
+    let mut result = vec![];
+    for clip in eligible {
+        if excess == 0 {
+            break;
+        }
+        let mut item = Removal::new(root, clip);
+        item.cleanup = clip.protection.clone();
+        result.push(item);
+        excess = excess.saturating_sub(clip.bytes);
+    }
+    result
+}
+#[test]
+fn cleanup_respects_ownership_and_favourites() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    for name in ["a.mp4", "b.mp4", "c.mp4", "d.mp4"] {
+        fs::write(root.join(name), b"123")?;
+    }
+    let mut clips = scan(root)?;
+    for (i, c) in clips.iter_mut().enumerate() {
+        c.modified = Some(std::time::UNIX_EPOCH + Duration::from_secs(i as u64));
+    }
+    clips[0].protection = Some("saved".into());
+    clips[2].protection = Some("managed".into());
+    clips[3].export = true;
+    assert!(plan(root, &clips, 0, None).is_empty());
+    assert_eq!(plan(root, &clips, 10, None)[0].file, clips[1].file);
+    let auto = plan(root, &clips, 1, Some(&clips[3].file));
+    assert_eq!(auto.len(), 1);
+    assert_eq!(auto[0].file, clips[2].file);
+    assert!(plan(root, &clips, 1, Some(&clips[2].file)).is_empty());
+    Ok(())
+}
 pub struct Removal {
     root: PathBuf,
     pub file: PathBuf,
-    bytes: u64,
+    pub bytes: u64,
+    cleanup: Option<String>,
     modified: Option<std::time::SystemTime>,
 }
 impl Removal {
     pub fn new(root: &Path, clip: &Clip) -> Self {
         Self {
             root: root.into(),
+            cleanup: None,
             file: clip.file.clone(),
             bytes: clip.bytes,
             modified: clip.modified,
@@ -51,6 +111,13 @@ impl Removal {
             resolved == root.join(path.strip_prefix(&self.root)?),
             "Recording moved"
         );
+        if let Some(expected) = self.cleanup {
+            ensure!(
+                annotation::protection(path, &info)? == expected
+                    && matches!(expected.as_str(), "" | "managed"),
+                "Protection changed"
+            );
+        }
         let disposition = FILE_DISPOSITION_INFO { DeleteFile: true };
         if unsafe {
             SetFileInformationByHandle(
@@ -82,6 +149,10 @@ fn only_remove_unchanged_unlocked_library_video() {
     fs::write(&path, b"changed").unwrap();
     assert!(Removal::new(&root, &clip).execute().is_err());
     let clip = scan(&root).unwrap().pop().unwrap();
+    let mut stale = Removal::new(&root, &clip);
+    stale.cleanup = Some("managed".into());
+    assert!(stale.execute().is_err());
+    assert!(path.exists());
     Removal::new(&root, &clip).execute().unwrap();
     assert!(!path.exists());
 }

@@ -6,7 +6,76 @@ pub(super) struct Source {
     pub queue: mpsc::SyncSender<Work>,
 }
 
+#[derive(Default)]
+struct Mixer {
+    pending: Option<mpsc::Receiver<Option<usize>>>,
+    levels: Vec<u16>,
+    custom: bool,
+    error: bool,
+}
+impl Mixer {
+    fn draw(&mut self, ui: &mut Ui, source: &Source) {
+        if self.levels.is_empty() && self.pending.is_none() && !self.error {
+            let (tx, rx) = mpsc::channel();
+            self.error = source
+                .queue
+                .try_send(Work::Probe(
+                    source.file.clone(),
+                    source.settings.clone(),
+                    tx,
+                ))
+                .is_err();
+            if !self.error {
+                self.pending = Some(rx);
+            }
+        }
+        if let Some(rx) = &self.pending {
+            match rx.try_recv() {
+                Ok(Some(n @ 1..=8)) => {
+                    self.levels = vec![0; n];
+                    self.levels[0] = 100;
+                }
+                Err(mpsc::TryRecvError::Empty) => {
+                    ui.spinner();
+                    ui.ctx()
+                        .request_repaint_after(std::time::Duration::from_millis(100));
+                    return;
+                }
+                _ => self.error = true,
+            }
+            self.pending = None;
+        }
+        if self.error {
+            ui.label("Mixer needs 1–8 readable audio tracks.");
+            if ui.button("Retry").clicked() {
+                self.error = false;
+            }
+            return;
+        }
+        ui.checkbox(&mut self.custom, "Mix to one stereo track");
+        if !self.custom {
+            ui.small("Save all tracks separately.");
+            return;
+        }
+        ui.small("Preview plays the original. Levels apply on save.");
+        if self.levels.len() > 1 {
+            ui.small("RiftClips split audio uses 1 for the full mix, 2 for game, then added sources. Set 1 to zero to remix.");
+        }
+        for (i, gain) in self.levels.iter_mut().enumerate() {
+            ui.add(
+                Slider::new(gain, 0..=200)
+                    .suffix("%")
+                    .text(format!("Track {}", i + 1)),
+            );
+        }
+        if self.levels.iter().all(|v| *v == 0) {
+            ui.label("Saving without audio");
+        }
+    }
+}
+
 pub(super) struct Editor {
+    mixer: Mixer,
     source: Arc<Source>,
     events: Vec<(f64, usize)>,
     start: f64,
@@ -17,6 +86,7 @@ pub(super) struct Editor {
 impl Editor {
     pub fn new(source: Arc<Source>) -> Self {
         Self {
+            mixer: Mixer::default(),
             events: media::markers(&source.file).unwrap_or_default(),
             source,
             start: 0.,
@@ -101,14 +171,41 @@ impl Editor {
                 self.preview = false;
                 self.notice = "";
             }
-            let valid = (1.0..=300.).contains(&(end - self.start));
+            ui.menu_button("Edit", |ui| {
+                ui.set_width(275.);
+                ui.horizontal(|ui| {
+                    ui.label("In");
+                    ui.add(
+                        DragValue::new(&mut self.start)
+                            .speed(0.01)
+                            .range(0.0..=c.duration)
+                            .suffix(" s"),
+                    );
+                    ui.label("Out");
+                    ui.add(
+                        DragValue::new(self.end.get_or_insert(c.duration))
+                            .speed(0.01)
+                            .range(0.0..=c.duration)
+                            .suffix(" s"),
+                    );
+                });
+                if ui.button("Whole video").clicked() {
+                    self.start = 0.;
+                    self.end = None;
+                    self.preview = false;
+                }
+                ui.separator();
+                self.mixer.draw(ui, &self.source);
+            });
+            let end = self.end.unwrap_or(c.duration);
+            let valid = (1.0..=21600.).contains(&(end - self.start));
             if ui.add_enabled(valid, Button::new("Preview")).clicked() {
                 self.preview = true;
                 c.position = self.start;
                 c.playing = true;
             }
             if ui
-                .add_enabled(valid, Button::new("Save clip"))
+                .add_enabled(valid, Button::new("Save"))
                 .on_hover_text("Save as a new clip in this match")
                 .clicked()
             {
@@ -120,6 +217,11 @@ impl Editor {
                         self.source.settings.clone(),
                         self.start,
                         end,
+                        if self.mixer.custom {
+                            self.mixer.levels.clone()
+                        } else {
+                            vec![]
+                        },
                     ))
                     .is_ok()
                 {
@@ -129,7 +231,7 @@ impl Editor {
                 };
             }
             if !valid {
-                ui.label("Select 1–300 s");
+                ui.label("1 s–6 h");
             } else if self.notice.is_empty() {
                 ui.label(format!("{:.1} s", end - self.start));
             } else {
@@ -148,6 +250,7 @@ fn preview_stops_at_selection_end_and_fits_window() {
         queue,
     });
     let mut edit = Editor {
+        mixer: Mixer::default(),
         source,
         events: vec![(2., 0)],
         start: 1.,

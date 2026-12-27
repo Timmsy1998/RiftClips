@@ -60,6 +60,63 @@ fn muted(ui: &mut Ui, t: impl Into<String>) {
     ui.label(RichText::new(t).color(SOFT));
 }
 
+fn session_summary(ui: &mut Ui, session: &str, points: &str) {
+    if session.is_empty() && points.is_empty() {
+        return;
+    }
+    // Lay out the whole summary together so wrapped text reserves its full height.
+    let mut line = text::LayoutJob::default();
+    let mut append = |value: RichText| {
+        value.append_to(&mut line, ui.style(), FontSelection::Default, Align::Center);
+    };
+    append(RichText::new("This session").strong());
+    for value in [session, points] {
+        if !value.is_empty() {
+            append(RichText::new(format!("   {value}")));
+        }
+    }
+    ui.add(Label::new(line).wrap()).on_hover_text(
+        "Completed League matches since RiftClips opened. LP changes start at the first available reading.",
+    );
+}
+
+#[test]
+fn session_text_stays_above_library_controls() {
+    let ctx = Context::default();
+    let stats = "12W 10L   120/100/205 K/D/A   659m";
+    let waiting = "Waiting for League client";
+    for width in [300., 600., 940.] {
+        for (session, points) in [
+            ("", waiting),
+            (stats, waiting),
+            (stats, "Solo/Duo +12 LP   Flex -8 LP"),
+        ] {
+            let mut controls = 0.;
+            let output = ctx.run(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width, 200.))),
+                    ..Default::default()
+                },
+                |ctx| {
+                    CentralPanel::default().show(ctx, |ui| {
+                        session_summary(ui, session, points);
+                        controls = ui.button("Favourites").rect.top();
+                    });
+                },
+            );
+            assert!(output.shapes.iter().any(|shape| {
+                let Shape::Text(text) = &shape.shape else {
+                    return false;
+                };
+                text.galley.text().contains(session)
+                    && text.galley.text().contains(points)
+                    && text.visual_bounding_rect().bottom() < controls
+                    && text.visual_bounding_rect().right() <= width
+            }));
+        }
+    }
+}
+
 fn portrait(ui: &mut Ui, sheets: &mut HashMap<usize, TextureHandle>, c: &catalog::Champion) {
     let texture = sheets.entry(c.sheet).or_insert_with(|| {
         let img = image::load_from_memory(catalog::SHEETS[c.sheet])
@@ -1106,9 +1163,7 @@ if key=="Shutdown" {response.on_hover_text("End an enemy streak of at least thre
         }
     }
     fn gallery(&mut self, ui: &mut Ui) {
-        if !self.session.is_empty() || !self.points.is_empty() {
-            ui.horizontal_wrapped(|ui|{ui.strong("This session").on_hover_text("Completed League matches since RiftClips opened. LP changes start at the first available reading.");ui.label(&self.session);ui.label(&self.points);});
-        }
+        session_summary(ui, &self.session, &self.points);
         let matches = self.page == Page::Matches;
         ui.horizontal_wrapped(|ui| {
             ui.toggle_value(&mut self.favourites, "Favourites");

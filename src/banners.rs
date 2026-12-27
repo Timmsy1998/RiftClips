@@ -96,7 +96,7 @@ fn recognize(engine: &OcrEngine, frame: &[u8], game: Game) -> Result<Option<&'st
     writer.WriteBytes(frame)?;
     let bitmap = SoftwareBitmap::CreateCopyFromBuffer(
         &writer.DetachBuffer()?,
-        BitmapPixelFormat::Bgra8,
+        BitmapPixelFormat::Gray8,
         960,
         432,
     )?;
@@ -113,11 +113,21 @@ fn watch(mut pipe: impl Read, game: Game, tx: mpsc::SyncSender<&'static str>) ->
     wasapi::initialize_mta().ok()?;
     let engine =
         OcrEngine::TryCreateFromLanguage(&Language::CreateLanguage(&HSTRING::from("en-US"))?)?;
-    let mut frame = vec![0; 960 * 432 * 4];
+    let mut frame = vec![0; 960 * 432];
+    let mut previous = vec![0; frame.len()];
+    let mut initialized = false;
+    let mut result = None;
     let mut seen = std::collections::HashMap::<_, Instant>::new();
     loop {
         pipe.read_exact(&mut frame)?;
-        if let Some(event) = recognize(&engine, &frame, game)? {
+        // Reuse the result only for identical pixels. Keep refreshing the
+        // suppression timer while a banner remains on screen.
+        if !initialized || frame != previous {
+            result = recognize(&engine, &frame, game)?;
+            std::mem::swap(&mut previous, &mut frame);
+            initialized = true;
+        }
+        if let Some(event) = result {
             let last = seen.insert(event, Instant::now());
             if last.is_none_or(|t| t.elapsed() > Duration::from_secs(12)) {
                 tx.try_send(event)?;
@@ -143,6 +153,8 @@ impl Detector {
                 "-nostdin",
                 "-v",
                 "error",
+                "-filter_complex_threads",
+                "1",
                 "-filter_complex",
                 &filter,
                 "-map",
@@ -152,7 +164,7 @@ impl Detector {
                 "-threads:v",
                 "1",
                 "-pix_fmt",
-                "bgra",
+                "gray",
                 "-f",
                 "rawvideo",
                 "pipe:1",
@@ -219,7 +231,7 @@ fn read_rendered_banners() -> Result<()> {
         (Game::Valorant, "SPIKE PLANTED"),
         (Game::Siege, "ROUND 3 WON"),
     ] {
-        let mut image = image::RgbaImage::from_pixel(960, 432, image::Rgba([0, 0, 0, 255]));
+        let mut image = image::GrayImage::new(960, 432);
         let mut x = 150.;
         for c in text.chars() {
             let mut glyph = scale.scaled_glyph(c);
@@ -229,11 +241,7 @@ fn read_rendered_banners() -> Result<()> {
                 let b = outline.px_bounds();
                 outline.draw(|dx, dy, coverage| {
                     let v = (coverage * 255.) as u8;
-                    image.put_pixel(
-                        b.min.x as u32 + dx,
-                        b.min.y as u32 + dy,
-                        image::Rgba([v, v, v, 255]),
-                    );
+                    image.put_pixel(b.min.x as u32 + dx, b.min.y as u32 + dy, image::Luma([v]));
                 });
             }
         }

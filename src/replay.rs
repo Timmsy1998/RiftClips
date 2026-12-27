@@ -21,8 +21,25 @@ use std::{
 };
 
 const LIMIT: usize = 64 * 1024 * 1024;
-const HISTORY: Duration = Duration::from_secs(94);
 const PACKET: usize = 188;
+
+fn history(s: &Settings) -> Duration {
+    use crate::events::{BANNER_SECONDS, TEST_SECONDS};
+    let longest = if !s.events_enabled() {
+        0
+    } else if s.other_game() {
+        BANNER_SECONDS
+    } else {
+        s.rules
+            .values()
+            .filter(|r| r.enabled)
+            .map(|r| r.before + r.after)
+            .max()
+            .unwrap_or_default()
+    };
+    // Retain the preceding keyframe and allow for worker polling jitter.
+    Duration::from_secs(longest.max(TEST_SECONDS) + 4)
+}
 
 fn capture_source(s: &Settings, window: usize) -> String {
     let (width, height) = s.resolution.dimensions();
@@ -51,14 +68,22 @@ struct Group {
     bytes: Arc<Vec<u8>>,
     complete: usize,
 }
-#[derive(Default)]
 struct Ring {
     groups: VecDeque<Group>,
     size: usize,
     last: Option<Instant>,
-    match_only: bool,
+    history: Duration,
 }
 impl Ring {
+    fn new(history: Duration) -> Self {
+        Self {
+            groups: VecDeque::new(),
+            size: 0,
+            last: None,
+            history,
+        }
+    }
+
     fn push(&mut self, p: &[u8; PACKET], now: Instant) {
         if p[1] & 0x5f == 0x40 && p[2] == 0 {
             self.groups.push_back(Group {
@@ -67,18 +92,9 @@ impl Ring {
                 complete: 0,
             });
         }
-        // Even without automatic highlights, Save test clip needs eight seconds
-        // plus a preceding keyframe and polling slack.
-        let history = if self.match_only {
-            Duration::from_secs(12)
-        } else {
-            HISTORY
-        };
-        while self
-            .groups
-            .front()
-            .is_some_and(|g| now.duration_since(g.start) > history || self.size + PACKET > LIMIT)
-        {
+        while self.groups.front().is_some_and(|g| {
+            now.duration_since(g.start) > self.history || self.size + PACKET > LIMIT
+        }) {
             self.size -= self.groups.pop_front().unwrap().bytes.len();
         }
         if let Some(g) = self.groups.back_mut() {
@@ -515,10 +531,7 @@ impl Recorder {
         drop(cmd);
         let audio = child.stdin.take().expect("piped stdin");
         let pipe = child.stdout.take().expect("piped stdout");
-        let ring = Arc::new(Mutex::new(Ring {
-            match_only: s.record_match() && !s.events_enabled(),
-            ..Default::default()
-        }));
+        let ring = Arc::new(Mutex::new(Ring::new(history(s))));
         let mut recorder = Self {
             folder: folder.into(),
             detector: None,
@@ -653,16 +666,36 @@ mod tests {
             p[0] = 0x47;
             p[1] = if i == 0 { 0x40 } else { 0x41 };
         }
-        let ring = Mutex::new(Ring::default());
+        let ring = Mutex::new(Ring::new(Duration::from_secs(94)));
         receive(bytes[..207].chain(&bytes[207..]), &ring, None);
         assert_eq!(ring.into_inner().unwrap().size, PACKET * 3);
     }
     #[test]
-    fn match_only_retains_test_window_without_long_history() {
-        let mut ring = Ring {
-            match_only: true,
+    fn history_follows_longest_enabled_clip() {
+        let mut s = Settings {
+            engine: Engine::Lightweight,
             ..Default::default()
         };
+        for r in s.rules.values_mut() {
+            r.enabled = false;
+            r.before = 75;
+            r.after = 15;
+        }
+        assert_eq!(history(&s).as_secs(), 12);
+        s.rules.get_mut("Kill").unwrap().enabled = true;
+        assert_eq!(history(&s).as_secs(), 94);
+        s.rules.get_mut("Kill").unwrap().before = 15;
+        assert_eq!(history(&s).as_secs(), 34);
+        s.game = crate::banners::Game::Siege;
+        assert_eq!(history(&s).as_secs(), 29);
+        s.full_match = true;
+        s.match_clips = false;
+        assert_eq!(history(&s).as_secs(), 12);
+    }
+
+    #[test]
+    fn match_only_retains_test_window_without_long_history() {
+        let mut ring = Ring::new(Duration::from_secs(12));
         let start = Instant::now();
         for n in 0..100 {
             for pid in [0x40, 0x41, 0x41] {
@@ -677,7 +710,7 @@ mod tests {
 
     #[test]
     fn history_expires_and_snapshots_are_immutable() {
-        let mut ring = Ring::default();
+        let mut ring = Ring::new(Duration::from_secs(94));
         let start = Instant::now();
         let mut p = [0; PACKET];
         p[1] = 0x40;
@@ -782,7 +815,7 @@ mod tests {
             .output()
             .unwrap();
         assert!(out.status.success());
-        let ring = Mutex::new(Ring::default());
+        let ring = Mutex::new(Ring::new(Duration::from_secs(94)));
         let (work, jobs) = std::sync::mpsc::sync_channel(1);
         let (ui, _) = std::sync::mpsc::channel();
         let writer = MatchWriter::open(&s, "match", &work, &ui).unwrap();

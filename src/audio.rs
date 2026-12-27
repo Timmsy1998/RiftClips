@@ -182,8 +182,25 @@ fn target(game: crate::banners::Game) -> Option<Window> {
             && unsafe { IsIconic(w.hwnd as HWND) } == 0
     })
 }
-pub fn available(game: crate::banners::Game) -> bool {
-    target(game).is_some()
+// This cache is only a presence hint. Game::find still resolves the
+// executable and process independently before every capture.
+#[derive(Default)]
+pub struct Presence(Option<(crate::banners::Game, Window)>);
+
+impl Presence {
+    pub fn available(&mut self, game: crate::banners::Game) -> bool {
+        if let Some((cached, window)) = &self.0
+            && *cached == game
+            && window.current()
+            && unsafe {
+                IsWindowVisible(window.hwnd as HWND) != 0 && IsIconic(window.hwnd as HWND) == 0
+            }
+        {
+            return true;
+        }
+        self.0 = target(game).map(|window| (game, window));
+        self.0.is_some()
+    }
 }
 impl Game {
     pub fn find(

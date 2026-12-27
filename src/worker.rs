@@ -212,15 +212,13 @@ fn process(job: Work, ui: &Ui) -> Result<()> {
             && Settings::load()
                 .is_ok_and(|s| s.library == root && s.auto_clean && s.limit_gb == limit)
         {
-            cleanup(
-                media::plan(
-                    &root,
-                    &media::scan(&root)?,
-                    u64::from(limit) * 1_000_000_000,
-                    Some(&path),
-                ),
-                ui,
-            );
+            let clips = media::scan(&root)?;
+            let items = media::plan(&root, &clips, u64::from(limit) * 1_000_000_000, Some(&path));
+            if items.is_empty() {
+                let _ = ui.send(Update::Library(clips));
+                return Ok(());
+            }
+            cleanup(items, ui);
         }
     }
     let _ = ui.send(Update::Library(media::scan(&root)?));
@@ -258,10 +256,14 @@ fn rank_loop(rx: Receiver<RankConfig>, ui: Ui) {
     let mut rendered = None;
     if let Ok((mut s, mut dir)) = rx.recv() {
         loop {
-            let change = if s.track_lp {
+            let poll_lp = s.track_lp && !s.other_game();
+            let change = if poll_lp {
                 points.read(|path| league::lcu(&http, &s, path).unwrap_or_default())
             } else {
-                points = crate::rank::Points::default();
+                // Preserve the session baseline when temporarily switching games.
+                if !s.track_lp {
+                    points = crate::rank::Points::default();
+                }
                 String::new()
             };
             if previous_points != change {
@@ -337,7 +339,12 @@ fn rank_loop(rx: Receiver<RankConfig>, ui: Ui) {
                     let _ = ui.send(Update::Notice("Cannot write rank.txt".into()));
                 }
             }
-            match rx.recv_timeout(Duration::from_secs(10)) {
+            let next = if s.rank || poll_lp {
+                rx.recv_timeout(Duration::from_secs(10))
+            } else {
+                rx.recv().map_err(|_| mpsc::RecvTimeoutError::Disconnected)
+            };
+            match next {
                 Ok(new) => (s, dir) = new,
                 Err(mpsc::RecvTimeoutError::Timeout) => continue,
                 Err(_) => {
@@ -478,6 +485,7 @@ fn capture(
     let mut launched = false;
     let mut test = None;
     let mut previous = String::new();
+    let mut presence = crate::audio::Presence::default();
     let mut badge = configure_rank(&s, &rank)?;
     loop {
         match rx.recv_timeout(Duration::from_millis(750)) {
@@ -545,7 +553,7 @@ fn capture(
         };
         let champ = if other {
             ((s.record_match() || s.events_enabled() || test.is_some())
-                && crate::audio::available(s.game))
+                && presence.available(s.game))
             .then(|| tracker.window(s.game.label()))
         } else {
             live.as_ref()

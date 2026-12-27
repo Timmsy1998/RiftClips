@@ -687,7 +687,11 @@ mod tests {
         assert_eq!(history(&s).as_secs(), 94);
         s.rules.get_mut("Kill").unwrap().before = 15;
         assert_eq!(history(&s).as_secs(), 34);
+        s.game = crate::banners::Game::Tft;
+        assert_eq!(history(&s).as_secs(), 29);
         s.game = crate::banners::Game::Siege;
+        assert_eq!(history(&s).as_secs(), 12);
+        s.ocr_fallback = true;
         assert_eq!(history(&s).as_secs(), 29);
         s.full_match = true;
         s.match_clips = false;

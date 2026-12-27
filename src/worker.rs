@@ -14,7 +14,7 @@ use std::{
 };
 
 pub enum Task {
-    Configure(Settings),
+    Configure(Box<Settings>),
     Test,
     Check,
     SetupObs,
@@ -415,7 +415,7 @@ fn capture(
                 launched = false;
                 ready = false;
                 test = None;
-                s = next;
+                s = *next;
                 badge = configure_rank(&s, &rank)?;
             }
             Ok(task @ (Task::SetupObs | Task::AddRank)) => {

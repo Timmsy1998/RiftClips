@@ -309,7 +309,10 @@ impl App {
         self.setup = None;
         self.password = String::new();
         self.settings = self.draft.clone();
-        self.command(Task::Configure(self.settings.clone()), "Settings saved");
+        self.command(
+            Task::Configure(Box::new(self.settings.clone())),
+            "Settings saved",
+        );
         self.thumbs.cache.clear();
         self.refresh();
     }

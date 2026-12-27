@@ -286,7 +286,7 @@ fn video_filter(
         ])
         .arg(file);
         source.push_str(&format!(
-            "[game];[game][{index}:v]overlay=x=12:y=H-h-12:format=rgb"
+            "[game];[game][{index}:v]overlay=x=12:y=H-h-12:format=rgb:shortest=1"
         ));
     }
     // Convert RGB using the same SDR matrix and range we signal to both hardware encoders.
@@ -735,7 +735,7 @@ mod tests {
     }
     #[test]
     #[ignore = "requires FFmpeg"]
-    fn rank_stays_in_bottom_left() -> Result<()> {
+    fn rank_stays_in_bottom_left_and_ends_with_capture() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("rank.png");
         crate::overlay::card::publish(
@@ -749,7 +749,7 @@ mod tests {
             "-f",
             "lavfi",
             "-i",
-            "color=white:s=1280x720:r=30",
+            "color=white:s=1280x720:r=30,trim=end_frame=2",
         ]);
         let filter = video_filter(&mut cmd, "[0:v]format=bgra".into(), 1, Some(&path));
         let output = cmd
@@ -758,8 +758,12 @@ mod tests {
                 &filter,
                 "-map",
                 "[out]",
+                // Allow extra frames to expose a looping badge after capture EOF,
+                // but bound the output even if the overlay never stops.
+                "-r",
+                "30",
                 "-frames:v",
-                "2",
+                "4",
                 "-f",
                 "rawvideo",
                 "pipe:1",

@@ -16,6 +16,7 @@ use std::{
 
 pub enum Task {
     Configure(Box<Settings>),
+    Retry,
     Test,
     Check,
     SetupObs,
@@ -46,7 +47,7 @@ pub enum Work {
 }
 pub enum Update {
     Notice(String),
-    State(String),
+    State(String, bool),
     Session(String),
     Points(String),
     Library(Vec<media::Clip>),
@@ -507,6 +508,52 @@ fn game_capture(
     status
 }
 
+#[derive(Default)]
+struct Recovery {
+    failures: u32,
+    until: Option<Instant>,
+}
+
+impl Recovery {
+    fn failed(&mut self, now: Instant, reason: &str) -> String {
+        self.failures = self.failures.saturating_add(1);
+        let seconds = (1u64 << self.failures.min(5)).min(30);
+        self.until = Some(now + Duration::from_secs(seconds));
+        format!(
+            "{reason}. Retrying in {seconds}s (attempt {}).",
+            self.failures
+        )
+    }
+    fn waiting(&self, now: Instant) -> bool {
+        self.until.is_some_and(|until| now < until)
+    }
+    fn healthy(&mut self, ui: &Ui) {
+        if self.failures != 0 {
+            let _ = ui.send(Update::Notice(
+                "Capture restored. Footage during the interruption may be missing.".into(),
+            ));
+            *self = Self::default();
+        }
+    }
+}
+
+#[test]
+fn recovery_backs_off_and_announces_once() {
+    let mut r = Recovery::default();
+    let now = Instant::now();
+    for delay in [2, 4, 8, 16, 30, 30] {
+        r.failed(now, "Offline");
+        assert!(r.waiting(now + Duration::from_secs(delay - 1)));
+        assert!(!r.waiting(now + Duration::from_secs(delay)));
+    }
+    let (tx, rx) = mpsc::channel();
+    r.healthy(&tx);
+    r.healthy(&tx);
+    assert_eq!(rx.try_iter().count(), 1);
+    assert!(!r.waiting(now));
+    assert_eq!(r.failures, 0);
+}
+
 fn capture(
     mut s: Settings,
     rx: Receiver<Task>,
@@ -538,7 +585,7 @@ fn capture(
     let mut owned = None;
     let mut recorder = None;
     let mut result = None;
-    let mut retry = Instant::now();
+    let mut recovery = Recovery::default();
     let mut ready = false;
     let mut checked = Instant::now();
     let mut last_seen: Option<Instant> = None;
@@ -554,7 +601,7 @@ fn capture(
                 stop(&mut owned, ui);
                 recorder = None;
                 result = None;
-                retry = Instant::now();
+                recovery = Recovery::default();
                 finish(&mut tracker, &s);
                 tracker = Tracker::default();
                 last_seen = None;
@@ -593,7 +640,9 @@ fn capture(
                 };
                 let _ = ui.send(Update::Notice(msg));
             }
+            Ok(Task::Retry) => recovery.until = None,
             Ok(Task::Test) => {
+                recovery.until = None;
                 if !s.ffmpeg.is_file() {
                     let _ = ui.send(Update::Notice("Save a valid FFmpeg path first.".into()));
                     continue;
@@ -667,7 +716,7 @@ fn capture(
                     "Skipped an event while game capture was unavailable.".into(),
                 ));
             }
-            if now < retry {
+            if recovery.waiting(now) {
                 continue;
             }
             let status = game_capture(
@@ -689,11 +738,14 @@ fn capture(
                 let _ = ui.send(Update::Notice(format!("Save failed. {err}")));
             }
             match status {
-                Ok(true) => format!("{}  /  Buffer active", champ.as_deref().unwrap_or("Game")),
+                Ok(true) => {
+                    recovery.healthy(ui);
+                    format!("{}  /  Buffer active", champ.as_deref().unwrap_or("Game"))
+                }
                 Ok(false) => "Starting game capture".into(),
                 Err(err) => {
                     recorder = None;
-                    retry = now + Duration::from_secs(12);
+
                     if test.take().is_some() {
                         let _ = ui.send(Update::Notice(format!("Test failed. {err}")));
                     }
@@ -703,10 +755,16 @@ fn capture(
                             "Game capture unavailable. Pending clips could not be saved.".into(),
                         ));
                     }
-                    err.to_string()
+                    recovery.failed(Instant::now(), &err.to_string())
                 }
             }
         } else if active {
+            if recovery.waiting(now) {
+                tracker
+                    .pending
+                    .retain(|j| now <= j.due + Duration::from_secs(5));
+                continue;
+            }
             if ready && checked.elapsed() >= Duration::from_secs(5) {
                 checked = now;
                 ready = match &mut owned {
@@ -743,9 +801,9 @@ fn capture(
                 })();
                 ready = result.is_ok();
                 if let Err(e) = result {
-                    let err = format!("OBS unavailable. {e}");
+                    let err = recovery.failed(Instant::now(), &format!("OBS unavailable. {e}"));
                     if err != previous {
-                        let _ = ui.send(Update::State(err.clone()));
+                        let _ = ui.send(Update::State(err.clone(), true));
                         previous = err;
                     }
                     tracker
@@ -765,11 +823,13 @@ fn capture(
                 }
             }
             if ready {
+                recovery.healthy(ui);
                 format!("{}  /  Buffer active", champ.as_deref().unwrap_or("OBS"))
             } else {
                 "Reconnecting to OBS".into()
             }
         } else {
+            recovery = Recovery::default();
             stop(&mut owned, ui);
             recorder = None;
             ready = false;
@@ -785,7 +845,10 @@ fn capture(
             }
         };
         if previous != state {
-            let _ = ui.send(Update::State(state.clone()));
+            let _ = ui.send(Update::State(
+                state.clone(),
+                recovery.waiting(Instant::now()),
+            ));
             previous = state;
         }
     }

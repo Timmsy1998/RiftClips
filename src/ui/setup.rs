@@ -10,8 +10,10 @@ pub(super) struct Wizard {
 }
 
 pub(super) fn motion_enabled() -> bool {
-    let mut enabled = 0i32;
-    // SPI_GETCLIENTAREAANIMATION writes one Windows BOOL.
+    let mut enabled: windows_sys::core::BOOL = 0;
+    // SAFETY: For SPI_GETCLIENTAREAANIMATION, Windows writes one BOOL during
+    // the call and does not retain the pointer. We provide an aligned, exclusively
+    // writable local that lives through the call. On failure, keep motion off.
     (unsafe {
         SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, (&raw mut enabled).cast(), 0) != 0
     }) && enabled != 0

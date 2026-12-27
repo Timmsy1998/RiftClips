@@ -378,6 +378,17 @@ impl Thumbs {
     }
 }
 
+fn queue_favourite(queue: Option<&mpsc::SyncSender<Work>>, job: Work) -> Result<(), &'static str> {
+    const UNAVAILABLE: &str = "Media worker unavailable. Favourite unchanged.";
+    queue
+        .ok_or(UNAVAILABLE)?
+        .try_send(job)
+        .map_err(|err| match err {
+            mpsc::TrySendError::Full(_) => "Queue busy. Favourite unchanged.",
+            mpsc::TrySendError::Disconnected(_) => UNAVAILABLE,
+        })
+}
+
 pub struct App {
     setup: Option<setup::Wizard>,
     updater: Updater,
@@ -1681,20 +1692,18 @@ impl App {
                             }
                             if (favourite || starred != clip.favourite())
                                 && let (Some((path, _)), Some(old)) = (&clip.name, &clip.protection)
-                                && self
-                                    .workers
-                                    .as_ref()
-                                    .unwrap()
-                                    .media
-                                    .try_send(Work::Favourite(
-                                        self.settings.library.clone(),
-                                        clip.file.clone(),
-                                        path.clone(),
-                                        old.clone(),
-                                    ))
-                                    .is_err()
                             {
-                                self.notice = "Queue busy. Favourite unchanged.".into();
+                                let job = Work::Favourite(
+                                    self.settings.library.clone(),
+                                    clip.file.clone(),
+                                    path.clone(),
+                                    old.clone(),
+                                );
+                                if let Err(reason) =
+                                    queue_favourite(self.workers.as_ref().map(|w| &w.media), job)
+                                {
+                                    self.notice = reason.into();
+                                }
                             }
                             if remove {
                                 if self.player.is_some() {
@@ -1858,5 +1867,29 @@ impl eframe::App for App {
     }
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
         self.workers.take().unwrap().shutdown();
+    }
+}
+
+#[cfg(test)]
+mod favourite_tests {
+    use super::*;
+
+    #[test]
+    fn handles_missing_busy_and_disconnected_media_queue() {
+        let job = || {
+            Work::Favourite(
+                PathBuf::new(),
+                PathBuf::new(),
+                PathBuf::new(),
+                String::new(),
+            )
+        };
+        let (tx, rx) = mpsc::sync_channel(1);
+        let missing = queue_favourite(None, job()).unwrap_err();
+        assert!(queue_favourite(Some(&tx), job()).is_ok());
+        let busy = queue_favourite(Some(&tx), job()).unwrap_err();
+        assert_ne!(busy, missing);
+        drop(rx);
+        assert_eq!(queue_favourite(Some(&tx), job()), Err(missing));
     }
 }

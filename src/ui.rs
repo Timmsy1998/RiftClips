@@ -2,6 +2,7 @@ mod chrome;
 mod editor;
 mod native;
 mod player;
+mod preferences;
 mod setup;
 mod source_picker;
 use crate::{
@@ -48,6 +49,12 @@ impl Page {
         }
     }
 }
+fn shortcut(ctx: &Context, key: Key) -> bool {
+    ctx.memory(|m| m.top_modal_layer().is_none())
+        && !Popup::is_any_open(ctx)
+        && ctx.input_mut(|i| i.consume_key(Modifiers::CTRL, key))
+}
+
 fn primary(ui: &mut Ui, title: &str) -> bool {
     ui.add(
         Button::new(RichText::new(title).color(SIDE).strong())
@@ -292,14 +299,30 @@ pub struct App {
 impl App {
     pub fn new(ctx: &Context, icon: IconData, settings: Settings) -> Self {
         ctx.set_visuals(Visuals::dark());
+        ctx.on_end_pass(
+            "keyboard focus",
+            std::sync::Arc::new(|ctx| {
+                if let Some(id) = ctx.memory(|m| m.focused())
+                    && let Some(control) = ctx.read_response(id)
+                    && control.has_focus()
+                    && control.interact_rect.is_positive()
+                {
+                    ctx.layer_painter(control.layer_id).rect_stroke(
+                        control.interact_rect.expand(1.),
+                        4,
+                        Stroke::new(2_f32, WHITE),
+                        StrokeKind::Inside,
+                    );
+                }
+            }),
+        );
         ctx.style_mut(|s| {
             s.spacing.item_spacing = vec2(10., 9.);
             s.spacing.button_padding = vec2(12., 7.);
             s.spacing.interact_size.y = 30.;
-            s.visuals.override_text_color = Some(WHITE);
             s.visuals.widgets.inactive.weak_bg_fill = LINE;
+            s.visuals.widgets.inactive.fg_stroke.color = WHITE;
             s.visuals.widgets.hovered.weak_bg_fill = Color32::from_rgb(62, 67, 77);
-            s.visuals.selection.bg_fill = Color32::from_rgb(54, 82, 49);
             s.visuals.selection.stroke = Stroke::new(1_f32, GREEN);
             s.visuals.extreme_bg_color = SIDE;
             s.visuals.widgets.active.fg_stroke = Stroke::new(2_f32, GREEN);
@@ -308,6 +331,7 @@ impl App {
             s.text_styles
                 .insert(TextStyle::Button, FontId::proportional(14.));
         });
+        preferences::contrast(ctx, settings.high_contrast);
         let logo = ctx.load_texture(
             "mark",
             ColorImage::from_rgba_unmultiplied([128, 128], &icon.rgba),
@@ -395,7 +419,12 @@ impl App {
     }
     fn sidebar(&mut self, ui: &mut Ui) {
         ui.add_space(6.);
-        for page in [Page::Clips, Page::Matches, Page::Events, Page::Settings] {
+        for (page, key) in [
+            (Page::Clips, Key::Num1),
+            (Page::Matches, Key::Num2),
+            (Page::Events, Key::Num3),
+            (Page::Settings, Key::Num4),
+        ] {
             if page == Page::Events {
                 ui.add_space(8.);
                 ui.separator();
@@ -403,8 +432,10 @@ impl App {
             }
             let active = page == self.page;
             let color = if active { GREEN } else { SOFT };
-            let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), 37.), Sense::click());
-            r.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, page.title()));
+            let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), 41.), Sense::click());
+            r.widget_info(|| {
+                WidgetInfo::selected(WidgetType::SelectableLabel, true, active, page.title())
+            });
             if active || r.hovered() || r.has_focus() {
                 ui.painter().rect_filled(
                     rect,
@@ -467,9 +498,17 @@ impl App {
                 FontId::proportional(15.),
                 color,
             );
-            if r.clicked() {
+            if active {
+                ui.painter().rect_filled(
+                    Rect::from_min_size(rect.left_center() - vec2(0., 10.), vec2(3., 20.)),
+                    1,
+                    GREEN,
+                );
+            }
+            if r.clicked() || shortcut(ui.ctx(), key) {
                 self.page = page;
             }
+            r.on_hover_text(format!("Ctrl+{}", key.name()));
         }
         ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
             if ui.button("Quit RiftClips").clicked() {
@@ -672,6 +711,30 @@ impl App {
             1 => self.audio_settings(ui),
             2 => self.sharing(ui, obs),
             3 => self.league(ui, obs),
+            5 => {
+                if ui
+                    .checkbox(&mut self.draft.high_contrast, "High contrast controls")
+                    .changed()
+                {
+                    preferences::contrast(ui.ctx(), self.draft.high_contrast);
+                }
+                ui.add_space(14.);
+                ui.strong("Keyboard shortcuts");
+                Grid::new("shortcuts").spacing([26., 12.]).show(ui, |ui| {
+                    for (keys, action) in [
+                        ("Ctrl+1 / Ctrl+2", "Clips / Full matches"),
+                        ("Ctrl+3 / Ctrl+4", "Capture events / Settings"),
+                        ("Ctrl+F", "Search the library"),
+                        ("Escape", "Clear filters while searching"),
+                        ("Ctrl+S", "Save pending settings"),
+                        ("Tab / Shift+Tab", "Next / previous control"),
+                    ] {
+                        ui.strong(keys);
+                        ui.label(action);
+                        ui.end_row();
+                    }
+                });
+            }
             _ => {
                 self.updates(ui);
                 self.development.show(ui);
@@ -679,9 +742,38 @@ impl App {
         }
     }
     fn recording(&mut self, ui: &mut Ui) {
-        self.updates(ui);
+        ui.strong("Capture source");
         self.choose_engine(ui);
         self.recording_options(ui);
+        ui.add_space(14.);
+        ui.strong("Test recording");
+        let obs = self.draft.engine == Engine::Obs;
+        ui.horizontal_wrapped(|ui| {
+            if obs && self.settings.engine == Engine::Obs && ui.button("Check connection").clicked()
+            {
+                self.command(Task::Check, "Checking saved connection...");
+            }
+            if ui
+                .add_enabled(
+                    self.draft.engine == self.settings.engine,
+                    Button::new("Save test clip"),
+                )
+                .clicked()
+            {
+                self.command(Task::Test, "Preparing an 8 second replay...");
+            }
+        });
+        muted(
+            ui,
+            if self.draft.engine != self.settings.engine {
+                "Save the capture source before testing."
+            } else if self.settings.engine == Engine::Obs {
+                "Tests use saved settings and record the current OBS scene and audio."
+            } else {
+                "Tests use saved settings. Start a Practice Tool game to test game video and sound."
+            },
+        );
+        ui.add_space(8.);
     }
     fn choose_engine(&mut self, ui: &mut Ui) {
         ui.horizontal_wrapped(|ui| {
@@ -791,20 +883,25 @@ impl App {
         } else {
             muted(ui, "Choose which plays to save in Events.");
         }
-        ui.add_space(6.);
+        if self.setup.is_none() {
+            ui.add_space(14.);
+            ui.strong(if obs { "Connection and paths" } else { "Paths" });
+        }
         let field_width = (ui.available_width() - 227.).clamp(180., 510.);
         Grid::new("settings").spacing([18., 12.]).show(ui, |ui| {
             if obs {
-                ui.label("WebSocket port");
-                ui.add(DragValue::new(&mut self.draft.port).range(1..=65535));
+                let port = ui.label("WebSocket port");
+                ui.add(DragValue::new(&mut self.draft.port).range(1..=65535))
+                    .labelled_by(port.id);
                 ui.end_row();
-                ui.label("OBS password");
+                let password = ui.label("OBS password");
                 ui.add(
                     TextEdit::singleline(&mut self.password)
                         .min_size(vec2(field_width, 24.))
                         .password(true)
                         .hint_text("Blank keeps saved password"),
-                );
+                )
+                .labelled_by(password.id);
                 ui.end_row();
             }
             for (label, path, exe) in [
@@ -817,18 +914,21 @@ impl App {
                     continue;
                 }
                 let mut text = path.to_string_lossy().to_string();
-                ui.label(label);
+                let name = ui.label(label);
                 if ui
                     .add(
                         TextEdit::singleline(&mut text)
                             .desired_width(field_width)
                             .min_size(vec2(field_width, 24.)),
                     )
+                    .labelled_by(name.id)
                     .changed()
                 {
                     *path = text.into();
                 }
-                if ui.button("Browse...").clicked() {
+                let browse = ui.button("Browse...");
+                let browse = browse.on_hover_text(format!("Browse for {label}"));
+                if browse.clicked() {
                     match native::browse(exe) {
                         Ok(Some(selected)) => *path = selected,
                         Ok(None) => (),
@@ -841,15 +941,20 @@ impl App {
                 ui.end_row();
             }
         });
+        if self.setup.is_none() {
+            ui.add_space(14.);
+            ui.strong("Storage");
+        }
         ui.horizontal_wrapped(|ui| {
             let bytes = self.clips.iter().map(|c| c.bytes).sum::<u64>();
             ui.label(format!("Library {:.1} GB", bytes as f64 / 1e9));
-            ui.label("Limit");
+            let limit_label = ui.label("Storage limit");
             ui.add(
                 DragValue::new(&mut self.draft.limit_gb)
                     .range(0..=100000)
                     .suffix(" GB"),
-            );
+            )
+            .labelled_by(limit_label.id);
             let limit = u64::from(self.draft.limit_gb) * 1_000_000_000;
             if limit == 0 {
                 self.draft.auto_clean = false;
@@ -977,46 +1082,15 @@ impl App {
         }
     }
     fn settings_page(&mut self, ui: &mut Ui) {
-        let obs = self.draft.engine == Engine::Obs;
         ui.horizontal_wrapped(|ui| {
-            if primary(ui, "Save settings") {
-                self.save();
-            }
-            if self.settings != self.draft || !self.password.is_empty() {
-                ui.strong("Unsaved changes");
-            }
-            if obs && self.settings.engine == Engine::Obs && ui.button("Check connection").clicked()
-            {
-                self.command(Task::Check, "Checking saved connection...");
-            }
-            if ui
-                .add_enabled(
-                    self.draft.engine == self.settings.engine,
-                    Button::new("Save test clip"),
-                )
-                .clicked()
-            {
-                self.command(Task::Test, "Preparing an 8 second replay...");
-            }
-        });
-        muted(
-            ui,
-            if self.draft.engine != self.settings.engine {
-                "Save the capture source before testing."
-            } else if self.settings.engine == Engine::Obs {
-                "Tests use saved settings and record the current OBS scene and audio."
-            } else {
-                "Tests use saved settings. Start a Practice Tool game to test game video and sound."
-            },
-        );
-        ui.add_space(8.);
-        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().button_padding.x = 8.;
             for (index, title) in [
                 "Recording & paths",
                 "Audio",
                 "Discord",
                 "League & rank",
                 "Updates",
+                "Accessibility",
             ]
             .iter()
             .enumerate()
@@ -1028,76 +1102,6 @@ impl App {
         ScrollArea::vertical()
             .id_salt(("preferences", self.section))
             .show(ui, |ui| self.settings(ui));
-    }
-    fn events(&mut self, ui: &mut Ui) {
-        if self.draft.other_game() {
-            use crate::banners::Game;
-            ui.checkbox(&mut self.draft.banners, "Save automatic highlights");
-            if self.draft.game == Game::Tft {
-                muted(
-                    ui,
-                    "TFT match end when local game data or a matching placement is available.",
-                );
-            } else {
-                muted(
-                    ui,
-                    "Automatic highlights for this game currently require English Windows OCR.",
-                );
-            }
-            ui.add_enabled(
-                self.draft.banners,
-                Checkbox::new(
-                    &mut self.draft.ocr_fallback,
-                    "Use local OCR for missing events across supported games",
-                ),
-            );
-            ui.label(match self.draft.game {
-                Game::Valorant => {
-                    "Round results, spike planted, ace, clutch, flawless and match results"
-                }
-                Game::Tft => "Augment and portal selection, victory and defeat",
-                Game::Siege => "Round results, defuser planted and match results",
-                Game::League => unreachable!(),
-            });
-            muted(
-                ui,
-                "OCR clips use 20 s before · 5 s after. English Windows OCR can miss or misread banners. No text is saved.",
-            );
-            if self.draft.record_match() {
-                ui.checkbox(
-                    &mut self.draft.match_clips,
-                    "Save event clips during full recordings",
-                );
-            }
-            return;
-        }
-        muted(
-            ui,
-            "Set seconds before and after each event. Maximum length is 90 seconds.",
-        );
-        ui.add_space(10.);
-        Grid::new("rules")
-            .min_col_width(125.)
-            .spacing([12., 6.])
-            .show(ui, |ui| {
-                for label in ["Event", "Before", "After", "Duration"] {
-                    muted(ui, label);
-                }
-                ui.end_row();
-                for key in EVENTS {
-                    let r = self.draft.rules.get_mut(key).unwrap();
-                    let response=ui.checkbox(&mut r.enabled, key);
-if key=="Shutdown" {response.on_hover_text("End an enemy streak of at least three kills. Gold bounties are unavailable.");}
-                    ui.add(DragValue::new(&mut r.before).range(0..=75).suffix(" s"));
-                    ui.add(DragValue::new(&mut r.after).range(0..=30).suffix(" s"));
-                    ui.label(format!("{} s", r.before + r.after));
-                    ui.end_row();
-                }
-            });
-        ui.add_space(10.);
-        if primary(ui, "Save settings") {
-            self.save();
-        }
     }
     fn confirm_cleanup(&mut self, ctx: &Context) {
         if self.cleanup.is_empty() {
@@ -1186,23 +1190,24 @@ if key=="Shutdown" {response.on_hover_text("End an enemy streak of at least thre
         let matches = self.page == Page::Matches;
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().interact_size.y = 34.;
-            ui.toggle_value(&mut self.favourites, "Favourites");
+
             let search = ui
                 .add(
                     TextEdit::singleline(&mut self.search[usize::from(matches)])
-                        .desired_width(210.)
+                        .desired_width((ui.available_width() - 120.).min(520.))
+                        .min_size(vec2(0., 34.))
                         .hint_text("Search library   Ctrl+F"),
                 )
                 .on_hover_text(
                     "Combine champion, event, date, victory or defeat and #tags from notes",
                 );
-            if ui.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::F)) {
+            if shortcut(ui.ctx(), Key::F) {
                 search.request_focus();
             }
             if (self.favourites
                 || !self.search[usize::from(matches)].is_empty()
                 || (!matches && self.filter != 0))
-                && (ui.button("Clear").clicked()
+                && (ui.button("Clear filters").clicked()
                     || (search.lost_focus() && ui.input(|i| i.key_pressed(Key::Escape))))
             {
                 self.favourites = false;
@@ -1211,8 +1216,12 @@ if key=="Shutdown" {response.on_hover_text("End an enemy streak of at least thre
                     self.filter = 0;
                 }
             }
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().interact_size.y = 34.;
             if !matches {
-                ComboBox::from_id_salt("filter")
+                let filter = ComboBox::from_id_salt("filter")
+                    .width(160.)
                     .selected_text(if self.filter == 0 {
                         "All events"
                     } else {
@@ -1224,7 +1233,9 @@ if key=="Shutdown" {response.on_hover_text("End an enemy streak of at least thre
                             ui.selectable_value(&mut self.filter, i + 1, *e);
                         }
                     });
+                filter.response.on_hover_text("Filter by event");
             }
+            ui.toggle_value(&mut self.favourites, "Favourites");
             if ui
                 .button(if self.reverse {
                     "Oldest first"
@@ -1656,12 +1667,21 @@ impl eframe::App for App {
             )
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(self.page.title()).size(25.).strong());
+                    ui.heading(RichText::new(self.page.title()).size(25.).strong());
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if matches!(self.page, Page::Clips | Page::Matches)
-                            && ui.button("Refresh").clicked()
-                        {
-                            self.refresh();
+                        if matches!(self.page, Page::Clips | Page::Matches) {
+                            if ui.button("Refresh").clicked() {
+                                self.refresh();
+                            }
+                        } else {
+                            let dirty = self.settings != self.draft || !self.password.is_empty();
+                            let save = ui.add_enabled_ui(dirty, |ui| primary(ui, "Save settings"));
+                            if save.inner || (dirty && shortcut(ctx, Key::S)) {
+                                self.save();
+                            } else if dirty {
+                                muted(ui, "Unsaved changes");
+                            }
+                            save.response.on_hover_text("Ctrl+S");
                         }
                     });
                 });
@@ -1676,7 +1696,8 @@ impl eframe::App for App {
                 }
                 match self.page {
                     Page::Events => {
-                        ScrollArea::vertical().show(ui, |ui| self.events(ui));
+                        ScrollArea::vertical()
+                            .show(ui, |ui| preferences::events(ui, &mut self.draft));
                     }
                     Page::Settings => {
                         self.settings_page(ui);

@@ -1,0 +1,197 @@
+use super::*;
+
+pub(super) fn contrast(ctx: &Context, enabled: bool) {
+    ctx.style_mut(|style| {
+        let visuals = &mut style.visuals;
+        visuals.widgets.inactive.bg_stroke = if enabled {
+            Stroke::new(1.5_f32, WHITE)
+        } else {
+            Stroke::new(1_f32, Color32::from_rgb(125, 133, 149))
+        };
+        visuals.widgets.hovered.bg_stroke = if enabled {
+            Stroke::new(2_f32, GREEN)
+        } else {
+            Visuals::dark().widgets.hovered.bg_stroke
+        };
+        visuals.selection.bg_fill = if enabled {
+            Color32::from_rgb(36, 103, 28)
+        } else {
+            Color32::from_rgb(54, 82, 49)
+        };
+        visuals.override_text_color = Some(if enabled { Color32::WHITE } else { WHITE });
+    });
+}
+
+pub(super) fn events(ui: &mut Ui, draft: &mut Settings) {
+    if draft.other_game() {
+        use crate::banners::Game;
+        ui.checkbox(&mut draft.banners, "Save automatic highlights");
+        if draft.game == Game::Tft {
+            muted(
+                ui,
+                "TFT match end when local game data or a matching placement is available.",
+            );
+        } else {
+            muted(
+                ui,
+                "Automatic highlights for this game currently require English Windows OCR.",
+            );
+        }
+        ui.add_enabled(
+            draft.banners,
+            Checkbox::new(
+                &mut draft.ocr_fallback,
+                "Use local OCR for missing events across supported games",
+            ),
+        );
+        ui.label(match draft.game {
+            Game::Valorant => {
+                "Round results, spike planted, ace, clutch, flawless and match results"
+            }
+            Game::Tft => "Augment and portal selection, victory and defeat",
+            Game::Siege => "Round results, defuser planted and match results",
+            Game::League => unreachable!(),
+        });
+        muted(
+            ui,
+            "OCR clips use 20 s before · 5 s after. English Windows OCR can miss or misread banners. No text is saved.",
+        );
+        if draft.record_match() {
+            ui.checkbox(
+                &mut draft.match_clips,
+                "Save event clips during full recordings",
+            );
+        }
+        return;
+    }
+
+    muted(
+        ui,
+        "Set the time before and after each event. Clips must be 1 to 90 seconds long.",
+    );
+    let width = (ui.available_width() * 0.36).clamp(155., 300.);
+    for (group, indices) in [
+        ("Combat", 0..7),
+        ("Steals", 7..9),
+        ("Milestones", 9..11),
+        ("Objectives", 11..14),
+        ("Structures", 14..EVENTS.len()),
+    ] {
+        ui.add_space(14.);
+        Grid::new(("rules", group))
+            .min_col_width(82.)
+            .spacing([18., 10.])
+            .show(ui, |ui| {
+                ui.vertical(|ui| {
+                    ui.set_min_width(width);
+                    ui.strong(group);
+                });
+                for title in ["Before", "After", "Duration"] {
+                    muted(ui, title);
+                }
+                ui.end_row();
+                for &key in &EVENTS[indices] {
+                    let r = draft.rules.get_mut(key).unwrap();
+                    let response = ui.checkbox(&mut r.enabled, key);
+                    if key == "Shutdown" {
+                        response.on_hover_text(
+                            "End an enemy streak of at least three kills. Gold bounties are unavailable.",
+                        );
+                    }
+                    for (value, max, side) in [
+                        (&mut r.before, 75, "before"),
+                        (&mut r.after, 30, "after"),
+                    ] {
+                        let control = ui.add_sized(
+                            [76., 32.],
+                            DragValue::new(value).range(0..=max).suffix(" s"),
+                        );
+                        control.on_hover_text(format!("{key} seconds {side}"));
+                    }
+                    let total = r.before + r.after;
+                    if (1..=90).contains(&total) {
+                        ui.label(format!("{total} s"));
+                    } else {
+                        ui.colored_label(ui.visuals().error_fg_color, format!("{total} s (invalid)"));
+                    }
+                    ui.end_row();
+                }
+            });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn event_timings_fit_narrow_windows() {
+        let ctx = Context::default();
+        let mut draft = Settings::default();
+        for pass in 0..2 {
+            let output = ctx.run(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(560., 1600.))),
+                    ..Default::default()
+                },
+                |ctx| {
+                    CentralPanel::default().frame(Frame::NONE).show(ctx, |ui| {
+                        events(ui, &mut draft);
+                        assert!(ui.min_rect().width() <= 560.);
+                    });
+                },
+            );
+            let headings: Vec<_> = output
+                .shapes
+                .iter()
+                .filter_map(|shape| match &shape.shape {
+                    Shape::Text(t) if t.galley.text() == "Before" => Some(t.pos.x),
+                    _ => None,
+                })
+                .collect();
+            if pass == 1 {
+                assert_eq!(headings.len(), 5);
+                assert!(headings.iter().all(|left| *left == headings[0]));
+            }
+        }
+    }
+
+    #[test]
+    fn contrast_can_be_previewed_and_restored() {
+        let ctx = Context::default();
+        ctx.set_visuals(Visuals::dark());
+        contrast(&ctx, false);
+        let initial = ctx.style().visuals.clone();
+        contrast(&ctx, true);
+        assert_ne!(
+            initial.widgets.inactive.bg_stroke,
+            ctx.style().visuals.widgets.inactive.bg_stroke
+        );
+        contrast(&ctx, false);
+        assert_eq!(initial, ctx.style().visuals);
+    }
+
+    #[test]
+    fn save_shortcut_respects_open_popups() {
+        let ctx = Context::default();
+        let input = RawInput {
+            modifiers: Modifiers::CTRL,
+            events: vec![Event::Key {
+                key: Key::S,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::CTRL,
+            }],
+            ..Default::default()
+        };
+        let _ = ctx.run(input, |ctx| {
+            let popup = Id::new("options");
+            Popup::open_id(ctx, popup);
+            assert!(!shortcut(ctx, Key::S));
+            Popup::close_id(ctx, popup);
+            assert!(shortcut(ctx, Key::S));
+            assert!(!shortcut(ctx, Key::S));
+        });
+    }
+}

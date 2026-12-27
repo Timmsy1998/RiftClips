@@ -2,6 +2,14 @@
 
 Report a barrier through [a bug report](../../issues/new?template=bug.md). Include the task, Windows display scale and input method if relevant. A text description is enough. You do not need to disclose a disability or attach personal recordings.
 
+## Keyboard navigation
+
+In the main window, use Ctrl+1 for Clips, Ctrl+2 for Full matches, Ctrl+3 for Capture events and Ctrl+4 for Settings. Tab and Shift+Tab move between controls.
+
+Use Ctrl+F in either library to focus search. Escape in the search box clears the current filters. In Capture events and Settings, Ctrl+S saves all pending settings. Saving settings during recording splits the recording.
+
+In Settings, open Accessibility to preview high contrast controls and review shortcuts. Save settings to keep the preference. Windows screen-reader support remains limited.
+
 ## Reviewing a Windows UI change
 
 - Complete the task with Tab, Shift+Tab, Enter, Space and Escape. Check focus order, visible focus, dialog dismissal and focus return. Provide a keyboard alternative for right-click actions.

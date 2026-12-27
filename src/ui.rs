@@ -884,7 +884,8 @@ impl App {
                 ui.end_row();
                 for key in EVENTS {
                     let r = self.draft.rules.get_mut(key).unwrap();
-                    ui.checkbox(&mut r.enabled, key);
+                    let response=ui.checkbox(&mut r.enabled, key);
+if key=="Shutdown" {response.on_hover_text("End an enemy streak of at least three kills. Gold bounties are unavailable.");}
                     ui.add(DragValue::new(&mut r.before).range(0..=75).suffix(" s"));
                     ui.add(DragValue::new(&mut r.after).range(0..=30).suffix(" s"));
                     ui.label(format!("{} s", r.before + r.after));

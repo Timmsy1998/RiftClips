@@ -7,7 +7,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub const EVENTS: [&str; 9] = [
+pub const EVENTS: [&str; 16] = [
     "Kill",
     "Double kill",
     "Triple kill",
@@ -17,6 +17,13 @@ pub const EVENTS: [&str; 9] = [
     "Assist",
     "Dragon steal",
     "Baron steal",
+    "First blood",
+    "Shutdown",
+    "Dragon kill",
+    "Baron kill",
+    "Herald kill",
+    "Turret kill",
+    "Inhibitor kill",
 ];
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct Rule {
@@ -37,12 +44,20 @@ pub fn defaults() -> BTreeMap<String, Rule> {
             (15, 5),
             (30, 10),
             (30, 10),
+            (20, 10),
+            (20, 10),
+            (30, 10),
+            (30, 10),
+            (25, 10),
+            (20, 10),
+            (20, 10),
         ])
-        .map(|(name, (before, after))| {
+        .enumerate()
+        .map(|(index, (name, (before, after)))| {
             (
                 name.into(),
                 Rule {
-                    enabled: name != "Assist",
+                    enabled: index < 9 && name != "Assist",
                     before,
                     after,
                 },
@@ -111,10 +126,12 @@ fn classify(e: &Value, ids: &HashSet<String>) -> Option<usize> {
             .as_u64()
             .filter(|n| (2..=5).contains(n))
             .map(|n| n as usize - 1),
-        kind if mine
-            && (e["Stolen"] == true
-                || e["Stolen"].as_f64() == Some(1.)
-                || matches!(name(&e["Stolen"]).as_str(), "true" | "1" | "1.0")) =>
+        "FirstBlood" if ids.contains(&name(&e["Recipient"])) => Some(9),
+        kind @ ("DragonKill" | "BaronKill")
+            if mine
+                && (e["Stolen"] == true
+                    || e["Stolen"].as_f64() == Some(1.)
+                    || matches!(name(&e["Stolen"]).as_str(), "true" | "1" | "1.0")) =>
         {
             match kind {
                 "DragonKill" => Some(7),
@@ -122,8 +139,28 @@ fn classify(e: &Value, ids: &HashSet<String>) -> Option<usize> {
                 _ => None,
             }
         }
+        "DragonKill" if mine => Some(11),
+        "BaronKill" if mine => Some(12),
+        "HeraldKill" if mine => Some(13),
+        "TurretKilled" if mine => Some(14),
+        "InhibKilled" if mine => Some(15),
         _ => None,
     }
+}
+
+// Live Client Data doesn't expose gold bounties. Detect a broken killing spree.
+fn shutdown(history: &[Value], victim: &Value) -> bool {
+    let victim = name(victim);
+    !victim.is_empty()
+        && history
+            .iter()
+            .rev()
+            .filter(|e| e["EventName"] == "ChampionKill")
+            .take_while(|e| name(&e["VictimName"]) != victim)
+            .filter(|e| name(&e["KillerName"]) == victim)
+            .take(3)
+            .count()
+            == 3
 }
 
 pub struct Job {
@@ -143,7 +180,7 @@ impl Job {
             length: 8,
             due: Instant::now() + Duration::from_secs(8),
             at: Instant::now(),
-            kind: 9,
+            kind: usize::MAX,
         }
     }
 }
@@ -301,7 +338,7 @@ impl Tracker {
         {
             self.summary = Some(sample);
         }
-        for e in events {
+        for (position, e) in events.iter().enumerate() {
             let Some(id) = e["EventID"].as_u64() else {
                 continue;
             };
@@ -311,6 +348,17 @@ impl Tracker {
             self.last = Some(id);
             let Some(kind) = classify(e, &ids) else {
                 continue;
+            };
+            let kind = match kind {
+                0 if s.rules["Shutdown"].enabled
+                    && shutdown(&events[..position], &e["VictimName"]) =>
+                {
+                    10
+                }
+                7 | 8 if !s.rules[EVENTS[kind]].enabled && s.rules[EVENTS[kind + 4]].enabled => {
+                    kind + 4
+                }
+                _ => kind,
             };
             if s.record_match() && self.markers.len() < 2048 {
                 let delay = e["EventTime"]
@@ -324,6 +372,14 @@ impl Tracker {
             let rule = &s.rules[label];
             if !rule.enabled || (s.record_match() && !s.match_clips) {
                 continue;
+            }
+            if kind == 9
+                && let Some(i) = self
+                    .pending
+                    .iter()
+                    .rposition(|j| j.kind == 0 && now.duration_since(j.at).as_secs() <= 2)
+            {
+                self.pending.remove(i);
             }
             if (1..=4).contains(&kind) {
                 let mut remaining = kind + 1;
@@ -354,6 +410,37 @@ impl Tracker {
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn objectives_and_sprees_are_player_specific() {
+        let ids = HashSet::from(["me".to_string()]);
+        for (i, event) in [
+            "DragonKill",
+            "BaronKill",
+            "HeraldKill",
+            "TurretKilled",
+            "InhibKilled",
+        ]
+        .iter()
+        .enumerate()
+        {
+            assert_eq!(
+                classify(&json!({"EventName":event,"KillerName":"me"}), &ids),
+                Some(11 + i)
+            );
+            assert_eq!(
+                classify(&json!({"EventName":event,"KillerName":"other"}), &ids),
+                None
+            );
+        }
+        assert_eq!(
+            classify(&json!({"EventName":"FirstBlood","Recipient":"Me"}), &ids),
+            Some(9)
+        );
+        let mut history = vec![json!({"EventName":"ChampionKill","KillerName":"enemy"}); 3];
+        assert!(shutdown(&history, &json!("Enemy")));
+        history.push(json!({"EventName":"ChampionKill","VictimName":"enemy"}));
+        assert!(!shutdown(&history, &json!("enemy")));
+    }
     #[test]
     fn merge_and_deduplicate() {
         let v = json!({"activePlayer":{"riotId":"me#1"},"allPlayers":[{"riotId":"me#1","summonerName":"me","championName":"Jinx"}],"gameData":{"gameTime":40},"events":{"Events":[
@@ -432,7 +519,7 @@ mod tests {
         let (_, ids) = player(&v).unwrap();
         assert!(!ids.contains("me"));
         let mut e = json!({"KillerName":"me#1","EventName":"BaronKill"});
-        assert_eq!(classify(&e, &ids), None);
+        assert_eq!(classify(&e, &ids), Some(12));
         e["Stolen"] = json!(true);
         assert_eq!(classify(&e, &ids), Some(8));
     }

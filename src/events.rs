@@ -163,6 +163,9 @@ fn shutdown(history: &[Value], victim: &Value) -> bool {
             == 3
 }
 
+pub const TEST_SECONDS: u64 = 8;
+pub const BANNER_SECONDS: u64 = 25;
+
 pub struct Job {
     pub folder: String,
     pub title: String,
@@ -177,8 +180,8 @@ impl Job {
         Self {
             folder: folder.unwrap_or_else(|| now.strftime("%Y/%m/%d").to_string()),
             title: format!("{} - Test - {source}", now.strftime("%H-%M-%S")),
-            length: 8,
-            due: Instant::now() + Duration::from_secs(8),
+            length: TEST_SECONDS,
+            due: Instant::now() + Duration::from_secs(TEST_SECONDS),
             at: Instant::now(),
             kind: usize::MAX,
         }
@@ -366,7 +369,7 @@ impl Tracker {
         self.pending.push(Job {
             folder: self.folder.clone(),
             title: format!("{} - {event}", Zoned::now().strftime("%H-%M-%S")),
-            length: 25,
+            length: BANNER_SECONDS,
             due: now + Duration::from_secs(5),
             at: now,
             kind: usize::MAX,

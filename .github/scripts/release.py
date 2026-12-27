@@ -35,10 +35,36 @@ def route(pr, repo, package, previous):
     return target
 
 
+def check_release_sync(pr):
+    """Allow the v1.5.0 reconciliation to record ancestry only."""
+    base, head = pr["base"], pr["head"]
+    if not head.get("repo") or head["repo"]["full_name"] != base["repo"]["full_name"]:
+        raise ValueError("Release sync must come from the same repository")
+
+    # The version branch advances when this policy is merged. The sync must
+    # start directly at its fork point, with no intervening topic commits.
+    fork = run("git", "merge-base", base["sha"], head["sha"])
+    master = run("git", "rev-parse", "--verify", "refs/remotes/origin/master")
+    parents = run("git", "show", "-s", "--format=%P", head["sha"]).split()
+    if parents != [fork, master]:
+        raise ValueError("Expected a direct merge of current master into the version checkout")
+
+    # Check both the submitted resolution and GitHub's tested PR merge.
+    def tree(commit):
+        return run("git", "rev-parse", "--verify", commit + "^{tree}")
+
+    if tree(head["sha"]) != tree(fork) or tree("HEAD") != tree(base["sha"]):
+        raise ValueError("Release sync must not change any files")
+
+
 def check_topic_history(pr):
     # Version branches inherit release merges. Inspect only commits added by
     # the topic, excluding GitHub's synthetic pull request merge commit.
     if pr["base"]["ref"] == "master":
+        return
+    if (pr["base"]["ref"] == "v1.5.0"
+            and pr["head"].get("ref") == "fix/reconcile-v1.5.0"):
+        check_release_sync(pr)
         return
     commits = f'{pr["base"]["sha"]}..{pr["head"]["sha"]}'
     if run("git", "rev-list", "--merges", "--max-count=1", commits):

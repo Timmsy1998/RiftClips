@@ -3,10 +3,17 @@ use super::*;
 pub(super) fn contrast(ctx: &Context, enabled: bool) {
     ctx.style_mut(|style| {
         let visuals = &mut style.visuals;
+        for widget in [
+            &mut visuals.widgets.inactive,
+            &mut visuals.widgets.hovered,
+            &mut visuals.widgets.active,
+        ] {
+            widget.corner_radius = CornerRadius::same(5);
+        }
         visuals.widgets.inactive.bg_stroke = if enabled {
             Stroke::new(1.5_f32, WHITE)
         } else {
-            Stroke::new(1_f32, Color32::from_rgb(125, 133, 149))
+            Stroke::new(1_f32, Color32::from_rgb(66, 73, 86))
         };
         visuals.widgets.hovered.bg_stroke = if enabled {
             Stroke::new(2_f32, GREEN)

@@ -1,16 +1,8 @@
 use super::*;
 
-pub(super) fn titlebar(ctx: &Context, logo: &TextureHandle, engine: Engine) {
-    let source = match engine {
-        Engine::Obs => "OBS Replay Buffer",
-        Engine::Lightweight => "Lightweight Recorder",
-    };
-    let suffix = if cfg!(debug_assertions) {
-        "    ·    Development"
-    } else {
-        ""
-    };
-    window_bar(ctx, logo, &format!("{source}{suffix}"));
+pub(super) fn titlebar(ctx: &Context, logo: &TextureHandle) {
+    let version = concat!("v", env!("CARGO_PKG_VERSION"));
+    window_bar(ctx, logo, version);
 }
 
 pub(super) fn window_bar(ctx: &Context, logo: &TextureHandle, caption: &str) {

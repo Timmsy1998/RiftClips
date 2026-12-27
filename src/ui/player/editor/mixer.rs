@@ -67,12 +67,15 @@ impl Mixer {
         }
         ui.checkbox(&mut self.custom, "Mix to one stereo track");
         if !self.custom {
-            ui.small("Save all tracks separately.");
+            muted(ui, "Save all tracks separately.");
             return;
         }
-        ui.small("Preview plays the original. Levels apply on save.");
+        muted(ui, "Preview plays the original. Levels apply on save.");
         if self.levels.len() > 1 {
-            ui.small("RiftClips split audio uses 1 for the full mix, 2 for game, then added sources. Set 1 to zero to remix.");
+            muted(
+                ui,
+                "RiftClips split audio uses 1 for the full mix, 2 for game, then added sources. Set 1 to zero to remix.",
+            );
         }
         ui.spacing_mut().slider_width = (ui.available_width() - 340.).clamp(80., 260.);
         for (i, gain) in self.levels.iter_mut().enumerate() {

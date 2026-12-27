@@ -40,6 +40,42 @@ impl Editor {
         }
     }
 
+    pub(super) fn markers(&mut self, ui: &mut Ui, c: &mut Controls) {
+        if !c.duration.is_finite() || c.duration <= 0. {
+            return;
+        }
+        let events = self.events.get_or_insert_with(|| {
+            media::markers(&self.source.file, c.duration).unwrap_or_default()
+        });
+        if let Some(time) = timeline::draw(
+            ui,
+            self.studio.filtered(events, c.duration),
+            c,
+            &mut self.next_event,
+        ) {
+            c.position = time;
+            self.preview = false;
+        }
+    }
+
+    pub(super) fn height(&self, available: f32) -> f32 {
+        let markers = if self.events.as_ref().is_none_or(|e| !e.is_empty()) {
+            30.
+        } else {
+            0.
+        };
+        markers
+            + if self.expanded {
+                if self.studio.tab == 0 {
+                    250.
+                } else {
+                    (available * 0.4).clamp(240., 350.)
+                }
+            } else {
+                126.
+            }
+    }
+
     pub fn draw(&mut self, ui: &mut Ui, c: &mut Controls) {
         if !c.duration.is_finite() || c.duration <= 0. {
             return;
@@ -56,45 +92,29 @@ impl Editor {
             }
             self.preview = false;
         }
-        let events = self.events.get_or_insert_with(|| {
-            media::markers(&self.source.file, c.duration).unwrap_or_default()
-        });
-        if let Some(time) = timeline::draw(
-            ui,
-            self.studio.filtered(events, c.duration),
-            self.start,
-            end,
-            c,
-            &mut self.next_event,
-        ) {
-            c.position = time;
-            self.preview = false;
-        }
+        let events = self.events.as_deref().unwrap_or_default();
         let expanded = self.expanded;
         ui.horizontal(|ui| {
-            if ui
-                .button(format!("Start  {}", clock(self.start)))
-                .on_hover_text("Set start at playhead")
-                .clicked()
-            {
+            ui.spacing_mut().interact_size.y = 32.;
+            if Icon::MarkIn.button(ui, "Set start at playhead").clicked() {
                 self.start = c.position;
                 self.preview = false;
                 self.notice = "";
             }
-            if ui
-                .button(format!("End  {}", clock(end)))
-                .on_hover_text("Set end at playhead")
-                .clicked()
-            {
+            ui.label(
+                RichText::new(format!("{}  -  {}", clock(self.start), clock(end)))
+                    .monospace()
+                    .color(SOFT),
+            );
+            if Icon::MarkOut.button(ui, "Set end at playhead").clicked() {
                 self.end = Some(c.position);
                 self.preview = false;
                 self.notice = "";
             }
+            ui.visuals_mut().selection.bg_fill = Color32::from_rgb(54, 82, 49);
             if ui
-                .add(
-                    Button::new(RichText::new("Edit").color(if expanded { SIDE } else { WHITE }))
-                        .selected(expanded),
-                )
+                .selectable_label(expanded, "Edit")
+                .on_hover_text("Show or hide editing tools")
                 .clicked()
             {
                 self.expanded = !expanded;
@@ -102,50 +122,63 @@ impl Editor {
             }
             let end = self.end.unwrap_or(c.duration);
             let valid = (1.0..=21600.).contains(&(end - self.start));
-            if ui.add_enabled(valid, Button::new("Preview")).clicked() {
+            if ui
+                .add_enabled(valid, |ui: &mut Ui| {
+                    Icon::Preview.button(ui, "Preview selection")
+                })
+                .clicked()
+            {
                 self.preview = true;
                 c.position = self.start;
                 c.playing = true;
             }
-            if ui
-                .add_enabled(valid, Button::new("Save"))
-                .on_hover_text("Save as a new clip in this match")
-                .clicked()
-            {
-                self.notice = if self
-                    .source
-                    .queue
-                    .try_send(Work::Cut(
-                        self.source.file.clone(),
-                        self.source.settings.clone(),
-                        self.start,
-                        end,
-                        if self.mixer.custom {
-                            self.mixer.mix()
-                        } else {
-                            vec![]
-                        },
-                        media::Markers::selection(events, self.start, end),
-                    ))
-                    .is_ok()
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui
+                    .add_enabled(
+                        valid,
+                        Button::new(RichText::new("Save clip").color(SIDE))
+                            .fill(GREEN)
+                            .min_size(vec2(86., 32.)),
+                    )
+                    .on_hover_text("Save as a new clip in this match")
+                    .clicked()
                 {
-                    "Queued"
+                    self.notice = if self
+                        .source
+                        .queue
+                        .try_send(Work::Cut(
+                            self.source.file.clone(),
+                            self.source.settings.clone(),
+                            self.start,
+                            end,
+                            if self.mixer.custom {
+                                self.mixer.mix()
+                            } else {
+                                vec![]
+                            },
+                            media::Markers::selection(events, self.start, end),
+                        ))
+                        .is_ok()
+                    {
+                        "Queued"
+                    } else {
+                        "Busy"
+                    };
+                }
+                if !valid {
+                    ui.label("1 s–6 h");
+                } else if self.notice.is_empty() {
+                    muted(ui, format!("{:.1} s", end - self.start));
                 } else {
-                    "Busy"
-                };
-            }
-            if !valid {
-                ui.label("1 s–6 h");
-            } else if self.notice.is_empty() {
-                ui.label(format!("{:.1} s", end - self.start));
-            } else {
-                ui.label(self.notice);
-            }
+                    ui.label(self.notice);
+                }
+            });
         });
         if expanded {
             ui.separator();
             let studio = &mut self.studio;
             ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 22.;
                 for (i, label) in ["Trim", "Playback", "Audio", "Highlights"]
                     .iter()
                     .enumerate()
@@ -155,6 +188,7 @@ impl Editor {
                     }
                 }
             });
+            ui.add_space(4.);
             ScrollArea::vertical()
                 .id_salt(studio.tab)
                 .auto_shrink([false, false])
@@ -260,6 +294,8 @@ fn expanded_mixer_fits_minimum_transport() {
     });
     for i in 0..8 {
         edit.studio.tab = i / 2;
+        let height = edit.height(380.);
+        assert!(height <= 280.);
         let _ = ctx.run(
             RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(540., 380.))),
@@ -267,13 +303,14 @@ fn expanded_mixer_fits_minimum_transport() {
             },
             |ctx| {
                 let panel = TopBottomPanel::bottom("transport")
-                    .exact_height(280.)
+                    .exact_height(height)
                     .frame(Frame::new().inner_margin(Margin::symmetric(18, 8)))
                     .show(ctx, |ui| {
+                        edit.markers(ui, &mut c);
                         c.draw(ui, false, &mut None);
                         edit.draw(ui, &mut c);
                     });
-                assert_eq!(panel.response.rect.min, pos2(0., 100.));
+                assert_eq!(panel.response.rect.min, pos2(0., 380. - height));
                 assert_eq!(panel.response.rect.max, pos2(540., 380.));
             },
         );

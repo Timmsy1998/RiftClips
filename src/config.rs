@@ -42,6 +42,7 @@ pub struct Settings {
     pub limit_gb: u32,
     pub auto_clean: bool,
     pub cap: u32,
+    pub separate_audio: bool,
     pub audio_sources: Vec<crate::audio::Source>,
     pub rules: std::collections::BTreeMap<String, Rule>,
 }
@@ -99,6 +100,7 @@ impl Default for Settings {
             limit_gb: 0,
             auto_clean: false,
             cap: 10,
+            separate_audio: false,
             audio_sources: vec![],
             rules: defaults(),
         }

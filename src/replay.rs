@@ -667,6 +667,12 @@ mod tests {
                 "lavfi",
                 "-i",
                 "sine=frequency=440:sample_rate=48000",
+                "-map",
+                "0:v",
+                "-map",
+                "1:a",
+                "-map",
+                "1:a",
                 "-c:a",
                 "aac",
                 "-t",
@@ -705,10 +711,16 @@ mod tests {
         let full = crate::media::finish_match(&settings, &raw, &folder, &title).unwrap();
         assert!(!raw.exists());
         assert!(crate::media::thumbnail(&s, &full).is_ok());
-        let edit = crate::media::cut(&s, &full, 0.25, 1.5).unwrap();
+        let edit = crate::media::cut(&s, &full, 0.25, 1.5, &[]).unwrap();
+        assert_eq!(crate::media::tracks(&s, &edit).unwrap(), 2);
+        for (levels, n) in [([0, 0], 0), ([100, 50], 1), ([0, 150], 1)] {
+            let output = crate::media::cut(&s, &full, 0., 6., &levels).unwrap();
+            assert_eq!(crate::media::tracks(&s, &output).unwrap(), n);
+        }
+        assert!(crate::media::cut(&s, &full, 0., 1., &[201]).is_err());
         assert_ne!(edit, full);
         assert!(full.exists() && crate::media::thumbnail(&s, &edit).is_ok());
-        assert_ne!(edit, crate::media::cut(&s, &full, 0.25, 1.5).unwrap());
+        assert_ne!(edit, crate::media::cut(&s, &full, 0.25, 1.5, &[]).unwrap());
         let mut ring = ring.into_inner().unwrap();
         assert_eq!(ring.groups.len(), 3);
         ring.groups.pop_front();

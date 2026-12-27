@@ -29,7 +29,8 @@ pub enum Work {
     Summary(PathBuf, String, crate::events::Summary),
     Trim(Source, Job, Settings),
     Export(PathBuf, Settings),
-    Cut(PathBuf, Settings, f64, f64),
+    Probe(PathBuf, Settings, mpsc::Sender<Option<usize>>),
+    Cut(PathBuf, Settings, f64, f64, Vec<u16>),
     Match {
         timeline: media::Timeline,
         raw: PathBuf,
@@ -105,8 +106,12 @@ fn process(job: Work, ui: &Ui) -> Result<()> {
             root
         }
         Work::Scan(root) => root,
-        Work::Cut(file, s, start, end) => {
-            media::cut(&s, &file, start, end)
+        Work::Probe(file, s, reply) => {
+            let _ = reply.send(media::tracks(&s, &file).ok());
+            return Ok(());
+        }
+        Work::Cut(file, s, start, end, levels) => {
+            media::cut(&s, &file, start, end, &levels)
                 .context("Cannot save selection. Check the recording and FFmpeg.")?;
             let _ = ui.send(Update::Notice("Selection saved to Clips".into()));
             s.library

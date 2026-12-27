@@ -13,8 +13,9 @@ use std::{
 use tempfile::NamedTempFile;
 
 mod removal;
-pub use removal::Removal;
+pub use removal::{Removal, plan};
 pub struct Clip {
+    pub protection: Option<String>,
     modified: Option<std::time::SystemTime>,
     pub details: crate::catalog::Details,
     pub file: PathBuf,
@@ -27,6 +28,9 @@ pub struct Clip {
     pub summary: Option<crate::events::Summary>,
 }
 impl Clip {
+    pub fn favourite(&self) -> bool {
+        matches!(self.protection.as_deref(), Some("star" | "saved"))
+    }
     pub fn is_match(&self) -> bool {
         let Some((stamp, label)) = self.title.split_once(" - ") else {
             return false;
@@ -77,6 +81,7 @@ pub fn scan(root: &Path) -> Result<Vec<Clip>> {
             .to_string_lossy()
             .into_owned();
         clips.push(Clip {
+            protection: annotation::protection(p, &e.metadata()?).ok(),
             modified: e.metadata()?.modified().ok(),
             details: crate::catalog::Details::parse(&group, &title),
             group,

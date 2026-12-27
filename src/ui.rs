@@ -213,6 +213,8 @@ pub struct App {
     filter: usize,
     reverse: bool,
     player: Option<player::Player>,
+    favourites: bool,
+    cleanup: Vec<media::Removal>,
     removal: Option<media::Removal>,
     thumbs: Thumbs,
     loading: bool,
@@ -273,6 +275,8 @@ impl App {
             filter: 0,
             reverse: false,
             player: None,
+            favourites: false,
+            cleanup: vec![],
             removal: None,
             thumbs: Thumbs::new(),
             loading: false,
@@ -721,6 +725,43 @@ impl App {
                 ui.end_row();
             }
         });
+        ui.horizontal_wrapped(|ui| {
+            let bytes = self.clips.iter().map(|c| c.bytes).sum::<u64>();
+            ui.label(format!("Library {:.1} GB", bytes as f64 / 1e9));
+            ui.label("Limit");
+            ui.add(
+                DragValue::new(&mut self.draft.limit_gb)
+                    .range(0..=100000)
+                    .suffix(" GB"),
+            );
+            let limit = u64::from(self.draft.limit_gb) * 1_000_000_000;
+            if limit == 0 {
+                self.draft.auto_clean = false;
+                ui.label("Unlimited");
+            } else if bytes > limit
+                && ui
+                    .add_enabled(
+                        self.player.is_none() && self.draft.library == self.settings.library,
+                        Button::new("Review cleanup"),
+                    )
+                    .clicked()
+            {
+                self.cleanup = media::plan(&self.settings.library, &self.clips, limit, None);
+                if self.cleanup.is_empty() {
+                    self.notice = "No eligible recordings. Check favourites and exports.".into();
+                }
+            }
+        });
+        if self.draft.limit_gb > 0 {
+            ui.checkbox(
+                &mut self.draft.auto_clean,
+                "Automatically delete oldest non-favourites after recording",
+            );
+            muted(
+                ui,
+                "Permanent deletion. Automatic cleanup only removes new RiftClips recordings. Favourites and Discord exports count toward the limit but are kept.",
+            );
+        }
     }
     fn sharing(&mut self, ui: &mut Ui, obs: bool) {
         muted(
@@ -896,6 +937,48 @@ impl App {
             self.save();
         }
     }
+    fn confirm_cleanup(&mut self, ctx: &Context) {
+        if self.cleanup.is_empty() {
+            return;
+        }
+        let mut delete = false;
+        let mut cancel = false;
+        let modal = Modal::new(Id::new("cleanup")).show(ctx, |ui| {
+            ui.set_width(440.);
+            let bytes = self.cleanup.iter().map(|c| c.bytes).sum::<u64>();
+            ui.heading(format!(
+                "Delete {} videos ({:.2} GB)?",
+                self.cleanup.len(),
+                bytes as f64 / 1e9
+            ));
+            ui.label("Review all videos, including imports. Deletion skips the Recycle Bin.");
+            ScrollArea::vertical().max_height(240.).show(ui, |ui| {
+                for c in &self.cleanup {
+                    ui.label(c.file.display().to_string());
+                }
+            });
+            ui.horizontal(|ui| {
+                cancel = ui.button("Cancel").clicked();
+                delete = ui
+                    .button(RichText::new("Delete permanently").color(Color32::LIGHT_RED))
+                    .clicked();
+            });
+        });
+        if delete {
+            let job = Work::Cleanup(
+                self.settings.library.clone(),
+                std::mem::take(&mut self.cleanup),
+            );
+            self.notice = if self.workers.as_ref().unwrap().media.try_send(job).is_ok() {
+                "Cleaning library..."
+            } else {
+                "Queue busy. Videos kept."
+            }
+            .into();
+        } else if cancel || modal.should_close() {
+            self.cleanup.clear();
+        }
+    }
     fn confirm_removal(&mut self, ctx: &Context) {
         let Some(request) = self.removal.as_ref() else {
             return;
@@ -939,6 +1022,7 @@ impl App {
     fn gallery(&mut self, ui: &mut Ui) {
         let matches = self.page == Page::Matches;
         ui.horizontal_wrapped(|ui| {
+            ui.toggle_value(&mut self.favourites, "Favourites");
             let search = ui
                 .add(
                     TextEdit::singleline(&mut self.search[usize::from(matches)])
@@ -949,10 +1033,13 @@ impl App {
             if ui.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::F)) {
                 search.request_focus();
             }
-            if (!self.search[usize::from(matches)].is_empty() || (!matches && self.filter != 0))
+            if (self.favourites
+                || !self.search[usize::from(matches)].is_empty()
+                || (!matches && self.filter != 0))
                 && (ui.button("Clear").clicked()
                     || (search.lost_focus() && ui.input(|i| i.key_pressed(Key::Escape))))
             {
+                self.favourites = false;
                 self.search[usize::from(matches)].clear();
                 if !matches {
                     self.filter = 0;
@@ -992,6 +1079,7 @@ impl App {
             .iter()
             .filter(|c| {
                 !c.export
+                    && (!self.favourites || c.favourite())
                     && c.is_match() == matches
                     && event.as_ref().is_none_or(|name| c.title.contains(name))
                     && (query.is_empty()
@@ -1012,9 +1100,10 @@ impl App {
                     ui.spinner();
                     return;
                 }
-                if !query.is_empty() || (!matches && self.filter != 0) {
+                if self.favourites || !query.is_empty() || (!matches && self.filter != 0) {
                     ui.heading("No matches found");
                     if ui.button("Clear filters").clicked() {
+                        self.favourites = false;
                         self.search[usize::from(matches)].clear();
                         if !matches {
                             self.filter = 0;
@@ -1134,10 +1223,25 @@ impl App {
                         }
                         let mut play = false;
                         let mut share = false;
+                        let mut favourite = false;
                         let mut remove = false;
                         let mut folder = false;
                         let mut menu = |ui: &mut Ui| {
                             ui.set_min_width(158.);
+                            if ui
+                                .add_enabled(
+                                    clip.protection.is_some() && clip.name.is_some(),
+                                    Button::new(if clip.favourite() {
+                                        "Remove favourite"
+                                    } else {
+                                        "Add favourite"
+                                    }),
+                                )
+                                .clicked()
+                            {
+                                favourite = true;
+                                ui.close();
+                            }
                             if ui.button("Play").clicked() {
                                 play = true;
                                 ui.close();
@@ -1183,7 +1287,15 @@ impl App {
                                     } else {
                                         format!("{:.1} MB", clip.bytes as f64 / 1e6)
                                     };
-                                    format!("{}    {size}", d.captured)
+                                    format!(
+                                        "{}    {size}{}",
+                                        d.captured,
+                                        if clip.favourite() {
+                                            "    Favourite"
+                                        } else {
+                                            ""
+                                        }
+                                    )
                                 };
                                 ui.add(
                                     Label::new(RichText::new(&info).size(13.).color(SOFT))
@@ -1239,6 +1351,23 @@ impl App {
                                     d.headline.clone(),
                                 ));
                             }
+                        }
+                        if favourite
+                            && let (Some((path, _)), Some(old)) = (&clip.name, &clip.protection)
+                            && self
+                                .workers
+                                .as_ref()
+                                .unwrap()
+                                .media
+                                .try_send(Work::Favourite(
+                                    self.settings.library.clone(),
+                                    clip.file.clone(),
+                                    path.clone(),
+                                    old.clone(),
+                                ))
+                                .is_err()
+                        {
+                            self.notice = "Queue busy. Favourite unchanged.".into();
                         }
                         if remove {
                             if self.player.is_some() {
@@ -1366,6 +1495,7 @@ impl eframe::App for App {
                 }
             });
         self.confirm_removal(ctx);
+        self.confirm_cleanup(ctx);
     }
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
         self.workers.take().unwrap().shutdown();

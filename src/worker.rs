@@ -37,6 +37,8 @@ pub enum Work {
         title: String,
         settings: Settings,
     },
+    Favourite(PathBuf, PathBuf, PathBuf, String),
+    Cleanup(PathBuf, Vec<media::Removal>),
     Remove(media::Removal),
     Scan(PathBuf),
 }
@@ -95,8 +97,37 @@ impl Workers {
     }
 }
 type Ui = mpsc::Sender<Update>;
+fn cleanup(items: Vec<media::Removal>, ui: &Ui) {
+    let total = items.len();
+    if total == 0 {
+        return;
+    }
+    let mut removed = 0;
+    for item in items {
+        if item.execute().is_err() {
+            break;
+        }
+        removed += 1;
+    }
+    let msg = if removed == total {
+        format!("Deleted {total} recordings")
+    } else {
+        format!("Cleanup stopped after {removed} of {total}. Check locked or changed files.")
+    };
+    let _ = ui.send(Update::Notice(msg));
+}
 fn process(job: Work, ui: &Ui) -> Result<()> {
+    let mut saved = None;
     let root = match job {
+        Work::Favourite(root, file, path, old) => {
+            media::annotation::toggle(&file, &path, &old)
+                .context("Cannot update favourite. Refresh the library.")?;
+            root
+        }
+        Work::Cleanup(root, items) => {
+            cleanup(items, ui);
+            root
+        }
         Work::Remove(request) => {
             let root = request
                 .execute()
@@ -125,6 +156,7 @@ fn process(job: Work, ui: &Ui) -> Result<()> {
                 "Full match saved"
             };
             let _ = ui.send(Update::Notice(msg.into()));
+            saved = Some((path, settings.limit_gb, settings.auto_clean));
             settings.library
         }
         Work::Summary(root, folder, summary) => {
@@ -146,6 +178,7 @@ fn process(job: Work, ui: &Ui) -> Result<()> {
             {
                 let _ = ui.send(Update::Notice(e.to_string()));
             }
+            saved = Some((clip, s.limit_gb, s.auto_clean));
             s.library
         }
         Work::Export(src, s) => {
@@ -162,6 +195,27 @@ fn process(job: Work, ui: &Ui) -> Result<()> {
             s.library
         }
     };
+    if let Some((path, limit, enabled)) = saved {
+        if media::annotation::register(&path).is_err() {
+            let _ = ui.send(Update::Notice(
+                "Saved video excluded from automatic cleanup".into(),
+            ));
+        } else if enabled
+            && limit > 0
+            && Settings::load()
+                .is_ok_and(|s| s.library == root && s.auto_clean && s.limit_gb == limit)
+        {
+            cleanup(
+                media::plan(
+                    &root,
+                    &media::scan(&root)?,
+                    u64::from(limit) * 1_000_000_000,
+                    Some(&path),
+                ),
+                ui,
+            );
+        }
+    }
     let _ = ui.send(Update::Library(media::scan(&root)?));
     Ok(())
 }

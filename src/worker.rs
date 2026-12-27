@@ -4,6 +4,7 @@ use crate::{
     league, media,
     obs::Obs,
     replay::{Recorder, Snapshot},
+    tft,
 };
 use anyhow::{Context, Result};
 use std::{
@@ -14,7 +15,7 @@ use std::{
 };
 
 pub enum Task {
-    Configure(Settings),
+    Configure(Box<Settings>),
     Test,
     Check,
     SetupObs,
@@ -29,7 +30,8 @@ pub enum Work {
     Summary(PathBuf, String, crate::events::Summary),
     Trim(Source, Job, Settings),
     Export(PathBuf, Settings),
-    Cut(PathBuf, Settings, f64, f64),
+    Probe(PathBuf, Settings, mpsc::Sender<Option<usize>>),
+    Cut(PathBuf, Settings, f64, f64, Vec<u16>),
     Match {
         timeline: media::Timeline,
         raw: PathBuf,
@@ -37,12 +39,16 @@ pub enum Work {
         title: String,
         settings: Settings,
     },
+    Favourite(PathBuf, PathBuf, PathBuf, String),
+    Cleanup(PathBuf, Vec<media::Removal>),
     Remove(media::Removal),
     Scan(PathBuf),
 }
 pub enum Update {
     Notice(String),
     State(String),
+    Session(String),
+    Points(String),
     Library(Vec<media::Clip>),
     Rank(String),
     Overlay(bool),
@@ -95,8 +101,37 @@ impl Workers {
     }
 }
 type Ui = mpsc::Sender<Update>;
+fn cleanup(items: Vec<media::Removal>, ui: &Ui) {
+    let total = items.len();
+    if total == 0 {
+        return;
+    }
+    let mut removed = 0;
+    for item in items {
+        if item.execute().is_err() {
+            break;
+        }
+        removed += 1;
+    }
+    let msg = if removed == total {
+        format!("Deleted {total} recordings")
+    } else {
+        format!("Cleanup stopped after {removed} of {total}. Check locked or changed files.")
+    };
+    let _ = ui.send(Update::Notice(msg));
+}
 fn process(job: Work, ui: &Ui) -> Result<()> {
+    let mut saved = None;
     let root = match job {
+        Work::Favourite(root, file, path, old) => {
+            media::annotation::toggle(&file, &path, &old)
+                .context("Cannot update favourite. Refresh the library.")?;
+            root
+        }
+        Work::Cleanup(root, items) => {
+            cleanup(items, ui);
+            root
+        }
         Work::Remove(request) => {
             let root = request
                 .execute()
@@ -105,8 +140,12 @@ fn process(job: Work, ui: &Ui) -> Result<()> {
             root
         }
         Work::Scan(root) => root,
-        Work::Cut(file, s, start, end) => {
-            media::cut(&s, &file, start, end)
+        Work::Probe(file, s, reply) => {
+            let _ = reply.send(media::tracks(&s, &file).ok());
+            return Ok(());
+        }
+        Work::Cut(file, s, start, end, levels) => {
+            media::cut(&s, &file, start, end, &levels)
                 .context("Cannot save selection. Check the recording and FFmpeg.")?;
             let _ = ui.send(Update::Notice("Selection saved to Clips".into()));
             s.library
@@ -125,6 +164,7 @@ fn process(job: Work, ui: &Ui) -> Result<()> {
                 "Full match saved"
             };
             let _ = ui.send(Update::Notice(msg.into()));
+            saved = Some((path, settings.limit_gb, settings.auto_clean));
             settings.library
         }
         Work::Summary(root, folder, summary) => {
@@ -146,6 +186,7 @@ fn process(job: Work, ui: &Ui) -> Result<()> {
             {
                 let _ = ui.send(Update::Notice(e.to_string()));
             }
+            saved = Some((clip, s.limit_gb, s.auto_clean));
             s.library
         }
         Work::Export(src, s) => {
@@ -162,6 +203,25 @@ fn process(job: Work, ui: &Ui) -> Result<()> {
             s.library
         }
     };
+    if let Some((path, limit, enabled)) = saved {
+        if media::annotation::register(&path).is_err() {
+            let _ = ui.send(Update::Notice(
+                "Saved video excluded from automatic cleanup".into(),
+            ));
+        } else if enabled
+            && limit > 0
+            && Settings::load()
+                .is_ok_and(|s| s.library == root && s.auto_clean && s.limit_gb == limit)
+        {
+            let clips = media::scan(&root)?;
+            let items = media::plan(&root, &clips, u64::from(limit) * 1_000_000_000, Some(&path));
+            if items.is_empty() {
+                let _ = ui.send(Update::Library(clips));
+                return Ok(());
+            }
+            cleanup(items, ui);
+        }
+    }
     let _ = ui.send(Update::Library(media::scan(&root)?));
     Ok(())
 }
@@ -172,25 +232,45 @@ fn configure_rank(
     s: &Settings,
     tx: &SyncSender<RankConfig>,
 ) -> Result<Option<std::sync::Arc<tempfile::TempDir>>> {
-    let dir = if s.rank && s.engine != Engine::Obs {
+    let mut settings = s.clone();
+    if s.other_game() {
+        settings.rank = false;
+    }
+    let dir = if settings.rank && s.engine != Engine::Obs {
         let dir = tempfile::tempdir()?;
         crate::overlay::card::publish(&dir.path().join("rank.png"), &serde_json::Value::Null)?;
         Some(std::sync::Arc::new(dir))
     } else {
         None
     };
-    tx.send((s.clone(), dir.clone()))?;
+    tx.send((settings, dir.clone()))?;
     Ok(dir)
 }
 
 fn rank_loop(rx: Receiver<RankConfig>, ui: Ui) {
     let Ok(http) = league::client() else { return };
     let mut last = None;
+    let mut points = crate::rank::Points::default();
+    let mut previous_points = String::new();
     let mut feed = crate::rank::Feed::default();
     let mut server = None;
     let mut rendered = None;
     if let Ok((mut s, mut dir)) = rx.recv() {
         loop {
+            let poll_lp = s.track_lp && !s.other_game();
+            let change = if poll_lp {
+                points.read(|path| league::lcu(&http, &s, path).unwrap_or_default())
+            } else {
+                // Preserve the session baseline when temporarily switching games.
+                if !s.track_lp {
+                    points = crate::rank::Points::default();
+                }
+                String::new()
+            };
+            if previous_points != change {
+                let _ = ui.send(Update::Points(change.clone()));
+                previous_points = change;
+            }
             let text = if s.rank {
                 if server.is_none() {
                     match crate::overlay::Server::start(17846) {
@@ -217,7 +297,7 @@ fn rank_loop(rx: Receiver<RankConfig>, ui: Ui) {
                         if pending.is_some() {
                             return serde_json::Value::Null;
                         }
-                        league::lcu(&http, &s, path).unwrap_or_default()
+                        league::rank_data(&http, &s, path).unwrap_or_default()
                     },
                     s.rank_avg,
                 );
@@ -260,7 +340,12 @@ fn rank_loop(rx: Receiver<RankConfig>, ui: Ui) {
                     let _ = ui.send(Update::Notice("Cannot write rank.txt".into()));
                 }
             }
-            match rx.recv_timeout(Duration::from_secs(10)) {
+            let next = if s.rank || poll_lp {
+                rx.recv_timeout(Duration::from_secs(10))
+            } else {
+                rx.recv().map_err(|_| mpsc::RecvTimeoutError::Disconnected)
+            };
+            match next {
                 Ok(new) => (s, dir) = new,
                 Err(mpsc::RecvTimeoutError::Timeout) => continue,
                 Err(_) => {
@@ -294,6 +379,38 @@ struct TestRequest {
     folder: Option<String>,
 }
 
+fn queue_clip(work: &SyncSender<Work>, s: &Settings, job: Job, data: Snapshot) -> Result<()> {
+    work.try_send(Work::Trim(Source::Game(data), job, s.clone()))
+        .map_err(|_| anyhow::anyhow!("Media queue full"))
+}
+
+fn save_tft(
+    outcome: tft::Outcome,
+    tracker: &mut Tracker,
+    rec: &mut Recorder,
+    result: &mut Option<tft::Pending>,
+    work: &SyncSender<Work>,
+    s: &Settings,
+    closing: bool,
+) -> Result<()> {
+    let job = tracker.highlight(match outcome {
+        tft::Outcome::Banner(name) => name,
+        _ => "TFT match end",
+    });
+    // Only a new live event still needs post-roll. OCR already waited five seconds.
+    if outcome == tft::Outcome::Live && !closing {
+        tracker.pending.push(job);
+        return Ok(());
+    }
+    let data = rec.snapshot(job.length)?;
+    if let tft::Outcome::Check(id, fallback) = outcome {
+        anyhow::ensure!(result.is_none(), "Waiting for previous TFT result");
+        *result = Some(tft::Pending::new(id, fallback, job, data));
+        return Ok(());
+    }
+    queue_clip(work, s, job, data)
+}
+
 fn game_capture(
     badge: Option<&tempfile::TempDir>,
     recorder: &mut Option<Recorder>,
@@ -317,6 +434,19 @@ fn game_capture(
             ui,
         )?),
     };
+    if let Some(detector) = &rec.detector {
+        for event in detector.events.try_iter() {
+            if !s.tft_events() || tracker.tft.banner(event, Instant::now()) {
+                tracker.banner(event);
+            }
+        }
+        if detector.stopped() {
+            rec.detector = None;
+            let _ = ui.send(Update::Notice(
+                "OCR stopped. Check Windows English OCR and FFmpeg.".into(),
+            ));
+        }
+    }
     rec.mark(&mut tracker.markers);
     let status = rec.ready();
     if matches!(status, Ok(false)) {
@@ -342,10 +472,9 @@ fn game_capture(
         .position(|j| status.is_err() || j.due <= Instant::now())
     {
         let job = tracker.pending.remove(i);
-        let result = rec.snapshot(job.length).and_then(|data| {
-            work.try_send(Work::Trim(Source::Game(data), job, s.clone()))
-                .map_err(|_| anyhow::anyhow!("Media queue full"))
-        });
+        let result = rec
+            .snapshot(job.length)
+            .and_then(|data| queue_clip(work, s, job, data));
         if let Err(err) = result {
             let _ = ui.send(Update::Notice(format!("Save failed. {err}")));
         }
@@ -362,7 +491,11 @@ fn capture(
 ) -> Result<()> {
     let http = league::client()?;
     let mut tracker = Tracker::default();
-    let finish = |tracker: &mut Tracker, s: &Settings| {
+    let mut session = crate::events::Session::default();
+    let mut finish = |tracker: &mut Tracker, s: &Settings| {
+        if let Some(label) = tracker.summary.and_then(|game| session.add(game)) {
+            let _ = ui.send(Update::Session(label));
+        }
         if let Some(summary) = tracker.summary.take()
             && work
                 .try_send(Work::Summary(
@@ -379,6 +512,7 @@ fn capture(
     };
     let mut owned = None;
     let mut recorder = None;
+    let mut result = None;
     let mut retry = Instant::now();
     let mut ready = false;
     let mut checked = Instant::now();
@@ -386,6 +520,7 @@ fn capture(
     let mut launched = false;
     let mut test = None;
     let mut previous = String::new();
+    let mut presence = crate::audio::Presence::default();
     let mut badge = configure_rank(&s, &rank)?;
     loop {
         match rx.recv_timeout(Duration::from_millis(750)) {
@@ -393,6 +528,7 @@ fn capture(
             Ok(Task::Configure(next)) => {
                 stop(&mut owned, ui);
                 recorder = None;
+                result = None;
                 retry = Instant::now();
                 finish(&mut tracker, &s);
                 tracker = Tracker::default();
@@ -400,7 +536,7 @@ fn capture(
                 launched = false;
                 ready = false;
                 test = None;
-                s = next;
+                s = *next;
                 badge = configure_rank(&s, &rank)?;
             }
             Ok(task @ (Task::SetupObs | Task::AddRank)) => {
@@ -445,10 +581,27 @@ fn capture(
             Err(mpsc::RecvTimeoutError::Timeout) => {}
         }
         let now = Instant::now();
-        let live = league::live(&http).ok();
-        let champ = live
-            .as_ref()
-            .and_then(|v| tracker.update(v, &s, now, || league::queue(&http, &s).ok()));
+        if let Some((job, data)) = tft::Pending::resolve(&mut result, &http, &s, now)
+            && queue_clip(&work, &s, job, data).is_err()
+        {
+            let _ = ui.send(Update::Notice(
+                "Media queue full. TFT highlight could not be saved.".into(),
+            ));
+        }
+        let other = s.other_game();
+        let live = if other {
+            None
+        } else {
+            league::live(&http).ok()
+        };
+        let champ = if other {
+            ((s.record_match() || s.events_enabled() || test.is_some())
+                && presence.available(s.game))
+            .then(|| tracker.window(s.game.label()))
+        } else {
+            live.as_ref()
+                .and_then(|v| tracker.update(v, &s, now, || league::queue(&http, &s).ok()))
+        };
         if champ.is_none()
             && let Some(request) = &mut test
             && request.folder.is_none()
@@ -474,7 +627,11 @@ fn capture(
             finish(&mut tracker, &s);
             tracker = Tracker::default();
         }
-        let active = (playing && (s.record_match() || s.events_enabled()))
+        if s.tft_events() && champ.is_some() {
+            tracker.tft.poll(&http, &s, now);
+        }
+        let automatic = s.events_enabled() && !tracker.tft.other_mode();
+        let active = (playing && (s.record_match() || automatic))
             || test.is_some()
             || !tracker.pending.is_empty();
         let state = if active && s.engine != Engine::Obs {
@@ -497,6 +654,15 @@ fn capture(
                 &s,
                 ui,
             );
+            let closing = champ.is_none() || status.is_err();
+            if s.tft_events()
+                && let Some(rec) = recorder.as_mut()
+                && let Some(outcome) = tracker.tft.outcome(closing, Instant::now())
+                && let Err(err) =
+                    save_tft(outcome, &mut tracker, rec, &mut result, &work, &s, closing)
+            {
+                let _ = ui.send(Update::Notice(format!("Save failed. {err}")));
+            }
             match status {
                 Ok(true) => format!("{}  /  Buffer active", champ.as_deref().unwrap_or("Game")),
                 Ok(false) => "Starting game capture".into(),
@@ -583,12 +749,15 @@ fn capture(
             recorder = None;
             ready = false;
             launched = false;
-            if s.events_enabled() || s.record_match() {
-                "Waiting for League"
+            if tracker.tft.other_mode() {
+                "Waiting for TFT. A different League mode is running.".into()
+            } else if other && (s.events_enabled() || s.record_match()) {
+                format!("Waiting for {}", s.game.label())
+            } else if s.events_enabled() || s.record_match() {
+                "Waiting for League".to_owned()
             } else {
-                "No events selected"
+                "No events selected".into()
             }
-            .into()
         };
         if previous != state {
             let _ = ui.send(Update::State(state.clone()));

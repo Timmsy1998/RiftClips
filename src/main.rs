@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod audio;
+mod banners;
 mod catalog;
 mod config;
 mod development;
@@ -10,6 +11,7 @@ mod obs;
 mod overlay;
 mod rank;
 mod replay;
+mod tft;
 mod ui;
 mod updater;
 mod worker;

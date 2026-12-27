@@ -26,8 +26,32 @@ fn json(req: RequestBuilder) -> Result<Value> {
     response.take(4 * 1024 * 1024).read_to_end(&mut buf)?;
     Ok(serde_json::from_slice(&buf)?)
 }
+pub fn game_stats(http: &Client) -> Result<Value> {
+    json(
+        http.get("https://127.0.0.1:2999/liveclientdata/gamestats")
+            .timeout(Duration::from_millis(400)),
+    )
+}
+
+pub fn game_events(http: &Client, start: u64) -> Result<Value> {
+    json(
+        http.get("https://127.0.0.1:2999/liveclientdata/eventdata")
+            .query(&[("eventID", start)])
+            .timeout(Duration::from_millis(400)),
+    )
+}
+
 pub fn live(http: &Client) -> Result<Value> {
     json(http.get("https://127.0.0.1:2999/liveclientdata/allgamedata"))
+}
+
+pub fn rank_data(http: &Client, s: &Settings, path: &str) -> Result<Value> {
+    match path {
+        "/liveclientdata/playerlist" => {
+            json(http.get("https://127.0.0.1:2999/liveclientdata/playerlist"))
+        }
+        _ => lcu(http, s, path),
+    }
 }
 
 pub(crate) fn lcu(http: &Client, s: &Settings, path: &str) -> Result<Value> {

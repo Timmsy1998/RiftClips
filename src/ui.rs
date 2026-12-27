@@ -200,6 +200,8 @@ pub struct App {
     password: String,
     state: String,
     notice: String,
+    session: String,
+    points: String,
     rank: String,
     overlay_ready: bool,
     logo: TextureHandle,
@@ -213,6 +215,8 @@ pub struct App {
     filter: usize,
     reverse: bool,
     player: Option<player::Player>,
+    favourites: bool,
+    cleanup: Vec<media::Removal>,
     removal: Option<media::Removal>,
     thumbs: Thumbs,
     loading: bool,
@@ -260,6 +264,8 @@ impl App {
             } else {
                 String::new()
             },
+            session: String::new(),
+            points: String::new(),
             rank: String::new(),
             overlay_ready: false,
             logo,
@@ -273,6 +279,8 @@ impl App {
             filter: 0,
             reverse: false,
             player: None,
+            favourites: false,
+            cleanup: vec![],
             removal: None,
             thumbs: Thumbs::new(),
             loading: false,
@@ -309,7 +317,10 @@ impl App {
         self.setup = None;
         self.password = String::new();
         self.settings = self.draft.clone();
-        self.command(Task::Configure(self.settings.clone()), "Settings saved");
+        self.command(
+            Task::Configure(Box::new(self.settings.clone())),
+            "Settings saved",
+        );
         self.thumbs.cache.clear();
         self.refresh();
     }
@@ -517,6 +528,19 @@ impl App {
                 refresh = true;
             }
         });
+        ui.add_enabled(
+            !sources.is_empty(),
+            Checkbox::new(
+                &mut self.draft.separate_audio,
+                "Keep separate tracks for editing",
+            ),
+        );
+        if !sources.is_empty() && self.draft.separate_audio {
+            muted(
+                ui,
+                "Track 1 is the full mix, track 2 is game audio, then one per source in order. Discord copies use the full mix.",
+            );
+        }
         if self.source_picker_open {
             self.source_picker_open = source_picker::show(
                 ui.ctx(),
@@ -596,10 +620,30 @@ impl App {
     fn recording_options(&mut self, ui: &mut Ui) {
         let obs = self.draft.engine == Engine::Obs;
         if !obs {
-            muted(
-                ui,
-                "League game window only   ·   Game audio   ·   Automatic AMD or NVIDIA H.264",
-            );
+            use crate::banners::Game;
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Game");
+                for game in [Game::League, Game::Tft, Game::Valorant, Game::Siege] {
+                    ui.selectable_value(&mut self.draft.game, game, game.label());
+                }
+            });
+            if self.draft.other_game() {
+                muted(
+                    ui,
+                    "Experimental · Captures the selected window including menus.",
+                );
+                if self.draft.game == Game::Tft {
+                    muted(
+                        ui,
+                        "TFT shares the League game window. Switch back before playing League.",
+                    );
+                }
+            } else {
+                muted(
+                    ui,
+                    "League game window only   ·   Game audio   ·   Automatic AMD or NVIDIA H.264",
+                );
+            }
         }
         ui.horizontal_wrapped(|ui| {
             if !obs {
@@ -607,7 +651,7 @@ impl App {
                     .on_hover_text(
                         "Use only when Windows HDR is on and automatic detection fails.",
                     );
-                ui.checkbox(&mut self.draft.full_match, "Record full matches");
+                let label=if self.draft.other_game(){"Record whole window session"}else{"Record full matches"};ui.checkbox(&mut self.draft.full_match,label);
                 if self.draft.full_match {
                     ui.checkbox(&mut self.draft.match_clips, "Save event clips too");
                 }
@@ -721,6 +765,43 @@ impl App {
                 ui.end_row();
             }
         });
+        ui.horizontal_wrapped(|ui| {
+            let bytes = self.clips.iter().map(|c| c.bytes).sum::<u64>();
+            ui.label(format!("Library {:.1} GB", bytes as f64 / 1e9));
+            ui.label("Limit");
+            ui.add(
+                DragValue::new(&mut self.draft.limit_gb)
+                    .range(0..=100000)
+                    .suffix(" GB"),
+            );
+            let limit = u64::from(self.draft.limit_gb) * 1_000_000_000;
+            if limit == 0 {
+                self.draft.auto_clean = false;
+                ui.label("Unlimited");
+            } else if bytes > limit
+                && ui
+                    .add_enabled(
+                        self.player.is_none() && self.draft.library == self.settings.library,
+                        Button::new("Review cleanup"),
+                    )
+                    .clicked()
+            {
+                self.cleanup = media::plan(&self.settings.library, &self.clips, limit, None);
+                if self.cleanup.is_empty() {
+                    self.notice = "No eligible recordings. Check favourites and exports.".into();
+                }
+            }
+        });
+        if self.draft.limit_gb > 0 {
+            ui.checkbox(
+                &mut self.draft.auto_clean,
+                "Automatically delete oldest non-favourites after recording",
+            );
+            muted(
+                ui,
+                "Permanent deletion. Automatic cleanup only removes new RiftClips recordings. Favourites and Discord exports count toward the limit but are kept.",
+            );
+        }
     }
     fn sharing(&mut self, ui: &mut Ui, obs: bool) {
         muted(
@@ -744,6 +825,10 @@ impl App {
         }
     }
     fn league(&mut self, ui: &mut Ui, obs: bool) {
+        ui.checkbox(
+            &mut self.draft.track_lp,
+            "Track Solo/Duo and Flex LP this session (private)",
+        );
         ui.checkbox(
             &mut self.draft.exact_queue,
             "Read exact queue from the local League client at match start",
@@ -869,6 +954,47 @@ impl App {
             .show(ui, |ui| self.settings(ui));
     }
     fn events(&mut self, ui: &mut Ui) {
+        if self.draft.other_game() {
+            use crate::banners::Game;
+            ui.checkbox(&mut self.draft.banners, "Save automatic highlights");
+            if self.draft.game == Game::Tft {
+                muted(
+                    ui,
+                    "TFT match end when local game data or a matching placement is available.",
+                );
+            } else {
+                muted(
+                    ui,
+                    "Automatic highlights for this game currently require English Windows OCR.",
+                );
+            }
+            ui.add_enabled(
+                self.draft.banners,
+                Checkbox::new(
+                    &mut self.draft.ocr_fallback,
+                    "Use local OCR for missing events across supported games",
+                ),
+            );
+            ui.label(match self.draft.game {
+                Game::Valorant => {
+                    "Round results, spike planted, ace, clutch, flawless and match results"
+                }
+                Game::Tft => "Augment and portal selection, victory and defeat",
+                Game::Siege => "Round results, defuser planted and match results",
+                Game::League => unreachable!(),
+            });
+            muted(
+                ui,
+                "OCR clips use 20 s before · 5 s after. English Windows OCR can miss or misread banners. No text is saved.",
+            );
+            if self.draft.record_match() {
+                ui.checkbox(
+                    &mut self.draft.match_clips,
+                    "Save event clips during full recordings",
+                );
+            }
+            return;
+        }
         muted(
             ui,
             "Set seconds before and after each event. Maximum length is 90 seconds.",
@@ -884,7 +1010,8 @@ impl App {
                 ui.end_row();
                 for key in EVENTS {
                     let r = self.draft.rules.get_mut(key).unwrap();
-                    ui.checkbox(&mut r.enabled, key);
+                    let response=ui.checkbox(&mut r.enabled, key);
+if key=="Shutdown" {response.on_hover_text("End an enemy streak of at least three kills. Gold bounties are unavailable.");}
                     ui.add(DragValue::new(&mut r.before).range(0..=75).suffix(" s"));
                     ui.add(DragValue::new(&mut r.after).range(0..=30).suffix(" s"));
                     ui.label(format!("{} s", r.before + r.after));
@@ -894,6 +1021,48 @@ impl App {
         ui.add_space(10.);
         if primary(ui, "Save settings") {
             self.save();
+        }
+    }
+    fn confirm_cleanup(&mut self, ctx: &Context) {
+        if self.cleanup.is_empty() {
+            return;
+        }
+        let mut delete = false;
+        let mut cancel = false;
+        let modal = Modal::new(Id::new("cleanup")).show(ctx, |ui| {
+            ui.set_width(440.);
+            let bytes = self.cleanup.iter().map(|c| c.bytes).sum::<u64>();
+            ui.heading(format!(
+                "Delete {} videos ({:.2} GB)?",
+                self.cleanup.len(),
+                bytes as f64 / 1e9
+            ));
+            ui.label("Review all videos, including imports. Deletion skips the Recycle Bin.");
+            ScrollArea::vertical().max_height(240.).show(ui, |ui| {
+                for c in &self.cleanup {
+                    ui.label(c.file.display().to_string());
+                }
+            });
+            ui.horizontal(|ui| {
+                cancel = ui.button("Cancel").clicked();
+                delete = ui
+                    .button(RichText::new("Delete permanently").color(Color32::LIGHT_RED))
+                    .clicked();
+            });
+        });
+        if delete {
+            let job = Work::Cleanup(
+                self.settings.library.clone(),
+                std::mem::take(&mut self.cleanup),
+            );
+            self.notice = if self.workers.as_ref().unwrap().media.try_send(job).is_ok() {
+                "Cleaning library..."
+            } else {
+                "Queue busy. Videos kept."
+            }
+            .into();
+        } else if cancel || modal.should_close() {
+            self.cleanup.clear();
         }
     }
     fn confirm_removal(&mut self, ctx: &Context) {
@@ -937,8 +1106,12 @@ impl App {
         }
     }
     fn gallery(&mut self, ui: &mut Ui) {
+        if !self.session.is_empty() || !self.points.is_empty() {
+            ui.horizontal_wrapped(|ui|{ui.strong("This session").on_hover_text("Completed League matches since RiftClips opened. LP changes start at the first available reading.");ui.label(&self.session);ui.label(&self.points);});
+        }
         let matches = self.page == Page::Matches;
         ui.horizontal_wrapped(|ui| {
+            ui.toggle_value(&mut self.favourites, "Favourites");
             let search = ui
                 .add(
                     TextEdit::singleline(&mut self.search[usize::from(matches)])
@@ -949,10 +1122,13 @@ impl App {
             if ui.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::F)) {
                 search.request_focus();
             }
-            if (!self.search[usize::from(matches)].is_empty() || (!matches && self.filter != 0))
+            if (self.favourites
+                || !self.search[usize::from(matches)].is_empty()
+                || (!matches && self.filter != 0))
                 && (ui.button("Clear").clicked()
                     || (search.lost_focus() && ui.input(|i| i.key_pressed(Key::Escape))))
             {
+                self.favourites = false;
                 self.search[usize::from(matches)].clear();
                 if !matches {
                     self.filter = 0;
@@ -992,6 +1168,7 @@ impl App {
             .iter()
             .filter(|c| {
                 !c.export
+                    && (!self.favourites || c.favourite())
                     && c.is_match() == matches
                     && event.as_ref().is_none_or(|name| c.title.contains(name))
                     && (query.is_empty()
@@ -1012,9 +1189,10 @@ impl App {
                     ui.spinner();
                     return;
                 }
-                if !query.is_empty() || (!matches && self.filter != 0) {
+                if self.favourites || !query.is_empty() || (!matches && self.filter != 0) {
                     ui.heading("No matches found");
                     if ui.button("Clear filters").clicked() {
+                        self.favourites = false;
                         self.search[usize::from(matches)].clear();
                         if !matches {
                             self.filter = 0;
@@ -1134,10 +1312,25 @@ impl App {
                         }
                         let mut play = false;
                         let mut share = false;
+                        let mut favourite = false;
                         let mut remove = false;
                         let mut folder = false;
                         let mut menu = |ui: &mut Ui| {
                             ui.set_min_width(158.);
+                            if ui
+                                .add_enabled(
+                                    clip.protection.is_some() && clip.name.is_some(),
+                                    Button::new(if clip.favourite() {
+                                        "Remove favourite"
+                                    } else {
+                                        "Add favourite"
+                                    }),
+                                )
+                                .clicked()
+                            {
+                                favourite = true;
+                                ui.close();
+                            }
                             if ui.button("Play").clicked() {
                                 play = true;
                                 ui.close();
@@ -1183,7 +1376,15 @@ impl App {
                                     } else {
                                         format!("{:.1} MB", clip.bytes as f64 / 1e6)
                                     };
-                                    format!("{}    {size}", d.captured)
+                                    format!(
+                                        "{}    {size}{}",
+                                        d.captured,
+                                        if clip.favourite() {
+                                            "    Favourite"
+                                        } else {
+                                            ""
+                                        }
+                                    )
                                 };
                                 ui.add(
                                     Label::new(RichText::new(&info).size(13.).color(SOFT))
@@ -1240,6 +1441,23 @@ impl App {
                                 ));
                             }
                         }
+                        if favourite
+                            && let (Some((path, _)), Some(old)) = (&clip.name, &clip.protection)
+                            && self
+                                .workers
+                                .as_ref()
+                                .unwrap()
+                                .media
+                                .try_send(Work::Favourite(
+                                    self.settings.library.clone(),
+                                    clip.file.clone(),
+                                    path.clone(),
+                                    old.clone(),
+                                ))
+                                .is_err()
+                        {
+                            self.notice = "Queue busy. Favourite unchanged.".into();
+                        }
                         if remove {
                             if self.player.is_some() {
                                 self.notice = "Close the player before deleting a video.".into();
@@ -1292,6 +1510,8 @@ impl eframe::App for App {
                 }
                 Update::Rank(r) => self.rank = r,
                 Update::Overlay(ready) => self.overlay_ready = ready,
+                Update::Session(s) => self.session = s,
+                Update::Points(s) => self.points = s,
                 Update::State(s) => self.state = s,
                 Update::Library(c) => {
                     self.clips = c;
@@ -1366,6 +1586,7 @@ impl eframe::App for App {
                 }
             });
         self.confirm_removal(ctx);
+        self.confirm_cleanup(ctx);
     }
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
         self.workers.take().unwrap().shutdown();

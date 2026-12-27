@@ -91,6 +91,38 @@ impl Field {
     }
 }
 
+fn flag(file: &Path, meta: &fs::Metadata) -> Result<PathBuf> {
+    Ok(Field::Name.location(file, meta)?.with_extension("keep"))
+}
+pub fn protection(file: &Path, meta: &fs::Metadata) -> Result<String> {
+    let value = Field::Name.read(&flag(file, meta)?)?;
+    ensure!(
+        matches!(value.as_str(), "" | "star" | "managed" | "saved"),
+        "Invalid protection"
+    );
+    Ok(value)
+}
+pub fn register(file: &Path) -> Result<()> {
+    let path = flag(file, &fs::metadata(file)?)?;
+    ensure!(!path.try_exists()?, "Recording already registered");
+    Field::Name.write(&path, "managed")
+}
+pub fn toggle(file: &Path, expected: &Path, old: &str) -> Result<()> {
+    let meta = fs::metadata(file)?;
+    ensure!(
+        Field::Name.location(file, &meta)? == expected && protection(file, &meta)? == old,
+        "Refresh the library before changing favourites"
+    );
+    let next = match old {
+        "" => "star",
+        "star" => "",
+        "managed" => "saved",
+        "saved" => "managed",
+        _ => anyhow::bail!("Invalid protection"),
+    };
+    Field::Name.write(&flag(file, &meta)?, next)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

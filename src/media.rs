@@ -13,8 +13,9 @@ use std::{
 use tempfile::NamedTempFile;
 
 mod removal;
-pub use removal::Removal;
+pub use removal::{Removal, plan};
 pub struct Clip {
+    pub protection: Option<String>,
     modified: Option<std::time::SystemTime>,
     pub details: crate::catalog::Details,
     pub file: PathBuf,
@@ -27,6 +28,9 @@ pub struct Clip {
     pub summary: Option<crate::events::Summary>,
 }
 impl Clip {
+    pub fn favourite(&self) -> bool {
+        matches!(self.protection.as_deref(), Some("star" | "saved"))
+    }
     pub fn is_match(&self) -> bool {
         let Some((stamp, label)) = self.title.split_once(" - ") else {
             return false;
@@ -77,6 +81,7 @@ pub fn scan(root: &Path) -> Result<Vec<Clip>> {
             .to_string_lossy()
             .into_owned();
         clips.push(Clip {
+            protection: annotation::protection(p, &e.metadata()?).ok(),
             modified: e.metadata()?.modified().ok(),
             details: crate::catalog::Details::parse(&group, &title),
             group,
@@ -186,7 +191,14 @@ fn run(
             );
             return Ok(());
         }
-        if start.elapsed() > Duration::from_secs(if output.contains(&"libx264") { 600 } else { 90 })
+        if start.elapsed()
+            > Duration::from_secs(if output.contains(&"framecrc") {
+                10
+            } else if output.contains(&"libx264") {
+                21600
+            } else {
+                90
+            })
         {
             child.kill()?;
             child.wait()?;
@@ -267,11 +279,7 @@ pub fn markers(path: &Path) -> Option<Vec<(f64, usize)>> {
     Some(list)
 }
 
-pub fn cut(s: &Settings, src: &Path, start: f64, end: f64) -> Result<PathBuf> {
-    ensure!(
-        (0.0..86400.).contains(&start) && (1.0..=300.).contains(&(end - start)),
-        "Choose 1 second to 5 minutes"
-    );
+fn library_video(s: &Settings, src: &Path) -> Result<()> {
     ensure!(
         local(src)
             && local(&s.library)
@@ -282,35 +290,73 @@ pub fn cut(s: &Settings, src: &Path, start: f64, end: f64) -> Result<PathBuf> {
                 .is_some_and(|e| e.eq_ignore_ascii_case("mkv") || e.eq_ignore_ascii_case("mp4")),
         "Choose a library video"
     );
+    Ok(())
+}
+
+pub fn tracks(s: &Settings, src: &Path) -> Result<usize> {
+    library_video(s, src)?;
+    let tmp = NamedTempFile::new()?;
+    run(
+        s,
+        src,
+        &tmp,
+        &[],
+        &[
+            "-map", "0:v:0", "-map", "0:a?", "-c", "copy", "-t", "0", "-f", "framecrc",
+        ],
+    )?;
+    ensure!(tmp.as_file().metadata()?.len() < 65536, "Too many streams");
+    let headers = fs::read_to_string(tmp.path())?;
+    ensure!(headers.contains(": video"), "Missing video stream");
+    Ok(headers
+        .lines()
+        .filter(|line| line.starts_with("#media_type") && line.ends_with(": audio"))
+        .count())
+}
+
+pub fn cut(s: &Settings, src: &Path, start: f64, end: f64, levels: &[u16]) -> Result<PathBuf> {
+    ensure!(
+        (0.0..86400.).contains(&start) && (1.0..=21600.).contains(&(end - start)),
+        "Choose 1 second to 6 hours"
+    );
+    ensure!(
+        levels.len() <= 8 && levels.iter().all(|&v| v <= 200),
+        "Invalid mix"
+    );
+    library_video(s, src)?;
     let mut dir = src.parent().context("Missing folder")?;
     if dir.ends_with("Discord") && dir != s.library {
         dir = dir.parent().context("Missing original folder")?;
     }
     let tmp = NamedTempFile::new_in(dir)?;
-    run(
-        s,
-        src,
-        &tmp,
-        &["-ss", &format!("{start:.3}")],
-        &[
-            "-t",
-            &format!("{:.3}", end - start),
-            "-map",
-            "0:v:0",
-            "-map",
-            "0:a?",
-            "-c:v",
-            "libx264",
-            "-preset",
-            "veryfast",
-            "-crf",
-            "18",
-            "-c:a",
-            "aac",
-            "-f",
-            "matroska",
-        ],
-    )?;
+    let duration = format!("{:.3}", end - start);
+    let mut output = vec!["-t", &duration, "-map", "0:v:0"];
+    let mut graph = String::new();
+    if levels.is_empty() {
+        output.extend(["-map", "0:a?"]);
+    } else if levels.iter().all(|&v| v == 0) {
+        output.push("-an");
+    } else {
+        let mut labels = String::new();
+        let mut count = 0;
+        for (i, &gain) in levels.iter().enumerate() {
+            if gain == 0 {
+                continue;
+            }
+            graph.push_str(&format!(
+                "[0:a:{i}]aformat=channel_layouts=stereo,volume={:.2}[a{i}];",
+                f64::from(gain) / 100.
+            ));
+            labels.push_str(&format!("[a{i}]"));
+            count += 1;
+        }
+        graph.push_str(&format!("{labels}amix=inputs={count}:duration=longest:normalize=0,alimiter=limit=0.97:level=0:latency=1[mix]"));
+        output.extend(["-filter_complex", &graph, "-map", "[mix]"]);
+    }
+    output.extend([
+        "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-c:a", "aac", "-f", "matroska",
+    ]);
+    run(s, src, &tmp, &["-ss", &format!("{start:.3}")], &output)?;
     publish(
         dir,
         &format!("{} - Selection", jiff::Zoned::now().strftime("%H-%M-%S")),

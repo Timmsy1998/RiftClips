@@ -29,16 +29,23 @@ pub struct Settings {
     pub quality: Quality,
     pub resolution: Resolution,
     pub frame_rate: FrameRate,
+    pub game: crate::banners::Game,
+    pub banners: bool,
+    pub ocr_fallback: bool,
     pub force_hdr: bool,
     pub full_match: bool,
     pub match_clips: bool,
     pub check_updates: bool,
     pub rank: bool,
     pub rank_avg: bool,
+    pub track_lp: bool,
     pub exact_queue: bool,
     pub engine: Engine,
     pub auto_export: bool,
+    pub limit_gb: u32,
+    pub auto_clean: bool,
     pub cap: u32,
+    pub separate_audio: bool,
     pub audio_sources: Vec<crate::audio::Source>,
     pub rules: std::collections::BTreeMap<String, Rule>,
 }
@@ -83,16 +90,23 @@ impl Default for Settings {
             quality: Quality::default(),
             resolution: Resolution::default(),
             frame_rate: FrameRate::default(),
+            game: Default::default(),
+            banners: true,
+            ocr_fallback: false,
             force_hdr: false,
             full_match: false,
             match_clips: true,
             check_updates: !cfg!(debug_assertions),
             rank: false,
             rank_avg: false,
+            track_lp: false,
             exact_queue: false,
             engine: Engine::Obs,
             auto_export: false,
+            limit_gb: 0,
+            auto_clean: false,
             cap: 10,
+            separate_audio: false,
             audio_sources: vec![],
             rules: defaults(),
         }
@@ -286,7 +300,7 @@ impl Settings {
             );
         }
         ensure!(
-            !(self.rank || self.exact_queue) || local(&self.league),
+            !(self.rank || self.exact_queue || self.tft_events()) || local(&self.league),
             "Check League folder"
         );
         ensure!(
@@ -297,11 +311,22 @@ impl Settings {
         );
         Ok(())
     }
+    pub fn other_game(&self) -> bool {
+        self.engine != Engine::Obs && self.game != crate::banners::Game::League
+    }
     pub fn record_match(&self) -> bool {
         self.engine != Engine::Obs && self.full_match
     }
+    pub fn tft_events(&self) -> bool {
+        self.other_game() && self.game == crate::banners::Game::Tft && self.events_enabled()
+    }
     pub fn events_enabled(&self) -> bool {
-        (!self.record_match() || self.match_clips) && self.rules.values().any(|r| r.enabled)
+        (!self.record_match() || self.match_clips)
+            && if self.other_game() {
+                self.banners && (self.game == crate::banners::Game::Tft || self.ocr_fallback)
+            } else {
+                self.rules.values().any(|r| r.enabled)
+            }
     }
     pub fn save(&self, password: &str) -> Result<()> {
         self.validate()?;
@@ -346,6 +371,24 @@ mod tests {
         assert!(!json.contains("test-only"));
         assert_eq!(s.rules.len(), crate::events::EVENTS.len());
         assert!(!s.full_match && !s.rank && s.events_enabled());
+    }
+
+    #[test]
+    fn ocr_requires_explicit_consent() {
+        use crate::banners::Game;
+        let mut s = Settings::decode(br#"{"engine":"Lightweight","banners":true}"#).unwrap();
+        assert!(!s.ocr_fallback);
+        for game in [Game::Valorant, Game::Siege] {
+            s.game = game;
+            assert!(!s.events_enabled());
+            s.ocr_fallback = true;
+            assert!(s.events_enabled());
+            s.ocr_fallback = false;
+        }
+        s.game = Game::Tft;
+        assert!(s.tft_events());
+        s.banners = false;
+        assert!(!s.tft_events());
     }
 
     #[test]

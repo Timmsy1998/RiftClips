@@ -176,18 +176,40 @@ pub struct Game {
     extras: Vec<Source>,
     warning: Sender<usize>,
 }
+fn target(game: crate::banners::Game) -> Option<Window> {
+    windows().into_iter().find(|w| {
+        w.path.file_name().is_some_and(|n| game.accepts(n))
+            && unsafe { IsIconic(w.hwnd as HWND) } == 0
+    })
+}
+// This cache is only a presence hint. Game::find still resolves the
+// executable and process independently before every capture.
+#[derive(Default)]
+pub struct Presence(Option<(crate::banners::Game, Window)>);
+
+impl Presence {
+    pub fn available(&mut self, game: crate::banners::Game) -> bool {
+        if let Some((cached, window)) = &self.0
+            && *cached == game
+            && window.current()
+            && unsafe {
+                IsWindowVisible(window.hwnd as HWND) != 0 && IsIconic(window.hwnd as HWND) == 0
+            }
+        {
+            return true;
+        }
+        self.0 = target(game).map(|window| (game, window));
+        self.0.is_some()
+    }
+}
 impl Game {
-    pub fn find(extras: &[Source], warning: Sender<usize>) -> Result<Self> {
+    pub fn find(
+        game: crate::banners::Game,
+        extras: &[Source],
+        warning: Sender<usize>,
+    ) -> Result<Self> {
         validate(extras)?;
-        let window = windows()
-            .into_iter()
-            .find(|w| {
-                w.path
-                    .file_name()
-                    .is_some_and(|n| n.eq_ignore_ascii_case(GAME))
-                    && unsafe { IsIconic(w.hwnd as HWND) } == 0
-            })
-            .context("Waiting for a visible League game window")?;
+        let window = target(game).context("Waiting for a visible game window")?;
         Ok(Self {
             hwnd: window.hwnd,
             window,
@@ -196,14 +218,14 @@ impl Game {
         })
     }
 
-    pub fn stream(self, pipe: ChildStdin) -> Result<()> {
+    pub fn stream(self, pipe: ChildStdin, tracks: usize) -> Result<()> {
         wasapi::initialize_mta().ok()?;
-        let result = self.capture(pipe);
+        let result = self.capture(pipe, tracks);
         // All COM objects have been dropped on this worker.
         unsafe { wasapi::deinitialize() };
         result
     }
-    fn capture(self, mut pipe: ChildStdin) -> Result<()> {
+    fn capture(self, mut pipe: ChildStdin, tracks: usize) -> Result<()> {
         ensure!(self.window.current(), "Game closed");
         let mut client = AudioClient::new_application_loopback_client(self.window.pid, true)?;
         let format = WaveFormat::new(32, 32, SampleType::Float, 48000, 2, None);
@@ -231,6 +253,7 @@ impl Game {
                 }
             })
             .collect();
+        let mut packed = Vec::new();
         client.start_stream()?;
         loop {
             event.wait_for_event(1500)?;
@@ -248,6 +271,16 @@ impl Game {
                     }
                     true
                 });
+                if tracks > 1 {
+                    pack(
+                        &mut packed,
+                        block,
+                        tracks,
+                        extras.iter_mut().map(|(i, input)| (*i, &mut input.pending)),
+                    );
+                    pipe.write_all(&packed)?;
+                    continue;
+                }
                 if !extras.is_empty() {
                     mix(
                         block,
@@ -347,6 +380,58 @@ impl Input {
     }
 }
 
+// One clock and a fixed stereo slot per source. A disconnected source leaves silence.
+fn pack<'a>(
+    out: &mut Vec<u8>,
+    game: &[u8],
+    tracks: usize,
+    inputs: impl Iterator<Item = (usize, &'a mut VecDeque<f32>)>,
+) {
+    let stride = tracks * 8;
+    out.clear();
+    out.resize(game.len() * tracks, 0);
+    for (frame, stereo) in out.chunks_exact_mut(stride).zip(game.as_chunks::<8>().0) {
+        frame[..8].copy_from_slice(stereo);
+        frame[8..16].copy_from_slice(stereo);
+    }
+    for (index, input) in inputs {
+        for frame in out.chunks_exact_mut(stride) {
+            for channel in [0, 4] {
+                let extra = input
+                    .pop_front()
+                    .filter(|v| v.is_finite())
+                    .unwrap_or_default();
+                let offset = (index + 2) * 8 + channel;
+                frame[offset..offset + 4].copy_from_slice(&extra.to_le_bytes());
+                let mixed = &mut frame[channel..channel + 4];
+                let value = f32::from_le_bytes(mixed[..].try_into().unwrap());
+                mixed.copy_from_slice(&(value + extra).to_le_bytes());
+            }
+        }
+    }
+    for frame in out.chunks_exact_mut(stride) {
+        for sample in frame[..8].as_chunks_mut::<4>().0 {
+            *sample = f32::from_le_bytes(*sample).clamp(-1., 1.).to_le_bytes();
+        }
+    }
+}
+#[test]
+fn missing_sources_do_not_shift_tracks() {
+    let mut bytes = Vec::new();
+    let game = [0.5f32, -0.25].map(f32::to_le_bytes).concat();
+    let mut mic = VecDeque::from([0.75, 0.5]);
+    pack(&mut bytes, &game, 4, [(1, &mut mic)].into_iter());
+    assert_eq!(
+        bytes
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .copied()
+            .map(f32::from_le_bytes)
+            .collect::<Vec<_>>(),
+        [1., 0.25, 0.5, -0.25, 0., 0., 0.75, 0.5]
+    );
+}
 fn mix<'a>(game: &mut [u8], inputs: impl Iterator<Item = &'a mut VecDeque<f32>>) {
     for pending in inputs {
         for sample in game.as_chunks_mut::<4>().0 {

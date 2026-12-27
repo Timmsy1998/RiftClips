@@ -21,8 +21,25 @@ use std::{
 };
 
 const LIMIT: usize = 64 * 1024 * 1024;
-const HISTORY: Duration = Duration::from_secs(94);
 const PACKET: usize = 188;
+
+fn history(s: &Settings) -> Duration {
+    use crate::events::{BANNER_SECONDS, TEST_SECONDS};
+    let longest = if !s.events_enabled() {
+        0
+    } else if s.other_game() {
+        BANNER_SECONDS
+    } else {
+        s.rules
+            .values()
+            .filter(|r| r.enabled)
+            .map(|r| r.before + r.after)
+            .max()
+            .unwrap_or_default()
+    };
+    // Retain the preceding keyframe and allow for worker polling jitter.
+    Duration::from_secs(longest.max(TEST_SECONDS) + 4)
+}
 
 fn capture_source(s: &Settings, window: usize) -> String {
     let (width, height) = s.resolution.dimensions();
@@ -51,14 +68,22 @@ struct Group {
     bytes: Arc<Vec<u8>>,
     complete: usize,
 }
-#[derive(Default)]
 struct Ring {
     groups: VecDeque<Group>,
     size: usize,
     last: Option<Instant>,
-    match_only: bool,
+    history: Duration,
 }
 impl Ring {
+    fn new(history: Duration) -> Self {
+        Self {
+            groups: VecDeque::new(),
+            size: 0,
+            last: None,
+            history,
+        }
+    }
+
     fn push(&mut self, p: &[u8; PACKET], now: Instant) {
         if p[1] & 0x5f == 0x40 && p[2] == 0 {
             self.groups.push_back(Group {
@@ -67,18 +92,9 @@ impl Ring {
                 complete: 0,
             });
         }
-        // Even without automatic highlights, Save test clip needs eight seconds
-        // plus a preceding keyframe and polling slack.
-        let history = if self.match_only {
-            Duration::from_secs(12)
-        } else {
-            HISTORY
-        };
-        while self
-            .groups
-            .front()
-            .is_some_and(|g| now.duration_since(g.start) > history || self.size + PACKET > LIMIT)
-        {
+        while self.groups.front().is_some_and(|g| {
+            now.duration_since(g.start) > self.history || self.size + PACKET > LIMIT
+        }) {
             self.size -= self.groups.pop_front().unwrap().bytes.len();
         }
         if let Some(g) = self.groups.back_mut() {
@@ -118,6 +134,7 @@ impl Ring {
     }
 }
 type Chunks = Vec<Arc<Vec<u8>>>;
+#[cfg_attr(test, derive(Default))]
 pub struct Snapshot(Arc<Chunks>);
 impl Snapshot {
     pub fn write(&self, mut file: impl Write) -> Result<()> {
@@ -237,6 +254,7 @@ fn receive(input: impl Read, ring: &Mutex<Ring>, mut recording: Option<MatchWrit
 }
 
 pub struct Recorder {
+    pub detector: Option<crate::banners::Detector>,
     pub folder: String,
     child: Child,
     hdr: Option<hdr::Capture>,
@@ -331,6 +349,87 @@ fn detect(s: &Settings) -> Result<[&'static str; 5]> {
     anyhow::bail!("No working NVIDIA or AMD H.264 encoder. Check drivers or use OBS.")
 }
 
+fn audio_maps(filter: &mut String, tracks: usize) -> Vec<String> {
+    if tracks == 1 {
+        return vec!["-map".into(), "0:a:0".into()];
+    }
+    let mut args = Vec::new();
+    for i in 0..tracks {
+        filter.push_str(&format!(
+            ";[0:a]pan=stereo|c0=c{}|c1=c{}[a{i}]",
+            2 * i,
+            2 * i + 1
+        ));
+        args.extend(["-map".into(), format!("[a{i}]")]);
+    }
+    args
+}
+#[test]
+#[ignore = "requires FFmpeg"]
+fn stereo_tracks_survive_transport() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("audio.raw");
+    for tracks in 3..=crate::audio::LIMIT + 2 {
+        // Distinct tones catch channel layout remapping and accidental downmixes.
+        let mut input = Vec::new();
+        for t in 0..12000 {
+            for i in 1..=tracks * 2 {
+                let phase = std::f32::consts::TAU * (t * i) as f32 / 240.;
+                input.extend((0.5 * phase.sin()).to_le_bytes());
+            }
+        }
+        std::fs::write(&path, input)?;
+        let mut filter = String::new();
+        let maps = audio_maps(&mut filter, tracks);
+        let output = Command::new(Settings::default().ffmpeg)
+            .args([
+                "-v",
+                "error",
+                "-f",
+                "f32le",
+                "-ar",
+                "48000",
+                "-ac",
+                &(tracks * 2).to_string(),
+                "-i",
+            ])
+            .arg(&path)
+            .args(["-filter_complex", &filter[1..]])
+            .args(maps)
+            .args(["-c:a", "aac"])
+            .args(MUX)
+            .output()?;
+        assert!(
+            output.status.success() && !output.stdout.is_empty(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let ts = dir.path().join("tracks.ts");
+        std::fs::write(&ts, output.stdout)?;
+        for i in 0..tracks {
+            let audio = Command::new(Settings::default().ffmpeg)
+                .args(["-v", "error", "-f", "mpegts", "-i"])
+                .arg(&ts)
+                .args(["-map", &format!("0:a:{i}"), "-f", "f32le", "pipe:1"])
+                .output()?;
+            assert!(audio.status.success());
+            let samples = audio.stdout.as_chunks::<8>().0;
+            for ch in [0, 4] {
+                let read =
+                    |pair: &[u8; 8]| f32::from_le_bytes(pair[ch..ch + 4].try_into().unwrap());
+                let cycles = samples[2400..9600]
+                    .windows(2)
+                    .filter(|w| read(&w[0]) < 0. && read(&w[1]) >= 0.)
+                    .count();
+                assert!(
+                    cycles.abs_diff(30 * (2 * i + 1 + ch / 4)) <= 2,
+                    "{tracks} tracks, stream {i}, offset {ch}, cycles {cycles}"
+                );
+            }
+        }
+    }
+    Ok(())
+}
 impl Recorder {
     pub fn start(
         s: &Settings,
@@ -342,7 +441,7 @@ impl Recorder {
         // Resize before readback. A single conversion thread avoids the
         // incompatible BGRA surfaces on some AMD D3D11 drivers.
         let (warning, audio_warnings) = std::sync::mpsc::channel();
-        let game = crate::audio::Game::find(&s.audio_sources, warning)?;
+        let game = crate::audio::Game::find(s.game, &s.audio_sources, warning)?;
         let encoder = detect(s)?;
         let amd = encoder[0] == "h264_amf";
         let _ = ui.send(Update::Notice(format!(
@@ -350,6 +449,11 @@ impl Recorder {
             if amd { "AMD" } else { "NVIDIA" }
         )));
         let source = capture_source(s, game.hwnd);
+        let tracks = if s.separate_audio && !s.audio_sources.is_empty() {
+            2 + s.audio_sources.len()
+        } else {
+            1
+        };
         let fps = s.frame_rate.fps();
         let mut cmd = Command::new(&s.ffmpeg);
         cmd.creation_flags(0x08000000).args([
@@ -361,7 +465,7 @@ impl Recorder {
             "-ar",
             "48000",
             "-ac",
-            "2",
+            &(tracks * 2).to_string(),
             "-probesize",
             "32",
             "-analyzeduration",
@@ -369,7 +473,7 @@ impl Recorder {
             "-i",
             "pipe:0",
         ]);
-        let (filter, hdr) = if let Some(white) = hdr::white_level(game.hwnd, s.force_hdr) {
+        let (mut filter, hdr) = if let Some(white) = hdr::white_level(game.hwnd, s.force_hdr) {
             let writer = hdr::video_input(&mut cmd, s)?;
             let filter = video_filter(&mut cmd, "[1:v]format=bgra".into(), 2, badge);
             (filter, Some((white, writer)))
@@ -379,6 +483,7 @@ impl Recorder {
             (video_filter(&mut cmd, input, 1, badge), None)
         };
         let (target, peak) = s.quality.rates();
+        let maps = audio_maps(&mut filter, tracks);
         let mut child = cmd
             .args([
                 "-filter_complex_threads",
@@ -387,14 +492,9 @@ impl Recorder {
                 &filter,
                 "-map",
                 "[out]",
-                "-map",
-                "0:a:0",
-                "-c:a",
-                "aac",
-                "-b:a",
-                "128k",
-                "-c:v",
             ])
+            .args(maps)
+            .args(["-c:a", "aac", "-b:a", "128k", "-c:v"])
             .args(encoder)
             .args([
                 "-colorspace",
@@ -432,12 +532,10 @@ impl Recorder {
         drop(cmd);
         let audio = child.stdin.take().expect("piped stdin");
         let pipe = child.stdout.take().expect("piped stdout");
-        let ring = Arc::new(Mutex::new(Ring {
-            match_only: s.record_match() && !s.events_enabled(),
-            ..Default::default()
-        }));
+        let ring = Arc::new(Mutex::new(Ring::new(history(s))));
         let mut recorder = Self {
             folder: folder.into(),
+            detector: None,
             child,
             hdr: None,
             reader: None,
@@ -450,6 +548,16 @@ impl Recorder {
         };
         if let Some((white, writer)) = hdr {
             recorder.hdr = Some(hdr::Capture::start(s, &source, white, writer)?);
+        }
+        if s.other_game() && s.events_enabled() && s.ocr_fallback {
+            match crate::banners::Detector::start(s, game.hwnd) {
+                Ok(detector) => recorder.detector = Some(detector),
+                Err(_) => {
+                    let _ = ui.send(Update::Notice(
+                        "OCR unavailable. Check FFmpeg and Windows English OCR.".into(),
+                    ));
+                }
+            }
         }
         let recording = if s.record_match() && !folder.is_empty() {
             match MatchWriter::open(s, folder, work, ui) {
@@ -471,7 +579,7 @@ impl Recorder {
         };
         recorder.reader =
             Some(thread::Builder::new().spawn(move || receive(pipe, &ring, recording))?);
-        recorder.audio = Some(thread::Builder::new().spawn(move || game.stream(audio))?);
+        recorder.audio = Some(thread::Builder::new().spawn(move || game.stream(audio, tracks))?);
         Ok(recorder)
     }
     pub fn mark(&self, markers: &mut Vec<(Instant, usize)>) {
@@ -559,16 +667,40 @@ mod tests {
             p[0] = 0x47;
             p[1] = if i == 0 { 0x40 } else { 0x41 };
         }
-        let ring = Mutex::new(Ring::default());
+        let ring = Mutex::new(Ring::new(Duration::from_secs(94)));
         receive(bytes[..207].chain(&bytes[207..]), &ring, None);
         assert_eq!(ring.into_inner().unwrap().size, PACKET * 3);
     }
     #[test]
-    fn match_only_retains_test_window_without_long_history() {
-        let mut ring = Ring {
-            match_only: true,
+    fn history_follows_longest_enabled_clip() {
+        let mut s = Settings {
+            engine: Engine::Lightweight,
             ..Default::default()
         };
+        for r in s.rules.values_mut() {
+            r.enabled = false;
+            r.before = 75;
+            r.after = 15;
+        }
+        assert_eq!(history(&s).as_secs(), 12);
+        s.rules.get_mut("Kill").unwrap().enabled = true;
+        assert_eq!(history(&s).as_secs(), 94);
+        s.rules.get_mut("Kill").unwrap().before = 15;
+        assert_eq!(history(&s).as_secs(), 34);
+        s.game = crate::banners::Game::Tft;
+        assert_eq!(history(&s).as_secs(), 29);
+        s.game = crate::banners::Game::Siege;
+        assert_eq!(history(&s).as_secs(), 12);
+        s.ocr_fallback = true;
+        assert_eq!(history(&s).as_secs(), 29);
+        s.full_match = true;
+        s.match_clips = false;
+        assert_eq!(history(&s).as_secs(), 12);
+    }
+
+    #[test]
+    fn match_only_retains_test_window_without_long_history() {
+        let mut ring = Ring::new(Duration::from_secs(12));
         let start = Instant::now();
         for n in 0..100 {
             for pid in [0x40, 0x41, 0x41] {
@@ -583,7 +715,7 @@ mod tests {
 
     #[test]
     fn history_expires_and_snapshots_are_immutable() {
-        let mut ring = Ring::default();
+        let mut ring = Ring::new(Duration::from_secs(94));
         let start = Instant::now();
         let mut p = [0; PACKET];
         p[1] = 0x40;
@@ -667,6 +799,12 @@ mod tests {
                 "lavfi",
                 "-i",
                 "sine=frequency=440:sample_rate=48000",
+                "-map",
+                "0:v",
+                "-map",
+                "1:a",
+                "-map",
+                "1:a",
                 "-c:a",
                 "aac",
                 "-t",
@@ -682,7 +820,7 @@ mod tests {
             .output()
             .unwrap();
         assert!(out.status.success());
-        let ring = Mutex::new(Ring::default());
+        let ring = Mutex::new(Ring::new(Duration::from_secs(94)));
         let (work, jobs) = std::sync::mpsc::sync_channel(1);
         let (ui, _) = std::sync::mpsc::channel();
         let writer = MatchWriter::open(&s, "match", &work, &ui).unwrap();
@@ -705,10 +843,16 @@ mod tests {
         let full = crate::media::finish_match(&settings, &raw, &folder, &title).unwrap();
         assert!(!raw.exists());
         assert!(crate::media::thumbnail(&s, &full).is_ok());
-        let edit = crate::media::cut(&s, &full, 0.25, 1.5).unwrap();
+        let edit = crate::media::cut(&s, &full, 0.25, 1.5, &[]).unwrap();
+        assert_eq!(crate::media::tracks(&s, &edit).unwrap(), 2);
+        for (levels, n) in [([0, 0], 0), ([100, 50], 1), ([0, 150], 1)] {
+            let output = crate::media::cut(&s, &full, 0., 6., &levels).unwrap();
+            assert_eq!(crate::media::tracks(&s, &output).unwrap(), n);
+        }
+        assert!(crate::media::cut(&s, &full, 0., 1., &[201]).is_err());
         assert_ne!(edit, full);
         assert!(full.exists() && crate::media::thumbnail(&s, &edit).is_ok());
-        assert_ne!(edit, crate::media::cut(&s, &full, 0.25, 1.5).unwrap());
+        assert_ne!(edit, crate::media::cut(&s, &full, 0.25, 1.5, &[]).unwrap());
         let mut ring = ring.into_inner().unwrap();
         assert_eq!(ring.groups.len(), 3);
         ring.groups.pop_front();

@@ -189,6 +189,7 @@ impl Job {
 }
 #[derive(Default)]
 pub struct Tracker {
+    pub tft: crate::tft::Session,
     pub markers: Vec<(Instant, usize)>,
     last: Option<u64>,
     game: f64,
@@ -364,16 +365,19 @@ impl Tracker {
         }
         label.to_owned()
     }
-    pub fn banner(&mut self, event: &'static str) {
+    pub fn highlight(&self, event: &str) -> Job {
         let now = Instant::now();
-        self.pending.push(Job {
+        Job {
             folder: self.folder.clone(),
             title: format!("{} - {event}", Zoned::now().strftime("%H-%M-%S")),
             length: BANNER_SECONDS,
             due: now + Duration::from_secs(5),
             at: now,
             kind: usize::MAX,
-        });
+        }
+    }
+    pub fn banner(&mut self, event: &'static str) {
+        self.pending.push(self.highlight(event));
     }
     pub fn folder(&self) -> &str {
         &self.folder

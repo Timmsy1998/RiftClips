@@ -134,6 +134,7 @@ impl Ring {
     }
 }
 type Chunks = Vec<Arc<Vec<u8>>>;
+#[cfg_attr(test, derive(Default))]
 pub struct Snapshot(Arc<Chunks>);
 impl Snapshot {
     pub fn write(&self, mut file: impl Write) -> Result<()> {
@@ -548,12 +549,12 @@ impl Recorder {
         if let Some((white, writer)) = hdr {
             recorder.hdr = Some(hdr::Capture::start(s, &source, white, writer)?);
         }
-        if s.other_game() && s.events_enabled() {
+        if s.other_game() && s.events_enabled() && s.ocr_fallback {
             match crate::banners::Detector::start(s, game.hwnd) {
                 Ok(detector) => recorder.detector = Some(detector),
                 Err(_) => {
                     let _ = ui.send(Update::Notice(
-                        "Automatic events unavailable. Check FFmpeg.".into(),
+                        "OCR unavailable. Check FFmpeg and Windows English OCR.".into(),
                     ));
                 }
             }

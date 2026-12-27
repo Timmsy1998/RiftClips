@@ -517,6 +517,19 @@ impl App {
                 refresh = true;
             }
         });
+        ui.add_enabled(
+            !sources.is_empty(),
+            Checkbox::new(
+                &mut self.draft.separate_audio,
+                "Keep separate tracks for editing",
+            ),
+        );
+        if !sources.is_empty() && self.draft.separate_audio {
+            muted(
+                ui,
+                "Track 1 is the full mix, track 2 is game audio, then one per source in order. Discord copies use the full mix.",
+            );
+        }
         if self.source_picker_open {
             self.source_picker_open = source_picker::show(
                 ui.ctx(),

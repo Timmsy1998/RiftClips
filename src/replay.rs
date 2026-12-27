@@ -331,6 +331,59 @@ fn detect(s: &Settings) -> Result<[&'static str; 5]> {
     anyhow::bail!("No working NVIDIA or AMD H.264 encoder. Check drivers or use OBS.")
 }
 
+fn audio_maps(filter: &mut String, tracks: usize) -> Vec<String> {
+    if tracks == 1 {
+        return vec!["-map".into(), "0:a:0".into()];
+    }
+    let mut args = Vec::new();
+    for i in 0..tracks {
+        filter.push_str(&format!(
+            ";[0:a]pan=stereo|c0=c{}|c1=c{}[a{i}]",
+            2 * i,
+            2 * i + 1
+        ));
+        args.extend(["-map".into(), format!("[a{i}]")]);
+    }
+    args
+}
+#[test]
+#[ignore = "requires FFmpeg"]
+fn stereo_tracks_survive_transport() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("audio.raw");
+    for tracks in 3..=crate::audio::LIMIT + 2 {
+        let frame = (1..=tracks * 2)
+            .flat_map(|i| (i as f32 / 16.).to_le_bytes())
+            .collect::<Vec<_>>();
+        std::fs::write(&path, frame.repeat(4800))?;
+        let mut filter = String::new();
+        let maps = audio_maps(&mut filter, tracks);
+        let output = Command::new(Settings::default().ffmpeg)
+            .args([
+                "-v",
+                "error",
+                "-f",
+                "f32le",
+                "-ar",
+                "48000",
+                "-ac",
+                &(tracks * 2).to_string(),
+                "-i",
+            ])
+            .arg(&path)
+            .args(["-filter_complex", &filter[1..]])
+            .args(maps)
+            .args(["-c:a", "aac"])
+            .args(MUX)
+            .output()?;
+        assert!(
+            output.status.success() && !output.stdout.is_empty(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    Ok(())
+}
 impl Recorder {
     pub fn start(
         s: &Settings,
@@ -343,6 +396,11 @@ impl Recorder {
         // incompatible BGRA surfaces on some AMD D3D11 drivers.
         let (warning, audio_warnings) = std::sync::mpsc::channel();
         let game = crate::audio::Game::find(&s.audio_sources, warning)?;
+        let tracks = if s.separate_audio && !s.audio_sources.is_empty() {
+            2 + s.audio_sources.len()
+        } else {
+            1
+        };
         let encoder = detect(s)?;
         let amd = encoder[0] == "h264_amf";
         let _ = ui.send(Update::Notice(format!(
@@ -361,7 +419,7 @@ impl Recorder {
             "-ar",
             "48000",
             "-ac",
-            "2",
+            &(tracks * 2).to_string(),
             "-probesize",
             "32",
             "-analyzeduration",
@@ -369,7 +427,7 @@ impl Recorder {
             "-i",
             "pipe:0",
         ]);
-        let (filter, hdr) = if let Some(white) = hdr::white_level(game.hwnd, s.force_hdr) {
+        let (mut filter, hdr) = if let Some(white) = hdr::white_level(game.hwnd, s.force_hdr) {
             let writer = hdr::video_input(&mut cmd, s)?;
             let filter = video_filter(&mut cmd, "[1:v]format=bgra".into(), 2, badge);
             (filter, Some((white, writer)))
@@ -379,6 +437,7 @@ impl Recorder {
             (video_filter(&mut cmd, input, 1, badge), None)
         };
         let (target, peak) = s.quality.rates();
+        let maps = audio_maps(&mut filter, tracks);
         let mut child = cmd
             .args([
                 "-filter_complex_threads",
@@ -387,14 +446,9 @@ impl Recorder {
                 &filter,
                 "-map",
                 "[out]",
-                "-map",
-                "0:a:0",
-                "-c:a",
-                "aac",
-                "-b:a",
-                "128k",
-                "-c:v",
             ])
+            .args(maps)
+            .args(["-c:a", "aac", "-b:a", "128k", "-c:v"])
             .args(encoder)
             .args([
                 "-colorspace",
@@ -471,7 +525,7 @@ impl Recorder {
         };
         recorder.reader =
             Some(thread::Builder::new().spawn(move || receive(pipe, &ring, recording))?);
-        recorder.audio = Some(thread::Builder::new().spawn(move || game.stream(audio))?);
+        recorder.audio = Some(thread::Builder::new().spawn(move || game.stream(audio, tracks))?);
         Ok(recorder)
     }
     pub fn mark(&self, markers: &mut Vec<(Instant, usize)>) {

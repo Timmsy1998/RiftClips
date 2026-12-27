@@ -39,6 +39,7 @@ pub struct Settings {
     pub engine: Engine,
     pub auto_export: bool,
     pub cap: u32,
+    pub separate_audio: bool,
     pub audio_sources: Vec<crate::audio::Source>,
     pub rules: std::collections::BTreeMap<String, Rule>,
 }
@@ -93,6 +94,7 @@ impl Default for Settings {
             engine: Engine::Obs,
             auto_export: false,
             cap: 10,
+            separate_audio: false,
             audio_sources: vec![],
             rules: defaults(),
         }

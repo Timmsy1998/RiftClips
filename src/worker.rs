@@ -58,6 +58,7 @@ pub enum Update {
     Session(String),
     Points(String),
     Library(Vec<media::Clip>),
+    ScanFailed(String),
     Rank(String),
     Overlay(bool),
 }
@@ -88,7 +89,7 @@ impl Workers {
         handles.push(thread::spawn(move || rank_loop(rank_rx, rank_ui)));
         handles.push(thread::spawn(move || {
             if let Err(err) = capture(settings, rx, output, &updates, rank_tx) {
-                let _ = updates.send(Update::Notice(format!("Capture stopped. {err}")));
+                let _ = updates.send(Update::State(format!("Capture stopped. {err}"), false));
             }
         }));
         Self {
@@ -259,7 +260,10 @@ fn process(job: Work, ui: &Ui) -> Result<()> {
             cleanup(items, ui);
         }
     }
-    let _ = ui.send(Update::Library(media::scan(&root)?));
+    let _ = ui.send(match media::scan(&root) {
+        Ok(clips) => Update::Library(clips),
+        Err(err) => Update::ScanFailed(format!("Library scan failed. {err}")),
+    });
     Ok(())
 }
 

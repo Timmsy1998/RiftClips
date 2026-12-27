@@ -25,11 +25,12 @@ impl Editor {
             ),
         };
         if ui
-            .add_enabled(data.is_some(), Button::new(label).small())
+            .add_enabled(data.is_some(), Button::new(label))
             .on_disabled_hover_text("Local information unavailable. Refresh the library.")
             .clicked()
             && let Some((path, text)) = data
         {
+            ui.close();
             *slot = Some(Self {
                 field,
                 file: clip.file.clone(),

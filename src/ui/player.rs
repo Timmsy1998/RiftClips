@@ -134,11 +134,7 @@ fn render(
     }
     // The native video child window always paints over egui. Reserve space
     // for the expanded editor in both the video bounds and the transport.
-    let height = if session.editor.expanded {
-        (ctx.available_rect().height() * 0.43).clamp(280., 380.)
-    } else {
-        148.
-    };
+    let height = session.editor.height(ctx.available_rect().height());
     let mut area = ctx.available_rect();
     area.max.y -= height;
     let defer = native::in_send_message();
@@ -158,6 +154,8 @@ fn render(
         )
         .show(ctx, |ui| {
             ui.add_enabled_ui(before.is_some(), |ui| {
+                ui.spacing_mut().item_spacing.y = 6.;
+                session.editor.markers(ui, &mut controls);
                 toggle |= controls.draw(ui, fullscreen, &mut session.scrub);
                 session.editor.draw(ui, &mut controls);
             });

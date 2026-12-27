@@ -19,8 +19,16 @@ pub(super) struct Studio {
 }
 
 pub(super) fn choice(ui: &mut Ui, on: bool, text: &str) -> bool {
-    ui.add(Button::new(RichText::new(text).color(if on { SIDE } else { WHITE })).selected(on))
-        .clicked()
+    let r = ui.add(
+        Button::new(RichText::new(text).color(if on { GREEN } else { SOFT }))
+            .frame(false)
+            .min_size(vec2(0., 30.)),
+    );
+    if on {
+        ui.painter()
+            .hline(r.rect.x_range(), r.rect.bottom(), Stroke::new(2_f32, GREEN));
+    }
+    r.clicked()
 }
 
 impl Studio {
@@ -167,7 +175,7 @@ impl Studio {
                 .add_enabled(!c.playing, Button::new("Next frame"))
                 .on_hover_text("Pause to step one frame")
                 .clicked();
-            ui.checkbox(&mut self.looping, "Loop preview");
+            Icon::Repeat.toggle(ui, "Loop preview", &mut self.looping);
         });
     }
     pub fn remember(&mut self, previous: (f64, Option<f64>), changed: bool, down: bool) {
@@ -193,11 +201,36 @@ impl Studio {
                         .suffix(" s"),
                 );
             }
+            if ui
+                .add_enabled(!self.undo.is_empty(), |ui: &mut Ui| {
+                    Icon::Undo.button(ui, "Undo trim")
+                })
+                .clicked()
+                && let Some(prev) = self.undo.pop()
+            {
+                self.redo.push((*start, *end));
+                (*start, *end) = prev;
+                out = end.unwrap_or(c.duration);
+                self.restoring = true;
+            }
+            if ui
+                .add_enabled(!self.redo.is_empty(), |ui: &mut Ui| {
+                    Icon::Redo.button(ui, "Redo trim")
+                })
+                .clicked()
+                && let Some(next) = self.redo.pop()
+            {
+                self.undo.push((*start, *end));
+                (*start, *end) = next;
+                out = end.unwrap_or(c.duration);
+                self.restoring = true;
+            }
+            Icon::Repeat.toggle(ui, "Loop preview", &mut self.looping);
             if ui.button("Whole video").clicked() {
                 *start = 0.;
                 out = c.duration;
             }
-            ui.checkbox(&mut self.zoom, "Zoom to playhead");
+            Icon::Zoom.toggle(ui, "Zoom to playhead", &mut self.zoom);
         });
         let span = if self.zoom {
             c.duration.min(30.)
@@ -232,27 +265,6 @@ impl Studio {
             }
         }
         *end = (out != c.duration).then_some(out);
-        ui.horizontal(|ui| {
-            if ui
-                .add_enabled(!self.undo.is_empty(), Button::new("Undo"))
-                .clicked()
-                && let Some(prev) = self.undo.pop()
-            {
-                self.redo.push((*start, *end));
-                (*start, *end) = prev;
-                self.restoring = true;
-            }
-            if ui
-                .add_enabled(!self.redo.is_empty(), Button::new("Redo"))
-                .clicked()
-                && let Some(next) = self.redo.pop()
-            {
-                self.undo.push((*start, *end));
-                (*start, *end) = next;
-                self.restoring = true;
-            }
-            ui.checkbox(&mut self.looping, "Loop preview");
-        });
     }
 }
 

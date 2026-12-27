@@ -6,26 +6,18 @@ const SIZE: f32 = 24.;
 pub(super) fn draw(
     ui: &mut Ui,
     events: &[(f64, usize)],
-    start: f64,
-    end: f64,
     c: &Controls,
     next: &mut usize,
 ) -> Option<f64> {
+    if events.is_empty() {
+        return None;
+    }
     let (rect, bar) = ui.allocate_exact_size(vec2(ui.available_width(), SIZE), Sense::click());
     if rect.width() < SIZE {
         return None;
     }
     let x = |t: f64| rect.left() + rect.width() * (t / c.duration).clamp(0., 1.) as f32;
     let p = ui.painter();
-    let rail = rect.shrink2(vec2(0., 5.));
-    p.rect_filled(rail, 2, LINE);
-    if end > start {
-        p.rect_filled(
-            Rect::from_x_y_ranges(x(start)..=x(end), rail.y_range()),
-            2,
-            Color32::from_rgb(59, 85, 57),
-        );
-    }
     let mut jump = None;
     let mut i = 0;
     while i < events.len() {
@@ -69,7 +61,6 @@ pub(super) fn draw(
             });
         i = limit;
     }
-    p.vline(x(c.position), rect.y_range(), Stroke::new(1.5_f32, WHITE));
     if bar.clicked()
         && jump.is_none()
         && let Some(pos) = bar.interact_pointer_pos()
@@ -186,8 +177,6 @@ fn click_each_cluster_member_and_seek_between_icons() {
                         jump = draw(
                             ui,
                             &[(0., 0), (1., 5), (85., 3), (100., 7)],
-                            0.,
-                            100.,
                             &Controls {
                                 duration: 100.,
                                 ..Default::default()

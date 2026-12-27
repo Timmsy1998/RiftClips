@@ -43,6 +43,8 @@ pub enum Work {
 pub enum Update {
     Notice(String),
     State(String),
+    Session(String),
+    Points(String),
     Library(Vec<media::Clip>),
     Rank(String),
     Overlay(bool),
@@ -186,11 +188,23 @@ fn configure_rank(
 fn rank_loop(rx: Receiver<RankConfig>, ui: Ui) {
     let Ok(http) = league::client() else { return };
     let mut last = None;
+    let mut points = crate::rank::Points::default();
+    let mut previous_points = String::new();
     let mut feed = crate::rank::Feed::default();
     let mut server = None;
     let mut rendered = None;
     if let Ok((mut s, mut dir)) = rx.recv() {
         loop {
+            let change = if s.track_lp {
+                points.read(|path| league::lcu(&http, &s, path).unwrap_or_default())
+            } else {
+                points = crate::rank::Points::default();
+                String::new()
+            };
+            if previous_points != change {
+                let _ = ui.send(Update::Points(change.clone()));
+                previous_points = change;
+            }
             let text = if s.rank {
                 if server.is_none() {
                     match crate::overlay::Server::start(17846) {
@@ -362,7 +376,11 @@ fn capture(
 ) -> Result<()> {
     let http = league::client()?;
     let mut tracker = Tracker::default();
-    let finish = |tracker: &mut Tracker, s: &Settings| {
+    let mut session = crate::events::Session::default();
+    let mut finish = |tracker: &mut Tracker, s: &Settings| {
+        if let Some(label) = tracker.summary.and_then(|game| session.add(game)) {
+            let _ = ui.send(Update::Session(label));
+        }
         if let Some(summary) = tracker.summary.take()
             && work
                 .try_send(Work::Summary(

@@ -165,6 +165,53 @@ pub struct Summary {
     seconds: u32,
     win: Option<bool>,
 }
+#[derive(Default)]
+pub struct Session {
+    wins: u64,
+    losses: u64,
+    kills: u64,
+    deaths: u64,
+    assists: u64,
+    seconds: u64,
+}
+impl Session {
+    pub fn add(&mut self, game: Summary) -> Option<String> {
+        if game.win? {
+            self.wins += 1;
+        } else {
+            self.losses += 1;
+        }
+        self.kills += u64::from(game.kills);
+        self.deaths += u64::from(game.deaths);
+        self.assists += u64::from(game.assists);
+        self.seconds += u64::from(game.seconds);
+        Some(format!(
+            "{}W {}L   {}/{}/{} K/D/A   {}m",
+            self.wins,
+            self.losses,
+            self.kills,
+            self.deaths,
+            self.assists,
+            self.seconds / 60
+        ))
+    }
+}
+#[test]
+fn session_counts_only_finished_games() {
+    let mut session = Session::default();
+    let mut sample = Summary {
+        win: None,
+        kills: 1,
+        deaths: 2,
+        assists: 3,
+        seconds: 90,
+    };
+    assert!(session.add(sample).is_none());
+    sample.win = Some(true);
+    session.add(sample);
+    sample.win = Some(false);
+    assert_eq!(session.add(sample).unwrap(), "1W 1L   2/4/6 K/D/A   3m");
+}
 impl Summary {
     fn sample(v: &Value, ids: &HashSet<String>, game: f64, events: &[Value]) -> Option<Self> {
         let mut players = v["allPlayers"]

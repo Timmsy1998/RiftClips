@@ -378,13 +378,13 @@ impl Thumbs {
     }
 }
 
-fn queue_favourite(queue: Option<&mpsc::SyncSender<Work>>, job: Work) -> Result<(), &'static str> {
-    const UNAVAILABLE: &str = "Media worker unavailable. Favourite unchanged.";
+fn queue_media(queue: Option<&mpsc::SyncSender<Work>>, job: Work) -> Result<(), &'static str> {
+    const UNAVAILABLE: &str = "Media worker unavailable.";
     queue
         .ok_or(UNAVAILABLE)?
         .try_send(job)
         .map_err(|err| match err {
-            mpsc::TrySendError::Full(_) => "Queue busy. Favourite unchanged.",
+            mpsc::TrySendError::Full(_) => "Queue busy.",
             mpsc::TrySendError::Disconnected(_) => UNAVAILABLE,
         })
 }
@@ -1700,9 +1700,9 @@ impl App {
                                     old.clone(),
                                 );
                                 if let Err(reason) =
-                                    queue_favourite(self.workers.as_ref().map(|w| &w.media), job)
+                                    queue_media(self.workers.as_ref().map(|w| &w.media), job)
                                 {
-                                    self.notice = reason.into();
+                                    self.notice = format!("{reason} Favourite unchanged.");
                                 }
                             }
                             if remove {
@@ -1718,22 +1718,13 @@ impl App {
                                 self.notice = "Cannot open folder".into();
                             }
                             if copy || share {
-                                self.notice = if self
-                                    .workers
-                                    .as_ref()
-                                    .unwrap()
-                                    .media
-                                    .try_send(Work::Export(
-                                        clip.file.clone(),
-                                        self.settings.clone(),
-                                    ))
-                                    .is_ok()
-                                {
-                                    "Preparing MP4..."
-                                } else {
-                                    "Queue busy"
-                                }
-                                .into();
+                                let job = Work::Export(clip.file.clone(), self.settings.clone());
+                                self.notice =
+                                    match queue_media(self.workers.as_ref().map(|w| &w.media), job)
+                                    {
+                                        Ok(()) => "Preparing MP4...".into(),
+                                        Err(reason) => reason.into(),
+                                    };
                             }
                         },
                     );
@@ -1871,7 +1862,7 @@ impl eframe::App for App {
 }
 
 #[cfg(test)]
-mod favourite_tests {
+mod media_queue_tests {
     use super::*;
 
     #[test]
@@ -1885,11 +1876,11 @@ mod favourite_tests {
             )
         };
         let (tx, rx) = mpsc::sync_channel(1);
-        let missing = queue_favourite(None, job()).unwrap_err();
-        assert!(queue_favourite(Some(&tx), job()).is_ok());
-        let busy = queue_favourite(Some(&tx), job()).unwrap_err();
+        let missing = queue_media(None, job()).unwrap_err();
+        assert!(queue_media(Some(&tx), job()).is_ok());
+        let busy = queue_media(Some(&tx), job()).unwrap_err();
         assert_ne!(busy, missing);
         drop(rx);
-        assert_eq!(queue_favourite(Some(&tx), job()), Err(missing));
+        assert_eq!(queue_media(Some(&tx), job()), Err(missing));
     }
 }

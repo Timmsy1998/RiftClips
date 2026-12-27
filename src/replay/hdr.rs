@@ -202,7 +202,7 @@ impl Capture {
         // Pass only captured frames through the expensive conversion. Duplicating
         // here when capture falls behind would delay the next real frame further.
         let filter = format!("{source}:output_fmt=rgbaf16,hwdownload,format=rgbaf16le");
-        let child = Command::new(&s.ffmpeg)
+        let child = Command::new(s.ffmpeg_executable()?)
             .creation_flags(0x08000000)
             .args([
                 "-nostdin",

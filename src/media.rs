@@ -190,11 +190,8 @@ fn run_inputs<'a>(
     inputs: impl Iterator<Item = Vec<&'a str>>,
     output: &[&str],
 ) -> Result<()> {
-    ensure!(
-        local(src) && src.is_file() && s.ffmpeg.is_file(),
-        "Check clip and FFmpeg paths"
-    );
-    let mut cmd = Command::new(&s.ffmpeg);
+    ensure!(local(src) && src.is_file(), "Check clip path");
+    let mut cmd = Command::new(s.ffmpeg_executable()?);
     cmd.creation_flags(0x08000000)
         .args(["-nostdin", "-v", "error", "-y"]);
     for input in inputs {

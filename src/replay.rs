@@ -311,10 +311,11 @@ fn video_filter(
 // Try a real frame. An encoder listed by FFmpeg may lack compatible hardware or drivers.
 fn detect(s: &Settings) -> Result<[&'static str; 5]> {
     ensure!(
-        s.engine == Engine::Lightweight && s.ffmpeg.is_file(),
+        s.engine == Engine::Lightweight,
         "Check Lightweight Recorder and FFmpeg settings"
     );
     let (width, height) = s.resolution.dimensions();
+    let executable = s.ffmpeg_executable()?;
     let probe_input = format!(
         "color=size={width}x{height}:rate={},format=nv12",
         s.frame_rate.fps()
@@ -323,7 +324,7 @@ fn detect(s: &Settings) -> Result<[&'static str; 5]> {
         ["h264_nvenc", "-preset", "p1", "-tune", "ll"],
         ["h264_amf", "-quality", "speed", "-usage", "lowlatency"],
     ] {
-        let mut probe = Command::new(&s.ffmpeg)
+        let mut probe = Command::new(executable)
             .creation_flags(0x08000000)
             .args([
                 "-nostdin",
@@ -469,7 +470,7 @@ impl Recorder {
             1
         };
         let fps = s.frame_rate.fps();
-        let mut cmd = Command::new(&s.ffmpeg);
+        let mut cmd = Command::new(s.ffmpeg_executable()?);
         cmd.creation_flags(0x08000000).args([
             "-nostdin",
             "-v",

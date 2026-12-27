@@ -14,7 +14,7 @@ use std::{
 };
 
 pub enum Task {
-    Configure(Settings),
+    Configure(Box<Settings>),
     Test,
     Check,
     SetupObs,
@@ -233,14 +233,18 @@ fn configure_rank(
     s: &Settings,
     tx: &SyncSender<RankConfig>,
 ) -> Result<Option<std::sync::Arc<tempfile::TempDir>>> {
-    let dir = if s.rank && s.engine != Engine::Obs {
+    let mut settings = s.clone();
+    if s.other_game() {
+        settings.rank = false;
+    }
+    let dir = if settings.rank && s.engine != Engine::Obs {
         let dir = tempfile::tempdir()?;
         crate::overlay::card::publish(&dir.path().join("rank.png"), &serde_json::Value::Null)?;
         Some(std::sync::Arc::new(dir))
     } else {
         None
     };
-    tx.send((s.clone(), dir.clone()))?;
+    tx.send((settings, dir.clone()))?;
     Ok(dir)
 }
 
@@ -390,6 +394,17 @@ fn game_capture(
             ui,
         )?),
     };
+    if let Some(detector) = &rec.detector {
+        for event in detector.events.try_iter() {
+            tracker.banner(event);
+        }
+        if detector.stopped() {
+            rec.detector = None;
+            let _ = ui.send(Update::Notice(
+                "Automatic events stopped. Check Windows English OCR and FFmpeg.".into(),
+            ));
+        }
+    }
     rec.mark(&mut tracker.markers);
     let status = rec.ready();
     if matches!(status, Ok(false)) {
@@ -477,7 +492,7 @@ fn capture(
                 launched = false;
                 ready = false;
                 test = None;
-                s = next;
+                s = *next;
                 badge = configure_rank(&s, &rank)?;
             }
             Ok(task @ (Task::SetupObs | Task::AddRank)) => {
@@ -522,10 +537,20 @@ fn capture(
             Err(mpsc::RecvTimeoutError::Timeout) => {}
         }
         let now = Instant::now();
-        let live = league::live(&http).ok();
-        let champ = live
-            .as_ref()
-            .and_then(|v| tracker.update(v, &s, now, || league::queue(&http, &s).ok()));
+        let other = s.other_game();
+        let live = if other {
+            None
+        } else {
+            league::live(&http).ok()
+        };
+        let champ = if other {
+            ((s.record_match() || s.events_enabled() || test.is_some())
+                && crate::audio::available(s.game))
+            .then(|| tracker.window(s.game.label()))
+        } else {
+            live.as_ref()
+                .and_then(|v| tracker.update(v, &s, now, || league::queue(&http, &s).ok()))
+        };
         if champ.is_none()
             && let Some(request) = &mut test
             && request.folder.is_none()
@@ -660,12 +685,13 @@ fn capture(
             recorder = None;
             ready = false;
             launched = false;
-            if s.events_enabled() || s.record_match() {
-                "Waiting for League"
+            if other && (s.events_enabled() || s.record_match()) {
+                format!("Waiting for {}", s.game.label())
+            } else if s.events_enabled() || s.record_match() {
+                "Waiting for League".to_owned()
             } else {
-                "No events selected"
+                "No events selected".into()
             }
-            .into()
         };
         if previous != state {
             let _ = ui.send(Update::State(state.clone()));

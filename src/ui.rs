@@ -317,7 +317,10 @@ impl App {
         self.setup = None;
         self.password = String::new();
         self.settings = self.draft.clone();
-        self.command(Task::Configure(self.settings.clone()), "Settings saved");
+        self.command(
+            Task::Configure(Box::new(self.settings.clone())),
+            "Settings saved",
+        );
         self.thumbs.cache.clear();
         self.refresh();
     }
@@ -617,10 +620,30 @@ impl App {
     fn recording_options(&mut self, ui: &mut Ui) {
         let obs = self.draft.engine == Engine::Obs;
         if !obs {
-            muted(
-                ui,
-                "League game window only   ·   Game audio   ·   Automatic AMD or NVIDIA H.264",
-            );
+            use crate::banners::Game;
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Game");
+                for game in [Game::League, Game::Tft, Game::Valorant, Game::Siege] {
+                    ui.selectable_value(&mut self.draft.game, game, game.label());
+                }
+            });
+            if self.draft.other_game() {
+                muted(
+                    ui,
+                    "Experimental · Captures the selected window including menus. English banners use local Windows OCR.",
+                );
+                if self.draft.game == Game::Tft {
+                    muted(
+                        ui,
+                        "TFT shares the League game window. Switch back before playing League.",
+                    );
+                }
+            } else {
+                muted(
+                    ui,
+                    "League game window only   ·   Game audio   ·   Automatic AMD or NVIDIA H.264",
+                );
+            }
         }
         ui.horizontal_wrapped(|ui| {
             if !obs {
@@ -628,7 +651,7 @@ impl App {
                     .on_hover_text(
                         "Use only when Windows HDR is on and automatic detection fails.",
                     );
-                ui.checkbox(&mut self.draft.full_match, "Record full matches");
+                let label=if self.draft.other_game(){"Record whole window session"}else{"Record full matches"};ui.checkbox(&mut self.draft.full_match,label);
                 if self.draft.full_match {
                     ui.checkbox(&mut self.draft.match_clips, "Save event clips too");
                 }
@@ -931,6 +954,29 @@ impl App {
             .show(ui, |ui| self.settings(ui));
     }
     fn events(&mut self, ui: &mut Ui) {
+        if self.draft.other_game() {
+            use crate::banners::Game;
+            ui.checkbox(&mut self.draft.banners, "Save automatic highlights");
+            ui.label(match self.draft.game {
+                Game::Valorant => {
+                    "Round results, spike planted, ace, clutch, flawless and match results"
+                }
+                Game::Tft => "Augment and portal selection, victory and defeat",
+                Game::Siege => "Round results, defuser planted and match results",
+                Game::League => unreachable!(),
+            });
+            muted(
+                ui,
+                "20 s before · 5 s after. English Windows OCR can miss or misread banners. No text is saved.",
+            );
+            if self.draft.record_match() {
+                ui.checkbox(
+                    &mut self.draft.match_clips,
+                    "Save event clips during full recordings",
+                );
+            }
+            return;
+        }
         muted(
             ui,
             "Set seconds before and after each event. Maximum length is 90 seconds.",

@@ -355,6 +355,23 @@ pub fn test_folder(
 }
 
 impl Tracker {
+    pub fn window(&mut self, label: &str) -> String {
+        if self.folder.is_empty() {
+            self.folder = format!("{} - {label}", Zoned::now().strftime("%Y/%m/%d/%H-%M-%S"));
+        }
+        label.to_owned()
+    }
+    pub fn banner(&mut self, event: &'static str) {
+        let now = Instant::now();
+        self.pending.push(Job {
+            folder: self.folder.clone(),
+            title: format!("{} - {event}", Zoned::now().strftime("%H-%M-%S")),
+            length: 25,
+            due: now + Duration::from_secs(5),
+            at: now,
+            kind: usize::MAX,
+        });
+    }
     pub fn folder(&self) -> &str {
         &self.folder
     }

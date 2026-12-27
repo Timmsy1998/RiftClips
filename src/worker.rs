@@ -31,7 +31,14 @@ pub enum Work {
     Summary(PathBuf, String, crate::events::Summary),
     Trim(Source, Job, Settings),
     Export(PathBuf, Settings),
+    Waveform(PathBuf, Settings, usize, f64, mpsc::Sender<Option<Vec<u8>>>),
     Probe(PathBuf, Settings, mpsc::Sender<Option<usize>>),
+    Reel(
+        PathBuf,
+        Settings,
+        Vec<media::highlights::Moment>,
+        media::Markers,
+    ),
     Cut(PathBuf, Settings, f64, f64, Vec<u16>, media::Markers),
     Match {
         timeline: media::Timeline,
@@ -141,9 +148,24 @@ fn process(job: Work, ui: &Ui) -> Result<()> {
             root
         }
         Work::Scan(root) => root,
+        Work::Waveform(file, s, track, start, reply) => {
+            let _ = reply.send(media::waveform(&s, &file, track, start).ok());
+            return Ok(());
+        }
         Work::Probe(file, s, reply) => {
             let _ = reply.send(media::tracks(&s, &file).ok());
             return Ok(());
+        }
+        Work::Reel(file, s, picks, markers) => {
+            let path = media::highlights::reel(&s, &file, &picks)
+                .context("Cannot render highlights. Check the source video and free space.")?;
+            let msg = if markers.save(&path).is_ok() {
+                "Highlight reel saved to Clips"
+            } else {
+                "Reel saved without event markers"
+            };
+            let _ = ui.send(Update::Notice(msg.into()));
+            s.library
         }
         Work::Cut(file, s, start, end, levels, events) => {
             let path = media::cut(&s, &file, start, end, &levels)

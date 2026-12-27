@@ -134,7 +134,11 @@ fn render(
     }
     // The native video child window always paints over egui. Reserve space
     // for the expanded editor in both the video bounds and the transport.
-    let height = if session.editor.expanded { 280. } else { 148. };
+    let height = if session.editor.expanded {
+        (ctx.available_rect().height() * 0.43).clamp(280., 380.)
+    } else {
+        148.
+    };
     let mut area = ctx.available_rect();
     area.max.y -= height;
     let defer = native::in_send_message();
@@ -175,8 +179,10 @@ fn render(
     }
     if defer {
         ctx.request_repaint_after(Duration::from_millis(16));
-    } else if let Some(before) = before {
-        session.video.apply(&before, &controls)?;
+    } else if let Some(before) = before
+        && !session.video.apply(&before, &controls)?
+    {
+        session.editor.notice = "Unsupported";
     }
     ctx.request_repaint_after(Duration::from_millis(100));
     Ok(())
@@ -185,6 +191,8 @@ fn render(
 #[derive(Default, Clone, Copy)]
 pub(super) struct Controls {
     pub playing: bool,
+    pub rate: f32,
+    pub step: bool,
     pub position: f64,
     pub duration: f64,
     pub volume: Option<f32>,

@@ -30,6 +30,15 @@ pub fn live(http: &Client) -> Result<Value> {
     json(http.get("https://127.0.0.1:2999/liveclientdata/allgamedata"))
 }
 
+pub fn rank_data(http: &Client, s: &Settings, path: &str) -> Result<Value> {
+    match path {
+        "/liveclientdata/playerlist" => {
+            json(http.get("https://127.0.0.1:2999/liveclientdata/playerlist"))
+        }
+        _ => lcu(http, s, path),
+    }
+}
+
 pub(crate) fn lcu(http: &Client, s: &Settings, path: &str) -> Result<Value> {
     let lock = std::fs::read_to_string(s.league.join("lockfile"))?;
     let parts = lock.trim().split(':').collect::<Vec<_>>();

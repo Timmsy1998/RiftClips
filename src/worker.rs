@@ -217,7 +217,7 @@ fn rank_loop(rx: Receiver<RankConfig>, ui: Ui) {
                         if pending.is_some() {
                             return serde_json::Value::Null;
                         }
-                        league::lcu(&http, &s, path).unwrap_or_default()
+                        league::rank_data(&http, &s, path).unwrap_or_default()
                     },
                     s.rank_avg,
                 );

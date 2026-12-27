@@ -119,8 +119,17 @@ fn parse(stats: &Value, key: &str) -> Option<Rank> {
         },
     })
 }
-fn visible(session: &Value) -> Vec<String> {
+fn eligible(p: &Value) -> bool {
+    ["isBot", "isAnonymous", "isHidden", "isMasked"]
+        .iter()
+        .all(|k| p[k].is_null() || p[k] == false)
+        && (p["nameVisibilityType"].is_null()
+            || matches!(p["nameVisibilityType"].as_str(), Some("VISIBLE" | "PUBLIC")))
+}
+
+fn visible(session: &Value, get: &mut impl FnMut(&str) -> Value) -> Vec<String> {
     let mut ids = Vec::new();
+    let mut missing = Vec::new();
     if session["phase"] != "InProgress" {
         return ids;
     }
@@ -129,14 +138,8 @@ fn visible(session: &Value) -> Vec<String> {
             let Some(id) = p["puuid"].as_str() else {
                 continue;
             };
-            if ["isBot", "isAnonymous", "isHidden", "isMasked"]
-                .iter()
-                .any(|k| !p[k].is_null() && p[k] != false)
-                || !(p["nameVisibilityType"].is_null()
-                    || matches!(p["nameVisibilityType"].as_str(), Some("VISIBLE" | "PUBLIC")))
-                || !["summonerName", "gameName", "riotIdGameName"]
-                    .iter()
-                    .any(|k| p[k].as_str().is_some_and(|s| !s.is_empty()))
+            if !eligible(p)
+                || id == "00000000-0000-0000-0000-000000000000"
                 || !(20..=120).contains(&id.len())
                 || !id
                     .bytes()
@@ -145,13 +148,67 @@ fn visible(session: &Value) -> Vec<String> {
             {
                 continue;
             }
-            ids.push(id.to_owned());
+            if ["summonerName", "gameName", "riotIdGameName"]
+                .iter()
+                .any(|k| p[k].as_str().is_some_and(|s| !s.trim().is_empty()))
+            {
+                ids.push(id.to_owned());
+            } else if missing.len() < 10
+                && let Some(sid) = p["summonerId"].as_u64().filter(|n| *n > 0)
+            {
+                missing.push((id, sid));
+            }
             if ids.len() == 10 {
                 return ids;
             }
         }
     }
+    // Gameflow can omit every name. Only accept a resolved Riot ID if the
+    // live game also shows its full name and tag on the player list.
+    if !missing.is_empty() {
+        add_visible_profiles(&mut ids, &missing, get);
+    }
     ids
+}
+
+fn add_visible_profiles(
+    ids: &mut Vec<String>,
+    missing: &[(&str, u64)],
+    get: &mut impl FnMut(&str) -> Value,
+) {
+    let live = get("/liveclientdata/playerlist");
+    let Some(players) = live.as_array().filter(|rows| !rows.is_empty()) else {
+        return;
+    };
+    let query = missing
+        .iter()
+        .map(|(_, sid)| sid.to_string())
+        .collect::<Vec<_>>()
+        .join(",");
+    let profiles = get(&format!("/lol-summoner/v2/summoners?ids=[{query}]"));
+    for profile in profiles.as_array().into_iter().flatten() {
+        let (Some(id), Some(sid)) = (profile["puuid"].as_str(), profile["summonerId"].as_u64())
+        else {
+            continue;
+        };
+        if missing.contains(&(id, sid))
+            && !ids.iter().any(|s| s == id)
+            && eligible(profile)
+            && ["gameName", "tagLine"]
+                .iter()
+                .all(|k| profile[k].as_str().is_some_and(|s| !s.trim().is_empty()))
+            && players.iter().any(|p| {
+                eligible(p)
+                    && p["riotIdGameName"] == profile["gameName"]
+                    && p["riotIdTagLine"] == profile["tagLine"]
+            })
+        {
+            ids.push(id.to_owned());
+            if ids.len() == 10 {
+                break;
+            }
+        }
+    }
 }
 
 fn mean(indices: &[usize]) -> (String, usize) {
@@ -193,7 +250,11 @@ impl Feed {
             *self = Self::default();
             return (json!({}), String::new());
         };
-        let mut ids = if average { visible(&session) } else { vec![] };
+        let mut ids = if average {
+            visible(&session, &mut get)
+        } else {
+            vec![]
+        };
         ids.sort_unstable();
         if self.ids != ids
             || self.key != key
@@ -265,6 +326,50 @@ mod tests {
             ""
         );
     }
+    #[test]
+    fn missing_names_require_visible_matching_riot_ids() {
+        let session = json!({"phase":"InProgress","gameData":{
+            "teamOne":[
+                {"summonerId":1,"puuid":"aaaaaaaaaaaaaaaaaaaa","summonerName":""},
+                {"summonerId":2,"puuid":"bbbbbbbbbbbbbbbbbbbb","isHidden":true},
+                {"summonerId":3,"puuid":"cccccccccccccccccccc","isBot":true}
+            ],
+            "teamTwo":[
+                {"summonerId":4,"puuid":"dddddddddddddddddddd"},
+                {"summonerId":5,"puuid":"eeeeeeeeeeeeeeeeeeee"},
+                {"summonerId":6,"puuid":"ffffffffffffffffffff"}
+            ]
+        }});
+        let mut feed = Feed::default();
+        for (enabled, live, count) in [(false, true, 0), (true, false, 0), (true, true, 2)] {
+            let (data, text) = feed.read(|path| match path {
+                "/lol-gameflow/v1/session" => session.clone(),
+                "/lol-ranked/v1/current-ranked-stats" => json!({"queueMap":{(SOLO):{"tier":"GOLD","division":"I"}}}),
+                "/liveclientdata/playerlist" if enabled && !live => Value::Null,
+                "/liveclientdata/playerlist" if enabled => json!([
+                    {"riotIdGameName":"A","riotIdTagLine":"EUW"},
+                    {"riotIdGameName":"D","riotIdTagLine":"EUW"},
+                    {"riotIdGameName":"E","riotIdTagLine":"OTHER"},
+                    {"riotIdGameName":"F","riotIdTagLine":"EUW","isMasked":true}
+                ]),
+                "/lol-summoner/v2/summoners?ids=[1,4,5,6]" if live => json!([
+                    {"summonerId":4,"puuid":"dddddddddddddddddddd","gameName":"D","tagLine":"EUW"},
+                    {"summonerId":1,"puuid":"aaaaaaaaaaaaaaaaaaaa","gameName":"A","tagLine":"EUW"},
+                    {"summonerId":5,"puuid":"eeeeeeeeeeeeeeeeeeee","gameName":"E","tagLine":"EUW"},
+                    {"summonerId":6,"puuid":"ffffffffffffffffffff","gameName":"F","tagLine":"EUW"}
+                ]),
+                "/lol-ranked/v1/ranked-stats/aaaaaaaaaaaaaaaaaaaa"
+                | "/lol-ranked/v1/ranked-stats/dddddddddddddddddddd" => json!({"queueMap":{(SOLO):{"tier":"EMERALD","division":"II"}}}),
+                _ => panic!("unexpected request"),
+            }, enabled);
+            assert_eq!(data["count"], count);
+            assert_eq!(
+                text.contains("Lobby average Emerald II (2 ranked)"),
+                count == 2
+            );
+        }
+    }
+
     #[test]
     fn retry_missing_stats() {
         let mut feed = Feed::default();

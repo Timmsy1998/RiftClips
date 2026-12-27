@@ -270,13 +270,100 @@ pub fn save_markers(path: &Path, timeline: &Timeline) -> Result<()> {
     }
     Ok(())
 }
-pub fn markers(path: &Path) -> Option<Vec<(f64, usize)>> {
+// Existing match files store seconds from the start. OBS stream-copy trims can
+// include an extra keyframe prefix, so resolve those offsets from the real end.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(untagged)]
+pub enum Markers {
+    Start(Vec<(f64, usize)>),
+    End { before_end: Vec<(f64, usize)> },
+}
+impl Markers {
+    pub fn from_start(events: &[(Instant, usize)], start: Instant) -> Self {
+        Self::Start(
+            events
+                .iter()
+                .filter_map(|&(at, kind)| {
+                    Some((at.checked_duration_since(start)?.as_secs_f64(), kind))
+                })
+                .collect(),
+        )
+    }
+    pub fn from_end(events: &[(Instant, usize)], end: Instant) -> Self {
+        Self::End {
+            before_end: events
+                .iter()
+                .filter_map(|&(at, kind)| {
+                    Some((end.checked_duration_since(at)?.as_secs_f64(), kind))
+                })
+                .collect(),
+        }
+    }
+    pub fn selection(events: &[(f64, usize)], start: f64, end: f64) -> Self {
+        Self::Start(
+            events
+                .iter()
+                .filter_map(|&(at, kind)| (start..end).contains(&at).then_some((at - start, kind)))
+                .collect(),
+        )
+    }
+    pub fn save(&self, path: &Path) -> Result<()> {
+        let (Self::Start(list) | Self::End { before_end: list }) = self;
+        if !list.is_empty() {
+            crate::config::write(&marker_key(path)?, &serde_json::to_vec(self)?)?;
+        }
+        Ok(())
+    }
+    fn resolve(self, duration: f64) -> Vec<(f64, usize)> {
+        let mut list = match self {
+            Self::Start(list) => list,
+            Self::End { mut before_end } => {
+                for (time, _) in &mut before_end {
+                    *time = duration - *time;
+                }
+                before_end
+            }
+        };
+        list.truncate(2048);
+        list.retain(|(time, kind)| {
+            (0.0..=duration).contains(time) && crate::events::marker_label(*kind).is_some()
+        });
+        list.sort_by(|a, b| a.0.total_cmp(&b.0));
+        list
+    }
+}
+pub fn markers(path: &Path, duration: f64) -> Option<Vec<(f64, usize)>> {
     use std::io::Read;
     let input = fs::File::open(crate::config::data().join(marker_key(path).ok()?)).ok()?;
-    let mut list: Vec<(f64, usize)> = serde_json::from_reader(input.take(96 * 1024)).ok()?;
-    list.truncate(2048);
-    list.retain(|(time, kind)| (0.0..86400.).contains(time) && *kind < crate::events::EVENTS.len());
-    Some(list)
+    let markers: Markers = serde_json::from_reader(input.take(96 * 1024)).ok()?;
+    Some(markers.resolve(duration))
+}
+
+#[test]
+fn timeline_offsets_and_cuts() {
+    let now = Instant::now();
+    let events = [
+        (now - Duration::from_secs(10), 0),
+        (now - Duration::from_secs(3), 5),
+    ];
+    assert_eq!(
+        Markers::from_start(&events, now - Duration::from_secs(6)).resolve(6.),
+        [(3., 5)]
+    );
+    let bytes = serde_json::to_vec(&Markers::from_end(&events, now)).unwrap();
+    assert_eq!(
+        serde_json::from_slice::<Markers>(&bytes)
+            .unwrap()
+            .resolve(7.),
+        [(4., 5)]
+    );
+    let old: Markers = serde_json::from_str("[[5,1],[1,0],[4,7],[2,999],[9,0]]").unwrap();
+    let list = old.resolve(6.);
+    assert_eq!(list, [(1., 0), (4., 7), (5., 1)]);
+    assert_eq!(
+        Markers::selection(&list, 1., 5.).resolve(4.),
+        [(0., 0), (3., 7)]
+    );
 }
 
 fn library_video(s: &Settings, src: &Path) -> Result<()> {

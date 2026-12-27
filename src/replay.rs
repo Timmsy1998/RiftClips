@@ -130,15 +130,29 @@ impl Ring {
             }
         }
         ensure!(!groups.is_empty(), "No video buffered");
-        Ok(Snapshot(Arc::new(groups)))
+        Ok(Snapshot {
+            chunks: Arc::new(groups),
+            start: self.groups[start].start,
+        })
     }
 }
 type Chunks = Vec<Arc<Vec<u8>>>;
-#[cfg_attr(test, derive(Default))]
-pub struct Snapshot(Arc<Chunks>);
+pub struct Snapshot {
+    chunks: Arc<Chunks>,
+    pub start: Instant,
+}
+#[cfg(test)]
+impl Default for Snapshot {
+    fn default() -> Self {
+        Self {
+            chunks: Arc::default(),
+            start: Instant::now(),
+        }
+    }
+}
 impl Snapshot {
     pub fn write(&self, mut file: impl Write) -> Result<()> {
-        for bytes in self.0.iter() {
+        for bytes in self.chunks.iter() {
             file.write_all(bytes)?;
         }
         Ok(())
@@ -628,7 +642,7 @@ impl Recorder {
             .lock()
             .map_err(|_| anyhow::anyhow!("Buffer failed"))?
             .snapshot(length)?;
-        self.outstanding.push(Arc::downgrade(&snap.0));
+        self.outstanding.push(Arc::downgrade(&snap.chunks));
         Ok(snap)
     }
 }
@@ -710,7 +724,7 @@ mod tests {
             }
         }
         assert_eq!(ring.size, 13 * 3 * PACKET);
-        assert_eq!(ring.snapshot(8).unwrap().0.len(), 9);
+        assert_eq!(ring.snapshot(8).unwrap().chunks.len(), 9);
     }
 
     #[test]
@@ -727,6 +741,7 @@ mod tests {
         }
         assert_eq!(ring.size, 95 * 2 * PACKET);
         let saved = ring.snapshot(8).unwrap();
+        assert_eq!(saved.start, start + Duration::from_secs(91));
         p[1] = 1;
         ring.push(&p, start + Duration::from_secs(100));
         let mut data = vec![];

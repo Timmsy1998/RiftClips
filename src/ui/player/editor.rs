@@ -1,4 +1,5 @@
 use super::*;
+mod timeline;
 
 pub(super) struct Source {
     pub file: PathBuf,
@@ -61,6 +62,7 @@ impl Mixer {
         if self.levels.len() > 1 {
             ui.small("RiftClips split audio uses 1 for the full mix, 2 for game, then added sources. Set 1 to zero to remix.");
         }
+        ui.spacing_mut().slider_width = (ui.available_width() - 150.).clamp(80., 260.);
         for (i, gain) in self.levels.iter_mut().enumerate() {
             ui.add(
                 Slider::new(gain, 0..=200)
@@ -77,7 +79,9 @@ impl Mixer {
 pub(super) struct Editor {
     mixer: Mixer,
     source: Arc<Source>,
-    events: Vec<(f64, usize)>,
+    events: Option<Vec<(f64, usize)>>,
+    pub(super) expanded: bool,
+    next_event: usize,
     start: f64,
     end: Option<f64>,
     preview: bool,
@@ -87,7 +91,9 @@ impl Editor {
     pub fn new(source: Arc<Source>) -> Self {
         Self {
             mixer: Mixer::default(),
-            events: media::markers(&source.file).unwrap_or_default(),
+            events: None,
+            expanded: false,
+            next_event: 0,
             source,
             start: 0.,
             end: None,
@@ -108,50 +114,14 @@ impl Editor {
             }
             self.preview = false;
         }
-        let (rect, bar) = ui.allocate_exact_size(vec2(ui.available_width(), 16.), Sense::click());
-        let x = |t: f64| rect.left() + rect.width() * (t / c.duration).clamp(0., 1.) as f32;
-        ui.painter().rect_filled(rect, 2, LINE);
-        if end > self.start {
-            ui.painter().rect_filled(
-                Rect::from_x_y_ranges(x(self.start)..=x(end), rect.y_range()),
-                2,
-                Color32::from_rgb(59, 85, 57),
-            );
+        let events = self.events.get_or_insert_with(|| {
+            media::markers(&self.source.file, c.duration).unwrap_or_default()
+        });
+        if let Some(time) = timeline::draw(ui, events, self.start, end, c, &mut self.next_event) {
+            c.position = time;
+            self.preview = false;
         }
-        let cursor = bar.hover_pos().or_else(|| bar.interact_pointer_pos());
-        let mut nearest = None;
-        let mut distance = 8.;
-        for &(time, kind) in &self.events {
-            if time > c.duration {
-                continue;
-            }
-            let point = pos2(x(time), rect.center().y);
-            ui.painter().circle_filled(point, 4., GREEN);
-            if let Some(p) = cursor
-                && (p.x - point.x).abs() < distance
-            {
-                nearest = Some((time, kind));
-                distance = (p.x - point.x).abs();
-            }
-        }
-        ui.painter()
-            .vline(x(c.position), rect.y_range(), Stroke::new(2_f32, WHITE));
-        bar.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, "Jump to match event"));
-        if let Some(p) = cursor {
-            let time = nearest.map_or_else(
-                || ((p.x - rect.left()) / rect.width()).clamp(0., 1.) as f64 * c.duration,
-                |e| e.0,
-            );
-            if bar.clicked() {
-                c.position = time;
-                self.preview = false;
-            }
-            bar.on_hover_text(format!(
-                "{}  {}",
-                clock(time),
-                nearest.map_or("Seek", |e| EVENTS[e.1])
-            ));
-        }
+        let expanded = self.expanded;
         ui.horizontal(|ui| {
             if ui
                 .button(format!("Start  {}", clock(self.start)))
@@ -171,32 +141,16 @@ impl Editor {
                 self.preview = false;
                 self.notice = "";
             }
-            ui.menu_button("Edit", |ui| {
-                ui.set_width(275.);
-                ui.horizontal(|ui| {
-                    ui.label("In");
-                    ui.add(
-                        DragValue::new(&mut self.start)
-                            .speed(0.01)
-                            .range(0.0..=c.duration)
-                            .suffix(" s"),
-                    );
-                    ui.label("Out");
-                    ui.add(
-                        DragValue::new(self.end.get_or_insert(c.duration))
-                            .speed(0.01)
-                            .range(0.0..=c.duration)
-                            .suffix(" s"),
-                    );
-                });
-                if ui.button("Whole video").clicked() {
-                    self.start = 0.;
-                    self.end = None;
-                    self.preview = false;
-                }
-                ui.separator();
-                self.mixer.draw(ui, &self.source);
-            });
+            if ui
+                .add(
+                    Button::new(RichText::new("Edit").color(if expanded { SIDE } else { WHITE }))
+                        .selected(expanded),
+                )
+                .clicked()
+            {
+                self.expanded = !expanded;
+                ui.ctx().request_repaint();
+            }
             let end = self.end.unwrap_or(c.duration);
             let valid = (1.0..=21600.).contains(&(end - self.start));
             if ui.add_enabled(valid, Button::new("Preview")).clicked() {
@@ -222,6 +176,7 @@ impl Editor {
                         } else {
                             vec![]
                         },
+                        media::Markers::selection(events, self.start, end),
                     ))
                     .is_ok()
                 {
@@ -238,6 +193,48 @@ impl Editor {
                 ui.label(self.notice);
             }
         });
+        if expanded {
+            ui.separator();
+            ui.horizontal_top(|ui| {
+                ui.vertical(|ui| {
+                    ui.set_width(136.);
+                    let mut out = self.end.unwrap_or(c.duration);
+                    for (label, value) in [("In", &mut self.start), ("Out", &mut out)] {
+                        ui.horizontal(|ui| {
+                            ui.add_sized([32., 20.], Label::new(label));
+                            if ui
+                                .add(
+                                    DragValue::new(value)
+                                        .speed(0.01)
+                                        .range(0.0..=c.duration)
+                                        .suffix(" s"),
+                                )
+                                .changed()
+                            {
+                                self.preview = false;
+                                self.notice = "";
+                            }
+                        });
+                    }
+                    self.end = (out != c.duration).then_some(out);
+                    if ui.button("Whole video").clicked() {
+                        self.start = 0.;
+                        self.end = None;
+                        self.preview = false;
+                        self.notice = "";
+                    }
+                });
+                ui.separator();
+                ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        ui.vertical(|ui| {
+                            ui.set_width(ui.available_width());
+                            self.mixer.draw(ui, &self.source);
+                        });
+                    });
+            });
+        }
     }
 }
 
@@ -252,7 +249,9 @@ fn preview_stops_at_selection_end_and_fits_window() {
     let mut edit = Editor {
         mixer: Mixer::default(),
         source,
-        events: vec![(2., 0)],
+        events: Some(vec![(2., 0)]),
+        expanded: false,
+        next_event: 0,
         start: 1.,
         end: Some(6.),
         preview: true,
@@ -279,4 +278,50 @@ fn preview_stops_at_selection_end_and_fits_window() {
     );
     assert!(!c.playing && !edit.preview);
     assert_eq!(c.position, 6.);
+}
+
+#[test]
+fn expanded_mixer_fits_minimum_transport() {
+    let (queue, _rx) = mpsc::sync_channel(1);
+    let mut edit = Editor::new(Arc::new(Source {
+        settings: Settings::default(),
+        file: PathBuf::new(),
+        queue,
+    }));
+    edit.expanded = true;
+    edit.events = Some(vec![(12., 0)]);
+    edit.mixer.levels = vec![100; 8];
+    edit.mixer.custom = true;
+    let mut c = Controls {
+        duration: 60.,
+        volume: Some(1.),
+        ..Default::default()
+    };
+    let ctx = Context::default();
+    ctx.style_mut(|s| {
+        s.spacing.button_padding = vec2(12., 7.);
+        s.text_styles
+            .insert(TextStyle::Body, FontId::proportional(15.));
+        s.text_styles
+            .insert(TextStyle::Button, FontId::proportional(14.));
+    });
+    for _ in 0..2 {
+        let _ = ctx.run(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(540., 380.))),
+                ..Default::default()
+            },
+            |ctx| {
+                let panel = TopBottomPanel::bottom("transport")
+                    .exact_height(280.)
+                    .frame(Frame::new().inner_margin(Margin::symmetric(18, 8)))
+                    .show(ctx, |ui| {
+                        c.draw(ui, false, &mut None);
+                        edit.draw(ui, &mut c);
+                    });
+                assert_eq!(panel.response.rect.min, pos2(0., 100.));
+                assert_eq!(panel.response.rect.max, pos2(540., 380.));
+            },
+        );
+    }
 }

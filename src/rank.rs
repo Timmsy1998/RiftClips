@@ -231,7 +231,7 @@ fn mean(indices: &[usize]) -> (String, usize) {
 pub struct Feed {
     ids: Vec<String>,
     key: &'static str,
-    indices: Vec<usize>,
+    indices: Vec<(String, usize)>,
     retry: Option<std::time::Instant>,
 }
 impl Feed {
@@ -264,7 +264,9 @@ impl Feed {
             self.indices.clear();
             for id in &ids {
                 match parse(&get(&format!("/lol-ranked/v1/ranked-stats/{id}")), key) {
-                    Some(rank) => self.indices.extend(rank.index),
+                    Some(rank) => self
+                        .indices
+                        .extend(rank.index.map(|index| (id.clone(), index))),
                     None => self.retry = Some(std::time::Instant::now() + Duration::from_secs(30)),
                 }
                 thread::sleep(Duration::from_millis(100));
@@ -272,7 +274,21 @@ impl Feed {
             self.ids = ids;
             self.key = key;
         }
-        let (average, count) = mean(&self.indices);
+        let (average, count) = mean(&self.indices.iter().map(|p| p.1).collect::<Vec<_>>());
+        let teams = ["teamOne", "teamTwo"].map(|team| {
+            let roster = session["gameData"][team].as_array();
+            let indices = self
+                .indices
+                .iter()
+                .filter(|(id, _)| {
+                    roster.is_some_and(|players| {
+                        players.iter().any(|p| p["puuid"] == *id && eligible(p))
+                    })
+                })
+                .map(|p| p.1)
+                .collect::<Vec<_>>();
+            mean(&indices)
+        });
         let basis = if key == FLEX { "Flex" } else { "Solo/Duo" };
         let Rank {
             tier, division, lp, ..
@@ -284,10 +300,16 @@ impl Feed {
         if count >= 2 {
             text.push_str(&format!("   Lobby average {average} ({count} ranked)"));
         }
-        (
-            json!({"queue":queue,"basis":basis,"tier":tier,"division":division,"lp":lp,"average":average,"count":count}),
-            text,
-        )
+        let mut data = json!({"queue":queue,"basis":basis,"tier":tier,"division":division,"lp":lp,"average":average,"count":count});
+        if teams.iter().all(|(_, n)| *n >= 2) {
+            text.push_str(&format!(
+                "   Blue {} ({})   Red {} ({})",
+                teams[0].0, teams[0].1, teams[1].0, teams[1].1
+            ));
+            data["blue"] = json!(teams[0].0);
+            data["red"] = json!(teams[1].0);
+        }
+        (data, text)
     }
 }
 
@@ -382,6 +404,41 @@ mod tests {
             assert_eq!(data["count"], if ready { 2 } else { 0 });
             assert_eq!(feed.retry.is_some(), !ready);
             feed.retry = Some(std::time::Instant::now());
+        }
+    }
+    #[test]
+    fn team_means_reuse_visible_ranks() {
+        let mut feed = Feed::default();
+        let mut session = json!({"phase":"InProgress","gameData":{"queueId":420}});
+        for (team, letters) in [("teamOne", "ab"), ("teamTwo", "cd")] {
+            session["gameData"][team] = json!(
+                letters
+                    .chars()
+                    .map(|c| json!({"gameName":"Name","puuid":c.to_string().repeat(20)}))
+                    .collect::<Vec<_>>()
+            );
+        }
+        for swapped in [false, true] {
+            let (data, text) = feed.read(
+                |path| {
+                    if path.ends_with("/session") {
+                        return session.clone();
+                    }
+                    let tier = if path.ends_with('a') || path.ends_with('b') {
+                        "GOLD"
+                    } else {
+                        "SILVER"
+                    };
+                    json!({"queueMap":{(SOLO):{"tier":tier,"division":"I"}}})
+                },
+                true,
+            );
+            assert_eq!(data["blue"], if swapped { "Silver I" } else { "Gold I" });
+            assert_eq!(data["red"], if swapped { "Gold I" } else { "Silver I" });
+            assert!(text.contains("Blue") && !data.to_string().contains("puuid"));
+            let old = session["gameData"]["teamOne"].take();
+            session["gameData"]["teamOne"] = session["gameData"]["teamTwo"].take();
+            session["gameData"]["teamTwo"] = old;
         }
     }
     #[test]

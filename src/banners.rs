@@ -147,7 +147,7 @@ impl Detector {
         let filter = format!(
             "gfxcapture=hwnd={hwnd}:max_framerate=2:width=1280:height=720:resize_mode=scale_aspect:display_border=1,hwdownload,format=bgra,scale=1280:720,crop=960:432:160:0[scan]"
         );
-        let mut child = Command::new(&s.ffmpeg)
+        let mut child = Command::new(s.ffmpeg_executable()?)
             .creation_flags(0x08000000)
             .args([
                 "-nostdin",

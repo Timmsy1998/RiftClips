@@ -237,6 +237,7 @@ fn receive(input: impl Read, ring: &Mutex<Ring>, mut recording: Option<MatchWrit
 }
 
 pub struct Recorder {
+    pub detector: Option<crate::banners::Detector>,
     pub folder: String,
     child: Child,
     hdr: Option<hdr::Capture>,
@@ -342,7 +343,7 @@ impl Recorder {
         // Resize before readback. A single conversion thread avoids the
         // incompatible BGRA surfaces on some AMD D3D11 drivers.
         let (warning, audio_warnings) = std::sync::mpsc::channel();
-        let game = crate::audio::Game::find(&s.audio_sources, warning)?;
+        let game = crate::audio::Game::find(s.game, &s.audio_sources, warning)?;
         let encoder = detect(s)?;
         let amd = encoder[0] == "h264_amf";
         let _ = ui.send(Update::Notice(format!(
@@ -438,6 +439,7 @@ impl Recorder {
         }));
         let mut recorder = Self {
             folder: folder.into(),
+            detector: None,
             child,
             hdr: None,
             reader: None,
@@ -450,6 +452,16 @@ impl Recorder {
         };
         if let Some((white, writer)) = hdr {
             recorder.hdr = Some(hdr::Capture::start(s, &source, white, writer)?);
+        }
+        if s.other_game() && s.events_enabled() {
+            match crate::banners::Detector::start(s, game.hwnd) {
+                Ok(detector) => recorder.detector = Some(detector),
+                Err(_) => {
+                    let _ = ui.send(Update::Notice(
+                        "Automatic events unavailable. Check FFmpeg.".into(),
+                    ));
+                }
+            }
         }
         let recording = if s.record_match() && !folder.is_empty() {
             match MatchWriter::open(s, folder, work, ui) {

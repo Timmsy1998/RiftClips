@@ -176,18 +176,23 @@ pub struct Game {
     extras: Vec<Source>,
     warning: Sender<usize>,
 }
+fn target(game: crate::banners::Game) -> Option<Window> {
+    windows().into_iter().find(|w| {
+        w.path.file_name().is_some_and(|n| game.accepts(n))
+            && unsafe { IsIconic(w.hwnd as HWND) } == 0
+    })
+}
+pub fn available(game: crate::banners::Game) -> bool {
+    target(game).is_some()
+}
 impl Game {
-    pub fn find(extras: &[Source], warning: Sender<usize>) -> Result<Self> {
+    pub fn find(
+        game: crate::banners::Game,
+        extras: &[Source],
+        warning: Sender<usize>,
+    ) -> Result<Self> {
         validate(extras)?;
-        let window = windows()
-            .into_iter()
-            .find(|w| {
-                w.path
-                    .file_name()
-                    .is_some_and(|n| n.eq_ignore_ascii_case(GAME))
-                    && unsafe { IsIconic(w.hwnd as HWND) } == 0
-            })
-            .context("Waiting for a visible League game window")?;
+        let window = target(game).context("Waiting for a visible game window")?;
         Ok(Self {
             hwnd: window.hwnd,
             window,

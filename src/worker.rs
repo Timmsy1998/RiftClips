@@ -4,6 +4,7 @@ use crate::{
     league, media,
     obs::Obs,
     replay::{Recorder, Snapshot},
+    tft,
 };
 use anyhow::{Context, Result};
 use std::{
@@ -371,6 +372,38 @@ struct TestRequest {
     folder: Option<String>,
 }
 
+fn queue_clip(work: &SyncSender<Work>, s: &Settings, job: Job, data: Snapshot) -> Result<()> {
+    work.try_send(Work::Trim(Source::Game(data), job, s.clone()))
+        .map_err(|_| anyhow::anyhow!("Media queue full"))
+}
+
+fn save_tft(
+    outcome: tft::Outcome,
+    tracker: &mut Tracker,
+    rec: &mut Recorder,
+    result: &mut Option<tft::Pending>,
+    work: &SyncSender<Work>,
+    s: &Settings,
+    closing: bool,
+) -> Result<()> {
+    let job = tracker.highlight(match outcome {
+        tft::Outcome::Banner(name) => name,
+        _ => "TFT match end",
+    });
+    // Only a new live event still needs post-roll. OCR already waited five seconds.
+    if outcome == tft::Outcome::Live && !closing {
+        tracker.pending.push(job);
+        return Ok(());
+    }
+    let data = rec.snapshot(job.length)?;
+    if let tft::Outcome::Check(id, fallback) = outcome {
+        anyhow::ensure!(result.is_none(), "Waiting for previous TFT result");
+        *result = Some(tft::Pending::new(id, fallback, job, data));
+        return Ok(());
+    }
+    queue_clip(work, s, job, data)
+}
+
 fn game_capture(
     badge: Option<&tempfile::TempDir>,
     recorder: &mut Option<Recorder>,
@@ -396,12 +429,14 @@ fn game_capture(
     };
     if let Some(detector) = &rec.detector {
         for event in detector.events.try_iter() {
-            tracker.banner(event);
+            if !s.tft_events() || tracker.tft.banner(event, Instant::now()) {
+                tracker.banner(event);
+            }
         }
         if detector.stopped() {
             rec.detector = None;
             let _ = ui.send(Update::Notice(
-                "Automatic events stopped. Check Windows English OCR and FFmpeg.".into(),
+                "OCR stopped. Check Windows English OCR and FFmpeg.".into(),
             ));
         }
     }
@@ -430,10 +465,9 @@ fn game_capture(
         .position(|j| status.is_err() || j.due <= Instant::now())
     {
         let job = tracker.pending.remove(i);
-        let result = rec.snapshot(job.length).and_then(|data| {
-            work.try_send(Work::Trim(Source::Game(data), job, s.clone()))
-                .map_err(|_| anyhow::anyhow!("Media queue full"))
-        });
+        let result = rec
+            .snapshot(job.length)
+            .and_then(|data| queue_clip(work, s, job, data));
         if let Err(err) = result {
             let _ = ui.send(Update::Notice(format!("Save failed. {err}")));
         }
@@ -471,6 +505,7 @@ fn capture(
     };
     let mut owned = None;
     let mut recorder = None;
+    let mut result = None;
     let mut retry = Instant::now();
     let mut ready = false;
     let mut checked = Instant::now();
@@ -485,6 +520,7 @@ fn capture(
             Ok(Task::Configure(next)) => {
                 stop(&mut owned, ui);
                 recorder = None;
+                result = None;
                 retry = Instant::now();
                 finish(&mut tracker, &s);
                 tracker = Tracker::default();
@@ -537,6 +573,13 @@ fn capture(
             Err(mpsc::RecvTimeoutError::Timeout) => {}
         }
         let now = Instant::now();
+        if let Some((job, data)) = tft::Pending::resolve(&mut result, &http, &s, now)
+            && queue_clip(&work, &s, job, data).is_err()
+        {
+            let _ = ui.send(Update::Notice(
+                "Media queue full. TFT highlight could not be saved.".into(),
+            ));
+        }
         let other = s.other_game();
         let live = if other {
             None
@@ -576,7 +619,11 @@ fn capture(
             finish(&mut tracker, &s);
             tracker = Tracker::default();
         }
-        let active = (playing && (s.record_match() || s.events_enabled()))
+        if s.tft_events() && champ.is_some() {
+            tracker.tft.poll(&http, &s, now);
+        }
+        let automatic = s.events_enabled() && !tracker.tft.other_mode();
+        let active = (playing && (s.record_match() || automatic))
             || test.is_some()
             || !tracker.pending.is_empty();
         let state = if active && s.engine != Engine::Obs {
@@ -599,6 +646,15 @@ fn capture(
                 &s,
                 ui,
             );
+            let closing = champ.is_none() || status.is_err();
+            if s.tft_events()
+                && let Some(rec) = recorder.as_mut()
+                && let Some(outcome) = tracker.tft.outcome(closing, Instant::now())
+                && let Err(err) =
+                    save_tft(outcome, &mut tracker, rec, &mut result, &work, &s, closing)
+            {
+                let _ = ui.send(Update::Notice(format!("Save failed. {err}")));
+            }
             match status {
                 Ok(true) => format!("{}  /  Buffer active", champ.as_deref().unwrap_or("Game")),
                 Ok(false) => "Starting game capture".into(),
@@ -685,7 +741,9 @@ fn capture(
             recorder = None;
             ready = false;
             launched = false;
-            if other && (s.events_enabled() || s.record_match()) {
+            if tracker.tft.other_mode() {
+                "Waiting for TFT. A different League mode is running.".into()
+            } else if other && (s.events_enabled() || s.record_match()) {
                 format!("Waiting for {}", s.game.label())
             } else if s.events_enabled() || s.record_match() {
                 "Waiting for League".to_owned()

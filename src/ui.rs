@@ -630,7 +630,7 @@ impl App {
             if self.draft.other_game() {
                 muted(
                     ui,
-                    "Experimental · Captures the selected window including menus. English banners use local Windows OCR.",
+                    "Experimental · Captures the selected window including menus.",
                 );
                 if self.draft.game == Game::Tft {
                     muted(
@@ -957,6 +957,24 @@ impl App {
         if self.draft.other_game() {
             use crate::banners::Game;
             ui.checkbox(&mut self.draft.banners, "Save automatic highlights");
+            if self.draft.game == Game::Tft {
+                muted(
+                    ui,
+                    "TFT match end when local game data or a matching placement is available.",
+                );
+            } else {
+                muted(
+                    ui,
+                    "Automatic highlights for this game currently require English Windows OCR.",
+                );
+            }
+            ui.add_enabled(
+                self.draft.banners,
+                Checkbox::new(
+                    &mut self.draft.ocr_fallback,
+                    "Use local OCR for missing events across supported games",
+                ),
+            );
             ui.label(match self.draft.game {
                 Game::Valorant => {
                     "Round results, spike planted, ace, clutch, flawless and match results"
@@ -967,7 +985,7 @@ impl App {
             });
             muted(
                 ui,
-                "20 s before · 5 s after. English Windows OCR can miss or misread banners. No text is saved.",
+                "OCR clips use 20 s before · 5 s after. English Windows OCR can miss or misread banners. No text is saved.",
             );
             if self.draft.record_match() {
                 ui.checkbox(

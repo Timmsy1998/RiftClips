@@ -4,6 +4,7 @@ mod banners;
 mod catalog;
 mod config;
 mod development;
+mod encoder;
 mod events;
 mod league;
 mod media;

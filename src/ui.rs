@@ -3,6 +3,7 @@ mod dashboard;
 mod editor;
 mod icons;
 use icons::Icon;
+mod extensions;
 mod native;
 mod player;
 mod preferences;
@@ -482,6 +483,7 @@ pub struct App {
     sheets: HashMap<usize, TextureHandle>,
     tray: Option<TrayIcon>,
     clips: Vec<Clip>,
+    views: extensions::Views,
     source_picker_open: bool,
     device_scan: Option<std::thread::JoinHandle<(Vec<crate::audio::Source>, bool)>>,
     applications: Vec<crate::audio::Source>,
@@ -497,6 +499,8 @@ pub struct App {
     thumbs: Thumbs,
     loading: bool,
     startup: Option<startup::Splash>,
+    benchmark: Option<mpsc::Receiver<String>>,
+    benchmark_result: String,
     editor: Option<editor::Editor>,
 }
 impl App {
@@ -568,6 +572,7 @@ impl App {
             sheets: HashMap::new(),
             tray,
             clips: vec![],
+            views: extensions::load(&crate::config::data().join("Extensions")),
             source_picker_open: false,
             device_scan: None,
             applications: vec![],
@@ -583,6 +588,8 @@ impl App {
             thumbs: Thumbs::new(),
             loading: false,
             startup: Some(startup::Splash::new()),
+            benchmark: None,
+            benchmark_result: String::new(),
             editor: None,
         };
         app.refresh();
@@ -1043,7 +1050,7 @@ impl App {
             } else {
                 muted(
                     ui,
-                    "League game window only   ·   Game audio   ·   Automatic AMD or NVIDIA H.264",
+                    "League game window only   ·   Game audio   ·   Hardware video encoding",
                 );
             }
         }
@@ -1074,6 +1081,43 @@ impl App {
         });
         if !obs {
             use crate::config::{FrameRate, Quality, Resolution};
+            ui.checkbox(&mut self.draft.quick_sync, "Require Intel Quick Sync")
+                .on_hover_text(
+                    "When off, automatically try NVIDIA, AMD and Intel hardware in order.",
+                );
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Recording codec");
+                ui.selectable_value(&mut self.draft.hevc, false, "H.264");
+                ui.selectable_value(&mut self.draft.hevc, true, "HEVC")
+                    .on_hover_text("Requires a hardware HEVC encoder and a compatible player.");
+            });
+            if let Some(rx) = &self.benchmark {
+                match rx.try_recv() {
+                    Err(mpsc::TryRecvError::Empty) => {}
+                    result => {
+                        self.benchmark_result =
+                            result.unwrap_or_else(|_| "Benchmark interrupted.".into());
+                        self.benchmark = None;
+                    }
+                }
+            }
+            let busy = self.benchmark.is_some();
+            if ui.add_enabled(!busy, Button::new(if busy { "Testing encoders…" } else { "Benchmark encoders" }))
+                .on_hover_text("Encode 120 synthetic frames per encoder at the selected settings using saved FFmpeg. Includes startup time. Run outside a match to avoid GPU contention.")
+                .clicked() {
+                let (tx, rx) = mpsc::channel();
+                let mut s = self.settings.clone();
+                s.resolution = self.draft.resolution;
+                s.frame_rate = self.draft.frame_rate;
+                s.quality = self.draft.quality;
+                match queue_media(self.workers.as_ref().map(|w| &w.editor), Work::Benchmark(s, tx)) {
+                    Ok(()) => { self.benchmark = Some(rx); self.benchmark_result.clear(); }
+                    Err(reason) => self.benchmark_result = reason.into(),
+                }
+            }
+            if !self.benchmark_result.is_empty() {
+                muted(ui, &self.benchmark_result);
+            }
             ui.horizontal_wrapped(|ui| {
                 ui.label("Resolution");
                 for resolution in Resolution::ALL {
@@ -1517,6 +1561,23 @@ impl App {
                     });
                 filter.response.on_hover_text("Filter by event");
             }
+            if !self.views.items.is_empty() || self.views.invalid {
+                ui.menu_button("Views", |ui| {
+                    for view in &self.views.items {
+                        if ui.button(&view.name).clicked() {
+                            self.search[usize::from(matches)].clone_from(&view.query);
+                            self.favourites = view.favourites;
+                            if !matches {
+                                self.filter = 0;
+                            }
+                            ui.close();
+                        }
+                    }
+                    if self.views.invalid {
+                        ui.label("Some view extensions could not be loaded.");
+                    }
+                });
+            }
             Icon::Star.toggle(ui, "Favourites only", &mut self.favourites);
             if ui
                 .button(if self.reverse {
@@ -1730,6 +1791,7 @@ impl App {
                             }
                             let mut play = false;
                             let mut share = false;
+                            let mut conversion = None;
                             let mut favourite = false;
                             let mut remove = false;
                             let mut folder = false;
@@ -1767,6 +1829,15 @@ impl App {
                                 );
                                 if ui.button("Open folder").clicked() {
                                     folder = true;
+                                    ui.close();
+                                }
+                                let action=if clip.file.extension().is_some_and(|e|e.eq_ignore_ascii_case("mkv")) {"Remux to MP4"}else{"Remux to MKV"};
+if ui.button(action).on_hover_text("Copy every stream to a new file without re-encoding. Keeps the original.").clicked(){
+conversion=Some(media::Conversion::Remux);
+ui.close();
+}
+if ui.button("Encode AV1 copy…").on_hover_text("Save an MKV at the selected recording bitrate with all audio tracks. Requires AV1 hardware.").clicked() {
+                                    conversion = Some(media::Conversion::Av1);
                                     ui.close();
                                 }
                                 if !matches && ui.button("Copy for Discord").clicked() {
@@ -1891,6 +1962,13 @@ impl App {
                             if folder && media::open_folder(&clip.file).is_err() {
                                 self.notice = "Cannot open folder".into();
                             }
+                            if let Some(mode) = conversion {
+                                let job = Work::Convert(clip.file.clone(), self.settings.clone(), mode);
+                                self.notice = match queue_media(self.workers.as_ref().map(|w| &w.media), job) {
+                                    Ok(()) => "Preparing video copy…".into(),
+                                    Err(reason) => reason.into(),
+                                };
+                            }
                             if copy || share {
                                 let job = Work::Export(clip.file.clone(), self.settings.clone());
                                 self.notice =
@@ -1920,9 +1998,11 @@ impl eframe::App for App {
         }
         ctx.request_repaint_after(Duration::from_millis(300));
         self.updater.poll(self.settings.check_updates);
+        let mut exported = false;
         for msg in self.workers.as_ref().unwrap().rx.try_iter() {
             match msg {
                 Update::Notice(n) => self.notice = n,
+                Update::Exported => exported = true,
                 Update::ScanFailed(n) => {
                     self.notice = n;
                     self.loading = false;
@@ -1947,6 +2027,9 @@ impl eframe::App for App {
                 }
             }
         }
+        if exported {
+            self.refresh();
+        }
         if let Some(splash) = &self.startup {
             if let Some(status) = splash.status(self.loading) {
                 splash.show(ctx, &self.logo, status);
@@ -1959,7 +2042,7 @@ impl eframe::App for App {
                 ctx,
                 &self.logo,
                 &self.settings,
-                &self.workers.as_ref().unwrap().media,
+                &self.workers.as_ref().unwrap().editor,
             ) {
                 Ok(false) => {}
                 Ok(true) => self.player = None,
@@ -1993,6 +2076,15 @@ impl eframe::App for App {
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     ui.heading(RichText::new(self.page.title()).size(25.).strong());
+                    let pending = self
+                        .workers
+                        .as_ref()
+                        .unwrap()
+                        .pending
+                        .load(std::sync::atomic::Ordering::Relaxed);
+                    if pending > 0 {
+                        muted(ui, format!("MP4 exports · {pending}"));
+                    }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if matches!(self.page, Page::Clips | Page::Matches) {
                             if Icon::Refresh.button(ui, "Refresh library").clicked() {
@@ -2034,6 +2126,7 @@ impl eframe::App for App {
         self.confirm_cleanup(ctx);
     }
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
+        drop(self.player.take());
         self.workers.take().unwrap().shutdown();
     }
 }

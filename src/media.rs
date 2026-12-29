@@ -15,6 +15,7 @@ use tempfile::NamedTempFile;
 pub mod highlights;
 pub mod recaps;
 mod removal;
+pub(crate) mod space;
 pub use removal::{Removal, plan};
 pub struct Clip {
     search: String,
@@ -207,8 +208,10 @@ fn run_inputs<'a>(
 ) -> Result<()> {
     let timeout = Duration::from_secs(if output.contains(&"framecrc") {
         10
-    } else if output.contains(&"libx264") {
+    } else if output.contains(&"libx264") || output.iter().any(|arg| arg.starts_with("av1_")) {
         21600
+    } else if output.contains(&"copy") {
+        1800
     } else {
         90
     });
@@ -221,11 +224,20 @@ fn run_files<'p, 'a>(
     output: &[&str],
     timeout: Duration,
 ) -> Result<()> {
+    let dir = tmp.path().parent().context("Missing output directory")?;
+    let copying = output.contains(&"copy")
+        && !output.contains(&"framecrc")
+        && !output.contains(&"-t")
+        && !output.contains(&"-ss");
+    let mut needed = 0u64;
     let mut cmd = Command::new(s.ffmpeg_executable()?);
     cmd.creation_flags(0x08000000)
         .args(["-nostdin", "-v", "error", "-y"]);
     for (src, input) in inputs {
         ensure!(local(src) && src.is_file(), "Check clip path");
+        if copying && !input.iter().any(|x| matches!(*x, "-ss" | "-sseof" | "-t")) {
+            needed = needed.saturating_add(src.metadata()?.len());
+        }
         cmd.args([
             "-protocol_whitelist",
             "file",
@@ -240,6 +252,7 @@ fn run_files<'p, 'a>(
         .arg("-i")
         .arg(src);
     }
+    space::check(dir, needed)?;
     let mut child = cmd
         .args(output)
         .arg(tmp.path())
@@ -248,6 +261,7 @@ fn run_files<'p, 'a>(
         .stdin(Stdio::null())
         .spawn()?;
     let start = Instant::now();
+    let mut checked = start;
     loop {
         if let Some(status) = child.try_wait()? {
             ensure!(
@@ -255,6 +269,14 @@ fn run_files<'p, 'a>(
                 "FFmpeg failed. Check codecs and disk space."
             );
             return Ok(());
+        }
+        if checked.elapsed() >= Duration::from_secs(1) {
+            if let Err(err) = space::check(dir, 0) {
+                child.kill()?;
+                child.wait()?;
+                return Err(err);
+            }
+            checked = Instant::now();
         }
         if start.elapsed() > timeout {
             child.kill()?;
@@ -276,6 +298,10 @@ pub fn trim(s: &Settings, src: &Path, job: &Job) -> Result<PathBuf> {
 }
 pub fn save_replay(s: &Settings, snap: crate::replay::Snapshot, job: &Job) -> Result<PathBuf> {
     let mut raw = NamedTempFile::new()?;
+    space::check(
+        raw.path().parent().context("Missing temporary directory")?,
+        snap.bytes(),
+    )?;
     snap.write(&mut raw)?;
     drop(snap);
     remux(s, raw.path(), &job.folder, &job.title, &["-f", "mpegts"])
@@ -423,7 +449,7 @@ fn timeline_offsets_and_cuts() {
     );
 }
 
-fn library_video(s: &Settings, src: &Path) -> Result<()> {
+pub(crate) fn library_video(s: &Settings, src: &Path) -> Result<()> {
     ensure!(
         local(src)
             && local(&s.library)
@@ -556,13 +582,16 @@ pub fn cut(s: &Settings, src: &Path, start: f64, end: f64, levels: &[u16]) -> Re
 }
 
 fn publish(dir: &Path, title: &str, tmp: NamedTempFile) -> Result<PathBuf> {
+    publish_as(dir, title, tmp, "mkv")
+}
+fn publish_as(dir: &Path, title: &str, tmp: NamedTempFile, extension: &str) -> Result<PathBuf> {
     for n in 1..=999 {
         let suffix = if n == 1 {
             String::new()
         } else {
             format!(" ({n})")
         };
-        let dst = dir.join(format!("{title}{suffix}.mkv"));
+        let dst = dir.join(format!("{title}{suffix}.{extension}"));
         if !dst.try_exists()? {
             tmp.persist_noclobber(&dst)?;
             return Ok(dst);
@@ -590,6 +619,70 @@ pub fn thumbnail(s: &Settings, path: &Path) -> Result<image::RgbaImage> {
         ],
     )?;
     Ok(image::load_from_memory(&fs::read(tmp.path())?)?.into_rgba8())
+}
+
+#[derive(Clone, Copy)]
+pub enum Conversion {
+    Av1,
+    Remux,
+}
+
+pub fn convert(s: &Settings, src: &Path, mode: Conversion) -> Result<PathBuf> {
+    library_video(s, src)?;
+    let dir = edit_dir(s, src)?;
+    let tmp = NamedTempFile::new_in(dir)?;
+    let stem = src
+        .file_stem()
+        .and_then(|v| v.to_str())
+        .context("Invalid video name")?;
+    match mode {
+        Conversion::Remux => {
+            let (format, ext) = if src
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("mkv"))
+            {
+                ("mp4", "mp4")
+            } else {
+                ("matroska", "mkv")
+            };
+            run(
+                s,
+                src,
+                &tmp,
+                &[],
+                &["-map", "0", "-c", "copy", "-f", format],
+            )
+            .context("Cannot remux all tracks. Check container compatibility and free space.")?;
+            publish_as(dir, &format!("{stem} - Remux"), tmp, ext)
+        }
+        Conversion::Av1 => {
+            let codec = crate::encoder::av1(s)?
+                .context("No working AV1 hardware encoder. Check GPU support and drivers.")?;
+            run(
+                s,
+                src,
+                &tmp,
+                &[],
+                &[
+                    "-map",
+                    "0:v:0",
+                    "-map",
+                    "0:a?",
+                    "-vf",
+                    "format=nv12",
+                    "-c:v",
+                    codec,
+                    "-b:v",
+                    s.quality.rates().0,
+                    "-c:a",
+                    "copy",
+                    "-f",
+                    "matroska",
+                ],
+            )?;
+            publish(dir, &format!("{stem} - AV1"), tmp)
+        }
+    }
 }
 
 pub fn export(s: &Settings, src: &Path) -> Result<PathBuf> {
@@ -749,6 +842,12 @@ mod tests {
         let j = Job::test(None, "OBS");
         let first = trim(&s, &raw, &j).unwrap();
         assert_ne!(first, trim(&s, &raw, &j).unwrap());
+        assert!(convert(&s, &raw, Conversion::Av1).is_err());
+        if crate::encoder::av1(&s).unwrap().is_some() {
+            let video = convert(&s, &first, Conversion::Av1).unwrap();
+            assert_eq!(thumbnail(&s, &video).unwrap().dimensions(), (320, 180));
+            fs::remove_file(video).unwrap();
+        }
         assert_eq!(thumbnail(&s, &first).unwrap().dimensions(), (320, 180));
         let mp4 = export(&s, &first).unwrap();
         assert!(mp4.metadata().unwrap().len() <= 10_000_000);
@@ -805,6 +904,30 @@ mod tests {
                 .unwrap()
                 .success()
         );
+        assert!(convert(&s, &raw, Conversion::Remux).is_err());
+        let original = fs::read(&audio).unwrap();
+        let copy = convert(&s, &audio, Conversion::Remux).unwrap();
+        assert_eq!(copy.extension().unwrap(), "mp4");
+        assert_ne!(copy, convert(&s, &audio, Conversion::Remux).unwrap());
+        let back = convert(&s, &copy, Conversion::Remux).unwrap();
+        assert_eq!(back.extension().unwrap(), "mkv");
+        assert_eq!(original, fs::read(&audio).unwrap());
+        let video_hash = |path: &Path| {
+            let result = Command::new(&s.ffmpeg)
+                .creation_flags(0x08000000)
+                .args(["-v", "error", "-i"])
+                .arg(path)
+                .args(["-map", "0:v", "-fps_mode", "passthrough", "-f", "hash", "-"])
+                .output()
+                .unwrap();
+            assert!(result.status.success() && !result.stdout.is_empty());
+            result.stdout
+        };
+        let hash = video_hash(&audio);
+        for file in [&copy, &back] {
+            assert_eq!(tracks(&s, file).unwrap(), 2);
+            assert_eq!(hash, video_hash(file));
+        }
         let mixed = highlights::reel(&s, &audio, &picks).unwrap();
         assert_eq!(tracks(&s, &mixed).unwrap(), 2);
         let peaks = waveform(&s, &mixed, 1, 0.).unwrap();

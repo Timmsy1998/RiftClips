@@ -1,4 +1,5 @@
 mod about;
+mod accounts;
 mod chrome;
 mod dashboard;
 mod editor;
@@ -611,6 +612,7 @@ pub struct App {
     tray: Option<TrayIcon>,
     logon_failed: bool,
     dashboard: dashboard::Dashboard,
+    accounts: accounts::Panel,
     clips: Vec<Clip>,
     views: extensions::Views,
     source_picker_open: bool,
@@ -687,6 +689,7 @@ impl App {
             section: 0,
             page: Page::Dashboard,
             dashboard: Default::default(),
+            accounts: Default::default(),
             about: about::Section::default(),
             draft: settings.clone(),
             settings,
@@ -1507,7 +1510,7 @@ impl App {
     fn league(&mut self, ui: &mut Ui, obs: bool) {
         ui.checkbox(
             &mut self.draft.track_lp,
-            "Track Solo/Duo and Flex LP this session (private)",
+            "Track Solo/Duo and Flex LP (remember accounts on Dashboard)",
         );
         ui.checkbox(
             &mut self.draft.exact_queue,
@@ -2222,6 +2225,7 @@ impl eframe::App for App {
                     self.recap = recap;
                 }
                 Update::Points(s) => self.points = s,
+                Update::Accounts(snapshot) => self.accounts.update(snapshot),
                 Update::State(s, retrying) => {
                     if let Some(splash) = &mut self.startup {
                         splash.recorder_ready = true;

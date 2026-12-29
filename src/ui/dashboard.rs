@@ -159,6 +159,13 @@ impl App {
             &mut self.recap
         };
         session_summary(ui, &self.session, &self.points, recap);
+        if let Some(action) = self
+            .accounts
+            .show(ui, self.settings.track_lp && !self.settings.other_game())
+            && !self.workers.as_ref().is_some_and(|w| w.account(action))
+        {
+            self.notice = "Account update unavailable. Try again.".into();
+        }
         if self.dashboard.recent.is_empty() {
             if self.loading {
                 ui.spinner();

@@ -125,6 +125,8 @@ RiftClips opens on **Dashboard** after setup. Check your session and LP changes,
 
 Select **Last 10**, **Last 20** or **All saved** to track completed games with a known result. Choose running win rate, KDA or CS per minute. The oldest matches are on the left. Longer histories group matches into up to 20 bars. Streaks cover the selected range and missing CS readings are skipped. Deleting the last recording of a game removes it from the dashboard.
 
+To track ranked progress, set **League folder**, enable **Track Solo/Duo and Flex LP** in Settings and save. With the League client open, choose **Remember account** on Dashboard for each Riot ID. Switch between Solo/Duo and Flex and the last 7 or 30 calendar days. LP change runs from the first reading to the latest in that period, including division changes. Tracking starts when you opt in. There is no historical backfill. Recording statistics still cover the whole library.
+
 Press **Ctrl+Home** to return, **Ctrl+F** to search clips from Dashboard, **Ctrl+1** for Clips or **Ctrl+2** for Full matches.
 
 - **Clips** groups recordings by local day and match start. Search by champion, queue or date. Champion portraits work offline. Dates and times are local.
@@ -194,6 +196,8 @@ For maintainers, `src/rpc/release.json` pins the first-install fallback. The dai
 ## Privacy and settings
 
 RiftClips connects to OBS and League on your PC. Exact queue lookup, rank overlays, LP tracking and TFT result lookup read the local League client lockfile. Never share that file or your OBS configuration.
+
+Saved accounts use only the local League client. RiftClips stores up to 16 accounts in `%LOCALAPPDATA%\RiftClips-Rust\riot-accounts.json`. Each entry contains a PUUID hash to recognise renames, the last known name, icon when available, last seen date and first and last LP readings for up to 30 observed days per queue. Turning off tracking pauses updates. To delete an entry and its history, select it on Dashboard and confirm **Remove**. This leaves recordings intact.
 
 Settings and rank text live in `%LOCALAPPDATA%\RiftClips-Rust`. The OBS password is stored separately in Windows Credential Manager under `RiftClips-Rust`. To reset settings, quit RiftClips from the tray and rename `settings.json` to `settings.backup.json`. Uninstalling leaves clips, settings and credentials in place.
 

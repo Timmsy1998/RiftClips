@@ -30,6 +30,7 @@ pub struct Settings {
     pub resolution: Resolution,
     pub frame_rate: FrameRate,
     pub game: crate::banners::Game,
+    pub auto_detect: bool,
     pub banners: bool,
     pub ocr_fallback: bool,
     pub force_hdr: bool,
@@ -92,6 +93,7 @@ impl Default for Settings {
             resolution: Resolution::default(),
             frame_rate: FrameRate::default(),
             game: Default::default(),
+            auto_detect: false,
             banners: true,
             ocr_fallback: false,
             force_hdr: false,
@@ -315,7 +317,11 @@ impl Settings {
             );
         }
         ensure!(
-            !(self.rank || self.exact_queue || self.tft_events()) || local(&self.league),
+            !(self.rank
+                || self.exact_queue
+                || self.tft_events()
+                || (self.detecting() && self.banners))
+                || local(&self.league),
             "Check League folder"
         );
         ensure!(
@@ -325,6 +331,14 @@ impl Settings {
             "Each clip must last 1 to 90 seconds"
         );
         Ok(())
+    }
+    pub fn detecting(&self) -> bool {
+        self.engine != Engine::Obs && self.auto_detect
+    }
+    pub fn capture_enabled(&self) -> bool {
+        self.record_match()
+            || self.events_enabled()
+            || (self.detecting() && (self.banners || self.rules.values().any(|r| r.enabled)))
     }
     pub fn other_game(&self) -> bool {
         self.engine != Engine::Obs && self.game != crate::banners::Game::League
@@ -345,7 +359,7 @@ impl Settings {
     }
     pub fn save(&self, password: &str) -> Result<()> {
         self.validate()?;
-        if self.record_match() || self.events_enabled() {
+        if self.capture_enabled() {
             ensure!(self.ffmpeg.is_file(), "Set the FFmpeg executable first");
             if self.engine == Engine::Obs && password.is_empty() {
                 credential()?

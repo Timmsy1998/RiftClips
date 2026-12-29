@@ -580,6 +580,43 @@ fn recovery_backs_off_and_announces_once() {
     assert_eq!(r.failures, 0);
 }
 
+fn resolve_game(
+    game: crate::banners::Game,
+    stats: impl FnOnce() -> Option<serde_json::Value>,
+) -> Option<crate::banners::Game> {
+    use crate::banners::Game;
+    if game != Game::League {
+        return Some(game);
+    }
+    let data = stats()?;
+    match data["gameMode"].as_str()?.trim() {
+        "" => None,
+        "TFT" => Some(Game::Tft),
+        _ => Some(Game::League),
+    }
+}
+
+#[test]
+fn auto_detection_resolves_shared_window_and_respects_settings() {
+    use crate::banners::Game::*;
+    assert!(resolve_game(League, || None).is_none());
+    assert!(resolve_game(League, || Some(serde_json::json!({"gameMode":"TFT"}))) == Some(Tft));
+    assert!(
+        resolve_game(League, || Some(serde_json::json!({"gameMode":"CLASSIC"}))) == Some(League)
+    );
+    assert!(resolve_game(Siege, || panic!("unexpected Riot lookup")) == Some(Siege));
+    let mut s = Settings {
+        engine: Engine::Lightweight,
+        game: Siege,
+        ..Settings::default()
+    };
+    assert!(!s.detecting() && !s.capture_enabled());
+    s.auto_detect = true;
+    assert!(s.detecting() && s.capture_enabled() && !s.events_enabled());
+    s.engine = Engine::Obs;
+    assert!(!s.detecting());
+}
+
 fn capture(
     mut s: Settings,
     rx: Receiver<Task>,
@@ -688,6 +725,39 @@ fn capture(
                 "Media queue full. TFT highlight could not be saved.".into(),
             ));
         }
+        if test.as_ref().is_some_and(|t| now >= t.deadline) {
+            test = None;
+            let _ = ui.send(Update::Notice(
+                "Test timed out. Check capture settings.".into(),
+            ));
+        }
+        // Keep the runtime choice through post-roll, recovery and the usual
+        // disconnect grace period. Never overwrite the saved manual choice.
+        if s.detecting() && last_seen.is_none() && recorder.is_none() && tracker.pending.is_empty()
+        {
+            let enabled = s.capture_enabled() || test.is_some();
+            let game = enabled
+                .then(crate::audio::detect_game)
+                .flatten()
+                .and_then(|g| resolve_game(g, || league::game_stats(&http).ok()));
+            let Some(game) = game else {
+                let waiting = if enabled {
+                    "Waiting for one supported game and its mode"
+                } else {
+                    "No events selected"
+                };
+                if previous != waiting {
+                    previous = waiting.to_owned();
+                    let _ = ui.send(Update::State(previous.clone(), false));
+                }
+                continue;
+            };
+            if s.game != game {
+                s.game = game;
+                recovery = Recovery::default();
+                badge = configure_rank(&s, &rank)?;
+            }
+        }
         let other = s.other_game();
         let live = if other {
             None
@@ -716,14 +786,9 @@ fn capture(
                 request.folder = Some(tracker.folder().to_owned());
             }
         }
-        if test.as_ref().is_some_and(|t| now >= t.deadline) {
-            test = None;
-            let _ = ui.send(Update::Notice(
-                "Test timed out. Check capture settings.".into(),
-            ));
-        }
         let playing = last_seen.is_some_and(|t| now.duration_since(t) < Duration::from_secs(15));
         if !playing && test.is_none() && tracker.pending.is_empty() {
+            last_seen = None;
             finish(&mut tracker, &s);
             tracker = Tracker::default();
         }
@@ -862,6 +927,8 @@ fn capture(
             launched = false;
             if tracker.tft.other_mode() {
                 "Waiting for TFT. A different League mode is running.".into()
+            } else if s.detecting() && !s.events_enabled() && !s.record_match() {
+                format!("{} detected / Capture disabled", s.game.label())
             } else if other && (s.events_enabled() || s.record_match()) {
                 format!("Waiting for {}", s.game.label())
             } else if s.events_enabled() || s.record_match() {

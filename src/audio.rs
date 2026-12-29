@@ -182,6 +182,48 @@ fn target(game: crate::banners::Game) -> Option<Window> {
             && unsafe { IsIconic(w.hwnd as HWND) } == 0
     })
 }
+// League and TFT share an executable. Resolve their mode separately, only
+// when that is the sole visible supported game.
+fn unique_game<'a>(
+    names: impl Iterator<Item = &'a std::ffi::OsStr>,
+) -> Option<crate::banners::Game> {
+    use crate::banners::Game::*;
+    let mut candidate = None;
+    for name in names {
+        if let Some(game) = [League, Valorant, Siege]
+            .into_iter()
+            .find(|g| g.accepts(name))
+        {
+            if candidate.is_some_and(|previous| previous != game) {
+                return None;
+            }
+            candidate = Some(game);
+        }
+    }
+    candidate
+}
+
+pub fn detect_game() -> Option<crate::banners::Game> {
+    let visible = windows();
+    unique_game(
+        visible
+            .iter()
+            .filter(|w| unsafe { IsIconic(w.hwnd as HWND) == 0 })
+            .filter_map(|w| w.path.file_name()),
+    )
+}
+
+#[test]
+fn detection_requires_one_supported_title() {
+    use crate::banners::Game::*;
+    let detect = |names: &[&str]| unique_game(names.iter().map(std::ffi::OsStr::new));
+    assert!(detect(&["LeagueClient.exe", "RainbowSix.exe.bak"]).is_none());
+    assert!(detect(&["league of legends.exe"]) == Some(League));
+    assert!(detect(&["RainbowSix.exe", "RainbowSix_DX12.exe"]) == Some(Siege));
+    assert!(detect(&["VALORANT-Win64-Shipping.exe"]) == Some(Valorant));
+    assert!(detect(&["RainbowSix.exe", "League of Legends.exe"]).is_none());
+}
+
 // This cache is only a presence hint. Game::find still resolves the
 // executable and process independently before every capture.
 #[derive(Default)]

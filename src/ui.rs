@@ -921,13 +921,29 @@ impl App {
         let obs = self.draft.engine == Engine::Obs;
         if !obs {
             use crate::banners::Game;
+            ui.checkbox(&mut self.draft.auto_detect, "Automatically detect the game");
+            if self.draft.auto_detect {
+                muted(
+                    ui,
+                    "Captures one visible supported game at a time, including menus outside League. Full recording applies to all games. Choose a game below to edit event settings.",
+                );
+            }
             ui.horizontal_wrapped(|ui| {
-                ui.label("Game");
+                ui.label(if self.draft.auto_detect {
+                    "Edit settings for"
+                } else {
+                    "Game"
+                });
                 for game in [Game::League, Game::Tft, Game::Valorant, Game::Siege] {
                     ui.selectable_value(&mut self.draft.game, game, game.label());
                 }
             });
-            if self.draft.other_game() {
+            if self.draft.auto_detect {
+                muted(
+                    ui,
+                    "League and TFT require local game mode data. Valorant and Siege highlights require OCR.",
+                );
+            } else if self.draft.other_game() {
                 muted(
                     ui,
                     "Experimental · Captures the selected window including menus.",

@@ -13,6 +13,7 @@ use std::{
 use tempfile::NamedTempFile;
 
 pub mod highlights;
+pub mod recaps;
 mod removal;
 pub(crate) mod space;
 pub use removal::{Removal, plan};
@@ -205,17 +206,38 @@ fn run_inputs<'a>(
     inputs: impl Iterator<Item = Vec<&'a str>>,
     output: &[&str],
 ) -> Result<()> {
-    ensure!(local(src) && src.is_file(), "Check clip path");
+    let timeout = Duration::from_secs(if output.contains(&"framecrc") {
+        10
+    } else if output.contains(&"libx264") || output.iter().any(|arg| arg.starts_with("av1_")) {
+        21600
+    } else if output.contains(&"copy") {
+        1800
+    } else {
+        90
+    });
+    run_files(s, tmp, inputs.map(|args| (src, args)), output, timeout)
+}
+fn run_files<'p, 'a>(
+    s: &Settings,
+    tmp: &NamedTempFile,
+    inputs: impl Iterator<Item = (&'p Path, Vec<&'a str>)>,
+    output: &[&str],
+    timeout: Duration,
+) -> Result<()> {
     let dir = tmp.path().parent().context("Missing output directory")?;
-    let mut copying = output.contains(&"copy")
+    let copying = output.contains(&"copy")
         && !output.contains(&"framecrc")
         && !output.contains(&"-t")
         && !output.contains(&"-ss");
+    let mut needed = 0u64;
     let mut cmd = Command::new(s.ffmpeg_executable()?);
     cmd.creation_flags(0x08000000)
         .args(["-nostdin", "-v", "error", "-y"]);
-    for input in inputs {
-        copying &= !input.iter().any(|x| matches!(*x, "-ss" | "-sseof" | "-t"));
+    for (src, input) in inputs {
+        ensure!(local(src) && src.is_file(), "Check clip path");
+        if copying && !input.iter().any(|x| matches!(*x, "-ss" | "-sseof" | "-t")) {
+            needed = needed.saturating_add(src.metadata()?.len());
+        }
         cmd.args([
             "-protocol_whitelist",
             "file",
@@ -230,7 +252,7 @@ fn run_inputs<'a>(
         .arg("-i")
         .arg(src);
     }
-    space::check(dir, if copying { src.metadata()?.len() } else { 0 })?;
+    space::check(dir, needed)?;
     let mut child = cmd
         .args(output)
         .arg(tmp.path())
@@ -256,19 +278,7 @@ fn run_inputs<'a>(
             }
             checked = Instant::now();
         }
-        if start.elapsed()
-            > Duration::from_secs(if output.contains(&"framecrc") {
-                10
-            } else if output.contains(&"libx264")
-                || output.iter().any(|arg| arg.starts_with("av1_"))
-            {
-                21600
-            } else if copying {
-                1800
-            } else {
-                90
-            })
-        {
+        if start.elapsed() > timeout {
             child.kill()?;
             child.wait()?;
             bail!("FFmpeg timed out");

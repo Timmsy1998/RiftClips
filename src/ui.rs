@@ -1275,6 +1275,19 @@ impl App {
                 }
             }
         });
+        ui.horizontal_wrapped(|ui| {
+            use crate::config::Cadence::*;
+            ui.label("Automatic recaps");
+            ui.selectable_value(&mut self.draft.recaps, Off, "Off");
+            ui.selectable_value(&mut self.draft.recaps, Weekly, "Weekly");
+            ui.selectable_value(&mut self.draft.recaps, Monthly, "Monthly");
+        });
+        if self.draft.recaps != crate::config::Cadence::Off {
+            muted(
+                ui,
+                "Checks hourly while open. Saves stats and up to five clips with first-track audio from the previous calendar period in Compilations.",
+            );
+        }
         if self.draft.limit_gb > 0 {
             ui.checkbox(
                 &mut self.draft.auto_clean,

@@ -5,6 +5,7 @@ mod editor;
 mod icons;
 use icons::Icon;
 mod extensions;
+mod logon;
 mod native;
 mod player;
 mod preferences;
@@ -495,6 +496,7 @@ pub struct App {
     logo: TextureHandle,
     sheets: HashMap<usize, TextureHandle>,
     tray: Option<TrayIcon>,
+    logon_failed: bool,
     clips: Vec<Clip>,
     views: extensions::Views,
     source_picker_open: bool,
@@ -562,6 +564,7 @@ impl App {
         let setup = setup::Wizard::first_run();
         let rpc = crate::rpc::Service::new(setup.is_none().then_some(&settings));
         let mut app = Self {
+            logon_failed: logon::sync(settings.start_with_windows).is_err(),
             setup,
             rpc,
             updater: Updater::default(),
@@ -633,18 +636,35 @@ impl App {
         .into();
     }
     fn save(&mut self) {
-        if let Err(e) = self.draft.save(&self.password) {
+        let window_only = self.setup.is_none()
+            && self.password.is_empty()
+            && self.draft.only_window_changes(&self.settings);
+        let result = if window_only {
+            self.draft.save_window_preferences(&self.settings)
+        } else {
+            self.draft.save(&self.password)
+        };
+        if let Err(e) = result {
             self.notice = e.to_string();
             return;
         }
         self.setup = None;
         self.password = String::new();
+        if self.draft.start_with_windows != self.settings.start_with_windows || self.logon_failed {
+            self.logon_failed = logon::sync(self.draft.start_with_windows).is_err();
+        }
         self.settings = self.draft.clone();
+        let message = if self.logon_failed {
+            "Preferences saved, but Windows startup could not be updated."
+        } else {
+            "Settings saved"
+        };
+        if window_only {
+            self.notice = message.into();
+            return;
+        }
         self.rpc.configure(&self.settings);
-        self.command(
-            Task::Configure(Box::new(self.settings.clone())),
-            "Settings saved",
-        );
+        self.command(Task::Configure(Box::new(self.settings.clone())), message);
         self.thumbs.cache.clear();
         self.refresh();
     }
@@ -957,6 +977,7 @@ impl App {
             1 => self.audio_settings(ui),
             2 => self.sharing(ui, obs),
             3 => self.league(ui, obs),
+            6 => preferences::windows(ui, &mut self.draft, self.tray.is_some(), self.logon_failed),
             5 => {
                 if ui
                     .checkbox(&mut self.draft.high_contrast, "High contrast controls")
@@ -1448,6 +1469,7 @@ impl App {
                 "League & rank",
                 "Updates",
                 "Accessibility",
+                "Windows",
             ]
             .iter()
             .enumerate()
@@ -2021,15 +2043,46 @@ if ui.button("Encode AV1 copy…").on_hover_text("Save an MKV at the selected re
     }
 }
 
+fn close_to_tray(ctx: &Context, enabled: bool, tray_available: bool) {
+    if enabled
+        && tray_available
+        && ctx.input(|i| i.viewport().close_requested())
+        && !ctx.data(|d| d.get_temp::<bool>(Id::new("quit")).unwrap_or_default())
+    {
+        ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+        ctx.send_viewport_cmd(ViewportCommand::Visible(false));
+    }
+}
+
+#[test]
+fn closing_only_hides_when_enabled_and_quit_was_not_requested() {
+    for (enabled, tray, quit, hide) in [
+        (true, true, false, true),
+        (false, true, false, false),
+        (true, false, false, false),
+        (true, true, true, false),
+    ] {
+        let mut input = RawInput::default();
+        input
+            .viewports
+            .get_mut(&ViewportId::ROOT)
+            .unwrap()
+            .events
+            .push(ViewportEvent::Close);
+        let output = Context::default().run(input, |ctx| {
+            ctx.data_mut(|d| d.insert_temp(Id::new("quit"), quit));
+            close_to_tray(ctx, enabled, tray);
+        });
+        let commands = &output.viewport_output[&ViewportId::ROOT].commands;
+        assert_eq!(commands.contains(&ViewportCommand::CancelClose), hide);
+        assert_eq!(commands.contains(&ViewportCommand::Visible(false)), hide);
+    }
+}
+
 impl eframe::App for App {
     fn update(&mut self, ctx: &Context, _: &mut eframe::Frame) {
-        if ctx.input(|i| i.viewport().close_requested())
-            && self.startup.is_none()
-            && self.tray.is_some()
-            && !ctx.data(|d| d.get_temp::<bool>(Id::new("quit")).unwrap_or_default())
-        {
-            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
-            ctx.send_viewport_cmd(ViewportCommand::Visible(false));
+        if self.startup.is_none() {
+            close_to_tray(ctx, self.settings.close_to_tray, self.tray.is_some());
         }
         ctx.request_repaint_after(Duration::from_millis(300));
         self.updater.poll(self.settings.check_updates);
@@ -2129,7 +2182,9 @@ impl eframe::App for App {
                         } else if self.page == Page::About {
                             muted(ui, concat!("RiftClips v", env!("CARGO_PKG_VERSION")));
                         } else {
-                            let dirty = self.settings != self.draft || !self.password.is_empty();
+                            let dirty = self.settings != self.draft
+                                || !self.password.is_empty()
+                                || self.logon_failed;
                             let save = ui.add_enabled_ui(dirty, |ui| primary(ui, "Save settings"));
                             if save.inner || (dirty && shortcut(ctx, Key::S)) {
                                 self.save();

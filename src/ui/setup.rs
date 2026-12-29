@@ -139,6 +139,8 @@ impl App {
                     &mut self.draft.check_updates,
                     "Automatically check for updates on GitHub",
                 );
+                ui.add_space(14.);
+                preferences::windows(ui, &mut self.draft, self.tray.is_some(), self.logon_failed);
                 muted(
                     ui,
                     "Finish applies these settings. Try a test clip from Settings before your first game.",

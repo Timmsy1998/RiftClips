@@ -78,6 +78,10 @@ Section "Uninstall"
   IfErrors 0 +3
     MessageBox MB_ICONSTOP "Quit RiftClips before uninstalling."
     Abort
+  ReadRegStr $0 HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "RiftClips"
+  ${If} $0 == '"$INSTDIR\riftclips.exe"'
+    DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "RiftClips"
+  ${EndIf}
   Delete "$INSTDIR\media\ffmpeg.exe"
   Delete "$INSTDIR\media\ffplay.exe"
   Delete "$INSTDIR\media\LICENSE"

@@ -400,7 +400,7 @@ fn timeline_offsets_and_cuts() {
     );
 }
 
-fn library_video(s: &Settings, src: &Path) -> Result<()> {
+pub(crate) fn library_video(s: &Settings, src: &Path) -> Result<()> {
     ensure!(
         local(src)
             && local(&s.library)

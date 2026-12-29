@@ -59,10 +59,13 @@ pub enum Update {
     Points(String),
     Library(Vec<media::Clip>),
     ScanFailed(String),
+    Exported,
     Rank(String),
     Overlay(bool),
 }
+mod exports;
 pub struct Workers {
+    pub pending: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     pub tx: SyncSender<Task>,
     pub media: SyncSender<Work>,
     pub rx: Receiver<Update>,
@@ -73,11 +76,13 @@ impl Workers {
         let (tx, rx) = mpsc::sync_channel(8);
         let (media, jobs) = mpsc::sync_channel(32);
         let (updates, inbox) = mpsc::channel();
-        let mut handles = vec![];
+        let (exports, encoder) = exports::start(updates.clone());
+        let pending = exports.pending.clone();
+        let mut handles = vec![encoder];
         let ui = updates.clone();
         handles.push(thread::spawn(move || {
             while let Ok(job) = jobs.recv() {
-                let result = process(job, &ui);
+                let result = process(job, &ui, &exports);
                 if let Err(e) = result {
                     let _ = ui.send(Update::Notice(e.to_string()));
                 }
@@ -95,6 +100,7 @@ impl Workers {
         Self {
             tx,
             media,
+            pending,
             rx: inbox,
             handles,
         }
@@ -129,7 +135,7 @@ fn cleanup(items: Vec<media::Removal>, ui: &Ui) {
     };
     let _ = ui.send(Update::Notice(msg));
 }
-fn process(job: Work, ui: &Ui) -> Result<()> {
+fn process(job: Work, ui: &Ui, exports: &exports::Queue) -> Result<()> {
     let mut saved = None;
     let root = match job {
         Work::Favourite(root, file, path, old) => {
@@ -220,7 +226,7 @@ fn process(job: Work, ui: &Ui) -> Result<()> {
             };
             let _ = ui.send(Update::Notice(msg));
             if s.auto_export
-                && let Err(e) = media::export(&s, &clip)
+                && let Err(e) = exports.push(clip.clone(), s.clone(), false)
             {
                 let _ = ui.send(Update::Notice(e.to_string()));
             }
@@ -228,17 +234,8 @@ fn process(job: Work, ui: &Ui) -> Result<()> {
             s.library
         }
         Work::Export(src, s) => {
-            let path = media::export(&s, &src)?;
-            let result = arboard::Clipboard::new().and_then(|mut c| c.set().file_list(&[path]));
-            let _ = ui.send(Update::Notice(
-                if result.is_ok() {
-                    "MP4 copied. Paste in Discord."
-                } else {
-                    "MP4 saved. Clipboard unavailable."
-                }
-                .into(),
-            ));
-            s.library
+            exports.push(src, s, true)?;
+            return Ok(());
         }
     };
     if let Some((path, limit, enabled)) = saved {

@@ -1746,9 +1746,11 @@ impl eframe::App for App {
         }
         ctx.request_repaint_after(Duration::from_millis(300));
         self.updater.poll(self.settings.check_updates);
+        let mut exported = false;
         for msg in self.workers.as_ref().unwrap().rx.try_iter() {
             match msg {
                 Update::Notice(n) => self.notice = n,
+                Update::Exported => exported = true,
                 Update::ScanFailed(n) => {
                     self.notice = n;
                     self.loading = false;
@@ -1769,6 +1771,9 @@ impl eframe::App for App {
                     self.loading = false;
                 }
             }
+        }
+        if exported {
+            self.refresh();
         }
         if let Some(splash) = &self.startup {
             if let Some(status) = splash.status(self.loading) {
@@ -1816,6 +1821,15 @@ impl eframe::App for App {
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     ui.heading(RichText::new(self.page.title()).size(25.).strong());
+                    let pending = self
+                        .workers
+                        .as_ref()
+                        .unwrap()
+                        .pending
+                        .load(std::sync::atomic::Ordering::Relaxed);
+                    if pending > 0 {
+                        muted(ui, format!("MP4 exports · {pending}"));
+                    }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if matches!(self.page, Page::Clips | Page::Matches) {
                             if Icon::Refresh.button(ui, "Refresh library").clicked() {

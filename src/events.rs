@@ -147,6 +147,34 @@ fn player(v: &Value) -> Option<(String, HashSet<String>)> {
     }
     None
 }
+fn unique_player<'a>(v: &'a Value, ids: &HashSet<String>) -> Option<&'a Value> {
+    let mut players = v["allPlayers"]
+        .as_array()?
+        .iter()
+        .filter(|p| !aliases(p).is_disjoint(ids));
+    let player = players.next()?;
+    players.next().is_none().then_some(player)
+}
+
+fn allied_objective(v: &Value, e: &Value, ids: &HashSet<String>) -> Option<usize> {
+    let kind = match e["EventName"].as_str()? {
+        "DragonKill" => 11,
+        "BaronKill" => 12,
+        "HeraldKill" => 13,
+        "TurretKilled" => 14,
+        "InhibKilled" => 15,
+        _ => return None,
+    };
+    let killer = name(&e["KillerName"]);
+    if killer.is_empty() || ids.contains(&killer) {
+        return None;
+    }
+    let me = unique_player(v, ids)?;
+    let ally = unique_player(v, &HashSet::from([killer]))?;
+    let team = me["team"].as_str()?;
+    (matches!(team, "ORDER" | "CHAOS") && ally["team"] == team && ally != me).then_some(kind)
+}
+
 fn classify(e: &Value, ids: &HashSet<String>) -> Option<usize> {
     let mine = ids.contains(&name(&e["KillerName"]));
     match e["EventName"].as_str()? {
@@ -644,7 +672,13 @@ impl Tracker {
                 continue;
             }
             self.last = Some(id);
-            let Some(kind) = classify(e, &ids) else {
+            let Some(kind) = classify(e, &ids).or_else(|| {
+                if s.allied_objectives {
+                    allied_objective(v, e, &ids)
+                } else {
+                    None
+                }
+            }) else {
                 continue;
             };
             let kind = match kind {
@@ -812,6 +846,24 @@ mod tests {
         r.before = 1;
         r.after = 0;
         assert_eq!(t.combat_window(r, now, now), (22, 5));
+    }
+    #[test]
+    fn allied_captures_require_an_unambiguous_teammate() {
+        let mut v = json!({"activePlayer":{"riotId":"me"},"allPlayers":[{"riotId":"me","championName":"Jinx","team":"ORDER"},{"riotId":"ally","team":"ORDER"},{"riotId":"enemy","team":"CHAOS"}],"gameData":{"gameTime":40},"events":{"Events":[{"EventID":1,"EventName":"DragonKill","EventTime":40,"KillerName":"ally","Stolen":true}]}});
+        let mut s = Settings::default();
+        s.rules.get_mut("Dragon kill").unwrap().enabled = true;
+        let check = |v: &Value, s: &Settings| {
+            let mut t = Tracker::default();
+            t.update(v, s, Instant::now(), || None).unwrap();
+            t.pending.into_iter().map(|j| j.kind).collect::<Vec<_>>()
+        };
+        assert!(check(&v, &s).is_empty());
+        s.allied_objectives = true;
+        assert_eq!(check(&v, &s), [11]);
+        v["events"]["Events"][0]["KillerName"] = json!("enemy");
+        assert!(check(&v, &s).is_empty());
+        v["allPlayers"][1]["summonerName"] = json!("enemy");
+        assert!(check(&v, &s).is_empty());
     }
     #[test]
     fn queue_lookup_is_opt_in_and_once_per_match() {

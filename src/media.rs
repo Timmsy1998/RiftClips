@@ -14,6 +14,7 @@ use tempfile::NamedTempFile;
 
 pub mod highlights;
 mod removal;
+pub(crate) mod space;
 pub use removal::{Removal, plan};
 pub struct Clip {
     search: String,
@@ -205,6 +206,13 @@ fn run_inputs<'a>(
     output: &[&str],
 ) -> Result<()> {
     ensure!(local(src) && src.is_file(), "Check clip path");
+    let dir = tmp.path().parent().context("Missing output directory")?;
+    let copying = output.contains(&"copy")
+        && !output.contains(&"framecrc")
+        && !output.contains(&"-t")
+        && !output.contains(&"-ss")
+        && !output.contains(&"-sseof");
+    space::check(dir, if copying { src.metadata()?.len() } else { 0 })?;
     let mut cmd = Command::new(s.ffmpeg_executable()?);
     cmd.creation_flags(0x08000000)
         .args(["-nostdin", "-v", "error", "-y"]);
@@ -231,6 +239,7 @@ fn run_inputs<'a>(
         .stdin(Stdio::null())
         .spawn()?;
     let start = Instant::now();
+    let mut checked = start;
     loop {
         if let Some(status) = child.try_wait()? {
             ensure!(
@@ -238,6 +247,14 @@ fn run_inputs<'a>(
                 "FFmpeg failed. Check codecs and disk space."
             );
             return Ok(());
+        }
+        if checked.elapsed() >= Duration::from_secs(1) {
+            if let Err(err) = space::check(dir, 0) {
+                child.kill()?;
+                child.wait()?;
+                return Err(err);
+            }
+            checked = Instant::now();
         }
         if start.elapsed()
             > Duration::from_secs(if output.contains(&"framecrc") {
@@ -267,6 +284,10 @@ pub fn trim(s: &Settings, src: &Path, job: &Job) -> Result<PathBuf> {
 }
 pub fn save_replay(s: &Settings, snap: crate::replay::Snapshot, job: &Job) -> Result<PathBuf> {
     let mut raw = NamedTempFile::new()?;
+    space::check(
+        raw.path().parent().context("Missing temporary directory")?,
+        snap.bytes(),
+    )?;
     snap.write(&mut raw)?;
     drop(snap);
     remux(s, raw.path(), &job.folder, &job.title, &["-f", "mpegts"])

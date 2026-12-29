@@ -1120,15 +1120,15 @@ impl App {
     fn sharing(&mut self, ui: &mut Ui, obs: bool) {
         muted(
             ui,
-            "Choose a file size limit for Discord copies. Originals stay in your library.",
+            "Choose your Discord plan for exported copies. Originals stay in your library.",
         );
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.checkbox(
                 &mut self.draft.auto_export,
                 "Prepare Discord copies automatically",
             );
-            for cap in [10, 50, 500] {
-                ui.selectable_value(&mut self.draft.cap, cap, format!("{cap} MB"));
+            for (cap, plan) in [(10, "Free"), (50, "Nitro Classic"), (500, "Nitro")] {
+                ui.selectable_value(&mut self.draft.cap, cap, plan);
             }
         });
         if obs {

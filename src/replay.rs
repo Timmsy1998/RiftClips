@@ -582,7 +582,7 @@ impl Recorder {
         ]);
         let (mut filter, hdr) = if let Some(white) = hdr::white_level(game.hwnd, s.force_hdr) {
             let writer = hdr::video_input(&mut cmd, s)?;
-            let filter = video_filter(&mut cmd, "[1:v]format=bgra".into(), 2, badge);
+            let filter = video_filter(&mut cmd, hdr::video_source(), 2, badge);
             (filter, Some((white, writer)))
         } else {
             cmd.stderr(Stdio::null());

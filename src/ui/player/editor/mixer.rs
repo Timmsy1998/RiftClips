@@ -10,11 +10,34 @@ pub(super) struct Mixer {
     failed: bool,
     pending: Option<mpsc::Receiver<Option<usize>>>,
     pub(super) levels: Vec<u16>,
-    pub(super) custom: bool,
+    stereo: bool,
+    other_mutes: [bool; 8],
     error: bool,
 }
 impl Mixer {
-    pub(super) fn mix(&self) -> Vec<u16> {
+    fn set_tracks(&mut self, count: usize) {
+        self.levels = vec![100; count];
+        // The first track already contains the mix for split recordings.
+        self.other_mutes[1..count].fill(true);
+    }
+
+    fn change_mode(&mut self, stereo: bool) {
+        if stereo != self.stereo {
+            self.stereo = stereo;
+            std::mem::swap(&mut self.muted, &mut self.other_mutes);
+            self.solo = None;
+        }
+    }
+
+    pub(super) fn audio(&self) -> media::AudioEdit {
+        if self.stereo {
+            media::AudioEdit::Stereo(self.mix())
+        } else {
+            media::AudioEdit::Separate(self.mix())
+        }
+    }
+
+    fn mix(&self) -> Vec<u16> {
         self.levels
             .iter()
             .enumerate()
@@ -44,10 +67,7 @@ impl Mixer {
         }
         if let Some(rx) = &self.pending {
             match rx.try_recv() {
-                Ok(Some(n @ 1..=8)) => {
-                    self.levels = vec![0; n];
-                    self.levels[0] = 100;
-                }
+                Ok(Some(n @ 1..=8)) => self.set_tracks(n),
                 Err(mpsc::TryRecvError::Empty) => {
                     ui.spinner();
                     ui.ctx()
@@ -65,16 +85,14 @@ impl Mixer {
             }
             return;
         }
-        ui.checkbox(&mut self.custom, "Mix to one stereo track");
-        if !self.custom {
-            muted(ui, "Save all tracks separately.");
-            return;
-        }
+        let mut stereo = self.stereo;
+        ui.checkbox(&mut stereo, "Mix to one stereo track");
+        self.change_mode(stereo);
         muted(ui, "Preview plays the original. Levels apply on save.");
         if self.levels.len() > 1 {
             muted(
                 ui,
-                "RiftClips split audio uses 1 for the full mix, 2 for game, then added sources. Set 1 to zero to remix.",
+                "RiftClips split audio uses 1 for the full mix, 2 for game, then added sources. Mute 1 to remix.",
             );
         }
         ui.spacing_mut().slider_width = (ui.available_width() - 340.).clamp(80., 260.);
@@ -117,7 +135,11 @@ impl Mixer {
             });
         }
         if self.mix().iter().all(|v| *v == 0) {
-            ui.label("Saving without audio");
+            ui.label(if self.stereo {
+                "Saving without audio"
+            } else {
+                "All tracks will be silent"
+            });
         }
         if let Some(rx) = &self.wave {
             match rx.try_recv() {
@@ -166,6 +188,19 @@ impl Mixer {
             }
         }
     }
+}
+
+#[test]
+fn separate_tracks_start_at_unity_and_keep_edits_across_modes() {
+    let mut mixer = Mixer::default();
+    mixer.set_tracks(3);
+    assert!(matches!(mixer.audio(), media::AudioEdit::Separate(v) if v == [100,100,100]));
+    mixer.muted[0] = true;
+    mixer.levels[1] = 65;
+    mixer.change_mode(true);
+    assert!(matches!(mixer.audio(), media::AudioEdit::Stereo(v) if v == [100,0,0]));
+    mixer.change_mode(false);
+    assert!(matches!(mixer.audio(), media::AudioEdit::Separate(v) if v == [0,65,100]));
 }
 
 #[test]

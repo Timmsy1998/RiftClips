@@ -1084,16 +1084,27 @@ mod tests {
         let full = crate::media::finish_match(&settings, &raw, &folder, &title).unwrap();
         assert!(!raw.exists());
         assert!(crate::media::thumbnail(&s, &full).is_ok());
-        let edit = crate::media::cut(&s, &full, 0.25, 1.5, &[]).unwrap();
+        use crate::media::AudioEdit::{Separate, Stereo};
+        let separate = crate::media::cut(&s, &full, 0., 6., Separate(vec![50, 0])).unwrap();
+        assert_eq!(crate::media::tracks(&s, &separate).unwrap(), 2);
+        let peaks = |file: &std::path::Path, i| crate::media::waveform(&s, file, i, 0.).unwrap();
+        let original = peaks(&full, 0)[10];
+        let adjusted = peaks(&separate, 0)[10];
+        assert!(adjusted > 0 && original.abs_diff(adjusted * 2) <= 2);
+        assert!(peaks(&separate, 1).iter().all(|&peak| peak == 0));
+        let edit = crate::media::cut(&s, &full, 0.25, 1.5, Separate(vec![])).unwrap();
         assert_eq!(crate::media::tracks(&s, &edit).unwrap(), 2);
         for (levels, n) in [([0, 0], 0), ([100, 50], 1), ([0, 150], 1)] {
-            let output = crate::media::cut(&s, &full, 0., 6., &levels).unwrap();
+            let output = crate::media::cut(&s, &full, 0., 6., Stereo(levels.to_vec())).unwrap();
             assert_eq!(crate::media::tracks(&s, &output).unwrap(), n);
         }
-        assert!(crate::media::cut(&s, &full, 0., 1., &[201]).is_err());
+        assert!(crate::media::cut(&s, &full, 0., 1., Stereo(vec![201])).is_err());
         assert_ne!(edit, full);
         assert!(full.exists() && crate::media::thumbnail(&s, &edit).is_ok());
-        assert_ne!(edit, crate::media::cut(&s, &full, 0.25, 1.5, &[]).unwrap());
+        assert_ne!(
+            edit,
+            crate::media::cut(&s, &full, 0.25, 1.5, Separate(vec![])).unwrap()
+        );
         let mut ring = ring.into_inner().unwrap();
         assert_eq!(ring.groups.len(), 3);
         ring.groups.pop_front();

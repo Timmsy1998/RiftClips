@@ -40,7 +40,7 @@ impl Playback {
             }
             Self::Checking(task) if task.is_finished() => {
                 let (path, _lock) = task.join().map_err(|_| anyhow!("Verification failed"))??;
-                Self::start(&path, clip)?
+                Self::start(&path, clip, 0)?
             }
             Self::Playing(mut child, errors) if errors.is_finished() => {
                 let Some(status) = child.0.try_wait()? else {
@@ -57,7 +57,7 @@ impl Playback {
         Ok(false)
     }
 
-    fn start(path: &Path, clip: &Path) -> Result<Self> {
+    fn start(path: &Path, clip: &Path, loops: u32) -> Result<Self> {
         native::validate(clip)?;
         let format = if clip
             .extension()
@@ -80,6 +80,8 @@ impl Playback {
                 "-loglevel",
                 "error",
                 "-autoexit",
+                "-loop",
+                &loops.to_string(),
                 "-window_title",
                 "RiftClips - Compatibility player",
                 "-protocol_whitelist",
@@ -145,20 +147,20 @@ mod tests {
                 .success()
         );
         let play = || -> Result<()> {
-            let mut playback = Playback::start(&exe, &clip)?;
+            let mut playback = Playback::start(&exe, &clip, 2)?;
             let start = Instant::now();
             while !playback.finished(&clip)? {
                 ensure!(start.elapsed() < Duration::from_secs(10), "Timed out");
                 std::thread::sleep(Duration::from_millis(20));
             }
             ensure!(
-                start.elapsed() >= Duration::from_millis(500),
+                start.elapsed() >= Duration::from_millis(1500),
                 "Exited early"
             );
             Ok(())
         };
         play()?;
-        drop(Playback::start(&exe, &clip)?);
+        drop(Playback::start(&exe, &clip, 0)?);
         std::fs::write(&clip, b"invalid")?;
         assert_eq!(play().unwrap_err().to_string(), "Playback failed");
         Ok(())
@@ -173,6 +175,8 @@ mod tests {
             verify(fake.clone()).unwrap_err().to_string(),
             "Invalid player"
         );
-        assert!(matches!(Playback::start(&fake, &fake), Err(e) if e.to_string() == "Invalid clip"));
+        assert!(
+            matches!(Playback::start(&fake, &fake, 0), Err(e) if e.to_string() == "Invalid clip")
+        );
     }
 }

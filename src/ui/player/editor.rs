@@ -31,7 +31,7 @@ impl Editor {
         Self {
             review: Default::default(),
             mixer: Mixer::default(),
-            studio: Studio::default(),
+            studio: Studio::new(),
             events: None,
             expanded: false,
             next_event: 0,
@@ -40,6 +40,16 @@ impl Editor {
             end: None,
             preview: false,
             notice: "",
+        }
+    }
+
+    pub(super) fn playback_ended(&mut self, c: &mut Controls) {
+        if self.studio.looping {
+            c.position = if self.preview { self.start } else { 0. };
+            c.playing = true;
+        } else {
+            self.preview = false;
+            c.playing = false;
         }
     }
 
@@ -154,11 +164,7 @@ impl Editor {
                             self.source.settings.clone(),
                             self.start,
                             end,
-                            if self.mixer.custom {
-                                self.mixer.mix()
-                            } else {
-                                vec![]
-                            },
+                            self.mixer.audio(),
                             media::Markers::selection(events, self.start, end),
                         ))
                         .is_ok()
@@ -246,6 +252,16 @@ fn preview_stops_at_selection_end_and_fits_window() {
         queue,
     });
     let mut edit = Editor::new(source);
+    let mut eof = Controls {
+        position: 10.,
+        duration: 10.,
+        ..Default::default()
+    };
+    edit.playback_ended(&mut eof);
+    assert!(eof.playing && eof.position == 0.);
+    edit.studio.looping = false;
+    edit.playback_ended(&mut eof);
+    assert!(!eof.playing);
     edit.events = Some(vec![(2., 0)]);
     edit.start = 1.;
     edit.end = Some(6.);
@@ -291,7 +307,6 @@ fn expanded_mixer_fits_minimum_transport() {
     edit.expanded = true;
     edit.events = Some(vec![(12., 0)]);
     edit.mixer.levels = vec![100; 8];
-    edit.mixer.custom = true;
     let mut c = Controls {
         duration: 60.,
         volume: Some(1.),
@@ -305,7 +320,7 @@ fn expanded_mixer_fits_minimum_transport() {
         s.text_styles
             .insert(TextStyle::Button, FontId::proportional(14.));
     });
-    for i in 0..8 {
+    for i in 0..10 {
         edit.studio.tab = i / 2;
         let height = edit.height(380.);
         assert!(height <= 280.);

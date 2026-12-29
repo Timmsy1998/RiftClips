@@ -95,6 +95,13 @@ fn queue_reel(source: &Source, events: &[(f64, usize)], picks: Vec<Moment>) -> &
 }
 
 impl Studio {
+    pub fn new() -> Self {
+        Self {
+            looping: true,
+            ..Default::default()
+        }
+    }
+
     pub fn filtered(&mut self, events: &[(f64, usize)], duration: f64) -> &[(f64, usize)] {
         let key = (self.filter, self.fights, duration);
         if self.cached != Some(key) {
@@ -250,7 +257,7 @@ impl Studio {
                 .add_enabled(!c.playing, Button::new("Next frame"))
                 .on_hover_text("Pause to step one frame")
                 .clicked();
-            Icon::Repeat.toggle(ui, "Loop preview", &mut self.looping);
+            Icon::Repeat.toggle(ui, "Loop playback", &mut self.looping);
         });
     }
     pub fn remember(&mut self, previous: (f64, Option<f64>), changed: bool, down: bool) {
@@ -300,7 +307,7 @@ impl Studio {
                 out = end.unwrap_or(c.duration);
                 self.restoring = true;
             }
-            Icon::Repeat.toggle(ui, "Loop preview", &mut self.looping);
+            Icon::Repeat.toggle(ui, "Loop playback", &mut self.looping);
             if ui.button("Whole video").clicked() {
                 *start = 0.;
                 out = c.duration;

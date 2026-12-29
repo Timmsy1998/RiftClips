@@ -32,7 +32,7 @@ impl Drop for Apartment {
     }
 }
 
-pub(super) fn browse(exe: Option<&str>) -> Result<Option<PathBuf>> {
+pub(super) fn browse(pattern: Option<&str>) -> Result<Option<PathBuf>> {
     let _com = Apartment::enter()?;
     // SAFETY: dialog, owner and filter strings live through the modal call.
     unsafe {
@@ -40,7 +40,7 @@ pub(super) fn browse(exe: Option<&str>) -> Result<Option<PathBuf>> {
             CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
         let mut options =
             dialog.GetOptions()? | FOS_FORCEFILESYSTEM | FOS_DONTADDTORECENT | FOS_PATHMUSTEXIST;
-        let filter = exe.map(HSTRING::from);
+        let filter = pattern.map(HSTRING::from);
         if let Some(file) = &filter {
             options |= FOS_FILEMUSTEXIST;
             dialog.SetFileTypes(&[COMDLG_FILTERSPEC {
@@ -63,7 +63,11 @@ pub(super) fn browse(exe: Option<&str>) -> Result<Option<PathBuf>> {
         let path = PathBuf::from(value?);
         ensure!(
             local(&path)
-                && match exe {
+                && match pattern {
+                    Some("*.png") =>
+                        path.extension()
+                            .is_some_and(|ext| ext.eq_ignore_ascii_case("png"))
+                            && path.is_file(),
                     Some(name) =>
                         path.file_name()
                             .is_some_and(|f| f.eq_ignore_ascii_case(name))

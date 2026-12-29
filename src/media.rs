@@ -16,6 +16,7 @@ pub mod highlights;
 pub mod recaps;
 mod removal;
 pub(crate) mod space;
+mod watermark;
 pub use removal::{Removal, plan};
 pub struct Clip {
     search: String,
@@ -244,6 +245,8 @@ fn run_files<'p, 'a>(
             "-format_whitelist",
             if input == ["-f", "mpegts"] {
                 "mpegts"
+            } else if input == ["-f", "png_pipe"] {
+                "png_pipe"
             } else {
                 "matroska,webm,mov,mp4,m4a,3gp,3g2,mj2"
             },
@@ -689,29 +692,8 @@ pub fn export(s: &Settings, src: &Path) -> Result<PathBuf> {
     let dir = src.parent().context("Missing parent")?.join("Discord");
     fs::create_dir_all(&dir)?;
     let stem = src.file_stem().context("Missing name")?.to_string_lossy();
-    let brand = s.brand()?;
-    let (suffix, overlay) = if brand.is_empty() {
-        (String::new(), String::new())
-    } else {
-        use sha2::{Digest, Sha256};
-        let font = std::env::var("SystemRoot")?.replace('\\', "/");
-        ensure!(
-            font.as_bytes().get(1) == Some(&b':')
-                && font
-                    .bytes()
-                    .enumerate()
-                    .all(|(i, ch)| i == 1 || ch.is_ascii_alphanumeric() || b" /_-".contains(&ch)),
-            "Unsupported font path"
-        );
-        let font = font.replace(':', r"\:");
-        let id = format!("{:x}", Sha256::digest(brand));
-        (
-            format!(" [{}]", &id[..16]),
-            format!(
-                ",drawtext=fontfile='{font}/Fonts/segoeui.ttf':text='{brand}':expansion=none:fontsize=min(h/24\\,w/40):fontcolor=white@0.9:shadowcolor=black:shadowx=1:shadowy=1:x=w-tw-w/40:y=h-th-h/24"
-            ),
-        )
-    };
+    let mark = watermark::Overlay::prepare(s)?;
+    let suffix = &mark.suffix;
     let target = dir.join(format!("{stem}{suffix} [{} MB max].mp4", s.cap));
     let cap = s.cap as u64 * 1_000_000;
     if target.try_exists()? {
@@ -725,21 +707,28 @@ pub fn export(s: &Settings, src: &Path) -> Result<PathBuf> {
     }
     let tmp = NamedTempFile::new_in(&dir)?;
     for (quality, height) in [("21", 1080), ("26", 720), ("31", 540), ("36", 360)] {
-        let scale = format!("scale=-2:trunc(min(ih\\,{height})/2)*2{overlay}");
-        run(
+        let graph = format!(
+            "[0:v:0]scale=-2:trunc(min(ih\\,{height})/2)*2{}[out]",
+            mark.filter
+        );
+        let inputs = std::iter::once((src, vec![])).chain(
+            mark.image
+                .iter()
+                .map(|file| (file.path(), vec!["-f", "png_pipe"])),
+        );
+        run_files(
             s,
-            src,
             &tmp,
-            &[],
+            inputs,
             &[
                 "-map",
-                "0:v:0",
+                "[out]",
                 "-map",
                 "0:a:0?",
                 "-map_metadata",
                 "-1",
-                "-vf",
-                &scale,
+                "-filter_complex",
+                &graph,
                 "-c:v",
                 "libx264",
                 "-threads",
@@ -759,6 +748,7 @@ pub fn export(s: &Settings, src: &Path) -> Result<PathBuf> {
                 "-f",
                 "mp4",
             ],
+            Duration::from_secs(21600),
         )?;
         if tmp.as_file().metadata()?.len() <= cap {
             tmp.persist_noclobber(&target)?;

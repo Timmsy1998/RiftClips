@@ -7,9 +7,12 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod escape;
+
 const FIGHT: usize = 16;
 const COMEBACK: usize = 17;
-pub const EVENTS: [&str; 18] = [
+const ESCAPE: usize = 18;
+pub const EVENTS: [&str; 19] = [
     "Kill",
     "Double kill",
     "Triple kill",
@@ -28,6 +31,7 @@ pub const EVENTS: [&str; 18] = [
     "Inhibitor kill",
     "Fight",
     "Comeback",
+    "Close escape",
 ];
 // Existing recordings store League markers 0..16 and game banners 16..30.
 const BANNER_START: usize = 16;
@@ -92,6 +96,7 @@ pub fn defaults() -> BTreeMap<String, Rule> {
             (20, 10),
             (25, 10),
             (30, 10),
+            (20, 5),
         ])
         .enumerate()
         .map(|(index, (name, (before, after)))| {
@@ -308,6 +313,7 @@ pub struct Tracker {
     last: Option<u64>,
     last_combat: Option<(f64, String)>,
     rally: Option<(f64, i64)>,
+    escape: escape::Escape,
     game: f64,
     folder: String,
     pub pending: Vec<Job>,
@@ -497,7 +503,7 @@ pub fn test_folder(
 
 // Merge only overlapping, still buffered player combat. Never shorten either clip.
 fn merge_fight(previous: &mut Job, next: &Job, capacity: u64) -> bool {
-    let combat = |k| matches!(k, 0..=6 | 9 | 10 | FIGHT | COMEBACK);
+    let combat = |k| matches!(k, 0..=6 | 9 | 10 | FIGHT | COMEBACK | ESCAPE);
     if !combat(previous.kind)
         || !combat(next.kind)
         || previous.folder != next.folder
@@ -522,6 +528,7 @@ fn merge_fight(previous: &mut Job, next: &Job, capacity: u64) -> bool {
         1..=4 => 10 + k,
         9 | 10 => 5,
         COMEBACK => 6,
+        ESCAPE => 4,
         FIGHT => 3,
         0 => 4,
         5 => 2,
@@ -686,7 +693,7 @@ impl Tracker {
             return;
         }
         let (length, after) =
-            if s.dynamic_clips && matches!(kind, 0..=6 | 9 | 10 | FIGHT | COMEBACK) {
+            if s.dynamic_clips && matches!(kind, 0..=6 | 9 | 10 | FIGHT | COMEBACK | ESCAPE) {
                 self.combat_window(rule, at, now)
             } else {
                 (rule.before + rule.after, rule.after)
@@ -762,6 +769,7 @@ impl Tracker {
             self.trigger(s, &champ, kind, at, now);
             if kind == 5 {
                 self.rally = None;
+                self.escape = escape::Escape::default();
             } else if matches!(kind, 0 | 6 | 10)
                 && let Some(time) = e["EventTime"].as_f64().filter(|t| (0.0..=game).contains(t))
                 && let Some(deficit) = kill_deficit(v, &ids, &events[..position])
@@ -772,6 +780,9 @@ impl Tracker {
             if matches!(kind, 0 | 5 | 6 | 10) && self.fight(e, game) {
                 self.trigger(s, &champ, FIGHT, at, now);
             }
+        }
+        if self.escape.sample(v, &ids, game) {
+            self.trigger(s, &champ, ESCAPE, now, now);
         }
         Some(champ)
     }
@@ -975,6 +986,31 @@ mod tests {
         assert!(!t.comeback(72., 4));
         assert!(!t.comeback(73., 5));
         assert!(!t.comeback(74., 5));
+    }
+
+    #[test]
+    fn close_escape_marks_only_confirmed_survival() {
+        let mut t = Tracker::default();
+        let mut s = Settings::default();
+        s.rules.get_mut("Close escape").unwrap().enabled = true;
+        let mut v = json!({"activePlayer":{"riotId":"me","championStats":{"maxHealth":1000}},"allPlayers":[{"riotId":"me","championName":"Jinx","isDead":false}],"gameData":{},"events":{"Events":[]}});
+        for (time, hp) in [
+            (10, 300),
+            (11, 150),
+            (12, 80),
+            (14, 60),
+            (16, 65),
+            (18, 70),
+            (19, 75),
+            (21, 80),
+        ] {
+            v["gameData"]["gameTime"] = json!(time);
+            v["activePlayer"]["championStats"]["currentHealth"] = json!(hp);
+            t.update(&v, &s, Instant::now(), || None).unwrap();
+            assert_eq!(t.pending.len(), usize::from(time >= 19));
+        }
+        assert_eq!(t.pending[0].kind, ESCAPE);
+        assert_eq!(marker_label(marker_id(ESCAPE)), Some("Close escape"));
     }
 
     #[test]

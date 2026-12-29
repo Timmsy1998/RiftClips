@@ -117,6 +117,7 @@ pub(super) fn events(ui: &mut Ui, draft: &mut Settings) {
                         "Fight" => Some("Two different victims within 12 seconds. You must be involved in both plays."),
                         "Shutdown" => Some("End an enemy streak of at least three kills. Gold bounties are unavailable."),
                         "Comeback" => Some("Help secure two kills within 20 seconds without dying, cutting a deficit of at least five team kills by two or more."),
+                        "Close escape" => Some("Drop from at least 25% health to 10% or less in three seconds, then survive five seconds without further damage."),
                         _ => None,
                     };
                     if let Some(hint) = hint {

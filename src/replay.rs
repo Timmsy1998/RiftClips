@@ -801,6 +801,84 @@ mod tests {
 
     #[test]
     #[ignore = "requires FFmpeg"]
+    fn capture_to_discord_preserves_cadence() -> Result<()> {
+        for rate in crate::config::FrameRate::ALL {
+            let dir = tempfile::tempdir()?;
+            let s = Settings {
+                library: dir.path().into(),
+                frame_rate: rate,
+                ..Default::default()
+            };
+            let fps = rate.fps();
+            let input = Command::new(s.ffmpeg_executable()?)
+                .args([
+                    "-v",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    &format!("testsrc2=size=320x180:rate={fps}"),
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "sine=sample_rate=48000",
+                    "-t",
+                    "2",
+                    "-c:a",
+                    "aac",
+                    "-c:v",
+                    "libx264",
+                    "-bf",
+                    "0",
+                    "-g",
+                    &fps.to_string(),
+                ])
+                .args(MUX)
+                .output()?;
+            assert!(input.status.success());
+            let ring = Mutex::new(Ring::new(Duration::from_secs(30)));
+            let (work, jobs) = std::sync::mpsc::sync_channel(1);
+            let (ui, _) = std::sync::mpsc::channel();
+            receive(
+                input.stdout.as_slice(),
+                &ring,
+                Some(MatchWriter::open(&s, "match", &work, &ui)?),
+            );
+            let Work::Match {
+                raw, folder, title, ..
+            } = jobs.try_recv()?
+            else {
+                panic!("missing recording")
+            };
+            let full = crate::media::finish_match(&s, &raw, &folder, &title)?;
+            let mp4 = crate::media::export(&s, &full)?;
+            assert_eq!(crate::media::tracks(&s, &mp4)?, 1);
+            assert!(mp4.metadata()?.len() <= 10_000_000);
+            let decoded = Command::new(s.ffmpeg_executable()?)
+                .args(["-v", "error", "-xerror", "-i"])
+                .arg(mp4)
+                .args([
+                    "-map",
+                    "0:v",
+                    "-fps_mode",
+                    "passthrough",
+                    "-f",
+                    "framecrc",
+                    "-",
+                ])
+                .output()?;
+            assert!(decoded.status.success());
+            let frames = std::str::from_utf8(&decoded.stdout)?
+                .lines()
+                .filter(|l| !l.starts_with('#'))
+                .count();
+            assert_eq!(frames, 2 * fps as usize);
+        }
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires FFmpeg"]
     fn recent_groups_decode_independently() {
         let dir = tempfile::tempdir().unwrap();
         let s = Settings {

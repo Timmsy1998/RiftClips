@@ -4,6 +4,8 @@ Report suspected vulnerabilities privately through the repository's Security tab
 
 RiftClips runs with user permissions. Use trusted OBS and FFmpeg installations and a private, local library. Avoid shared writable directories, junctions, mapped drives and untrusted media. Review audio and video before sharing. Keep OBS authentication enabled.
 
-League requests use loopback HTTPS with a dedicated Riot CA, no proxy and no redirects. If League connectivity changes, verify the official certificate and client API before updating the bundled PEM. Never disable certificate checks. OBS uses authenticated local WebSocket. Do not expose its port to remote networks.
+LeagueRPC is an independently updated third-party process running with the same Windows user permissions. RiftClips verifies Haze’s Ed25519 signature over the binary SHA-256 digest, verifies the file and preserves Windows Internet-zone warnings. Upstream signs the digest, so version metadata also depends on GitHub HTTPS. Review key changes against Haze’s published key independently. Never accept replacement keys from release metadata. Report LeagueRPC engine issues through its upstream security channels. Treat LeagueRPC profile files, custom image URLs and logs as private.
+
+RiftClips League requests use loopback HTTPS with a dedicated Riot CA, no proxy and no redirects. If League connectivity changes, verify the official certificate and client API before updating the bundled PEM. Never disable certificate checks. OBS uses authenticated local WebSocket. Do not expose its port to remote networks.
 
 Review changes to workflows, build scripts, dependencies, certificate material and process invocation carefully. Keep release credentials outside the checkout and away from pull request jobs.

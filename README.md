@@ -124,7 +124,7 @@ These signals use the local game feed. They can miss plays between samples. Enab
 - **Clips** groups recordings by local day and match start. Search by champion, queue or date. Champion portraits work offline. Dates and times are local.
 - Click a thumbnail to play in a separate RiftClips window. Drag the timeline to seek or use the left and right arrows to skip five seconds. Click the video or press **Space** to pause or resume. Adjust volume with the speaker slider, press **M** to mute or **F** for fullscreen. **Esc** leaves fullscreen or closes the player. If Windows cannot decode a recording, RiftClips automatically retries in the bundled FFplay window. Use **Space** to pause, arrow keys to seek, **F** for fullscreen and **Q** to close. No system codec installation is needed for this player.
 - Use **Folder** to open files in Explorer and **Refresh** after moving files.
-- **Copy for Discord** creates an MP4 in a local Discord subfolder and puts the file on your clipboard. Paste it into a chat when you’re ready. Check the first audio track for voice chat before sharing. RiftClips doesn’t post anything for you.
+- **Copy for Discord** creates an MP4 in a local Discord subfolder and puts the file on your clipboard. Paste it into a chat when you’re ready. Check the first audio track for voice chat before sharing. RiftClips never posts your clips.
 - In **Settings**, choose **Free**, **Nitro Classic** or **Nitro** for Discord copies. RiftClips tries lower resolutions if needed. Automatic preparation creates copies without changing your clipboard.
 
 ## Troubleshooting
@@ -159,6 +159,19 @@ RiftClips checks [GitHub Releases](https://github.com/Timmsy1998/RiftClips/relea
 - **Portable ZIP or standalone app** — Select **GitHub Releases** in Settings and download the matching package. Quit from the tray before replacing your copy.
 
 Update checks contact GitHub without sending clips, settings or League account details. RiftClips verifies the installer against the size and SHA-256 digest published by GitHub. Releases are currently unsigned. Keep Windows security checks enabled.
+
+## LeagueRPC by Haze
+
+RiftClips integrates [LeagueRPC](https://leaguerpc.app/), developed and maintained by [Haze](https://haze.sh/) ([GitHub profile](https://github.com/Its-Haze)). The Discord presence engine and customization editor are Haze’s [LeagueRPC project](https://github.com/Its-Haze/league-rpc). See [its MIT license](LICENSE-LeagueRPC).
+
+In release builds **Settings → Discord** starts the official Windows companion by default, including on upgrade. The first download requires GitHub access. Windows may ask you to confirm launch. The first-run wizard lets you opt out before downloading. Debug builds default to off.
+
+- **Customize presence** opens Haze’s editor. Choose League and TFT artwork, badges, application presets, custom images and text for each phase from lobby to spectating. New profiles start with rank, stats and profile icons off. Existing profiles keep their choices.
+- Discord may show your client status, queue, champion, game activity and custom text according to your settings. Review Discord activity privacy and avoid sensitive text or private image links. LeagueRPC runs independently and reads local game data. It receives no clips, audio or OBS credentials from RiftClips.
+- Use the LeagueRPC tray icon to **pause or quit** sharing immediately. Closing RiftClips or disabling future launches leaves a running companion open. If you use LeagueRPC’s own Windows startup setting, manage it from its tray. RiftClips leaves that installation in control.
+- Automatic LeagueRPC updates run on startup and every 12 hours while enabled. A manual check is also available. A verified update takes effect on the next LeagueRPC launch. To apply it now, quit LeagueRPC from its tray and choose **Customize presence**. The companion also has its own update controls.
+
+For maintainers, `src/rpc/release.json` pins the first-install fallback. The daily LeagueRPC workflow on master checks Haze’s stable releases, verifies the signed digest and prepares a review branch against the latest version branch. If Actions cannot open a PR, use the job summary link. Review upstream profile migrations, the hidden launch flag and native editor before merging. Runtime checks work independently of that workflow and RiftClips releases.
 
 ## Privacy and settings
 

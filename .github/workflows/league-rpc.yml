@@ -1,0 +1,59 @@
+name: LeagueRPC release pin
+on:
+  schedule:
+    - cron: '23 6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency: league-rpc-pin
+
+jobs:
+  pin:
+    if: github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+      - name: Prepare a reviewed update for the latest development branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          base=$(git branch -r --format='%(refname:strip=3)' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1)
+          git switch --detach "origin/$base"
+          pin=src/rpc/release.json
+          test -f "$pin" || exit 0
+          upstream=Its-Haze/league-rpc
+          name=league-rpc-windows-amd64.bin
+          gh api "repos/$upstream/releases/latest" > "$RUNNER_TEMP/meta"
+          tag=$(jq -er 'select(.draft == false and .prerelease == false) | .tag_name' "$RUNNER_TEMP/meta")
+          [[ "$tag" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+          version=${tag#v}
+          current=$(jq -er .version "$pin")
+          [[ "$version" != "$current" && "$(printf '%s\n' "$current" "$version" | sort -V | tail -1)" == "$version" ]] || exit 0
+          branch="deps/league-rpc-$tag-for-$base"
+          asset=$(jq -ce --arg name "$name" '[.assets[] | select(.name == $name)] | select(length == 1) | .[0]' "$RUNNER_TEMP/meta")
+          size=$(jq -er '.size | select(. > 0 and . <= 67108864)' <<< "$asset")
+          hash=$(jq -er '.digest | capture("^sha256:(?<digest>[a-f0-9]{64})$").digest' <<< "$asset")
+          curl --proto '=https' --proto-redir '=https' --max-filesize 16384 -fsSL "https://github.com/$upstream/releases/download/$tag/SHA256SUMS.sig" > "$RUNNER_TEMP/list"
+          sig=$(awk -v file="$name" '$2 == file {print $1}' "$RUNNER_TEMP/list")
+          [[ "$sig" =~ ^[a-f0-9]{128}$ ]]
+          echo 'MCowBQYDK2VwAyEAgHrL6vG6+madLuoGX4kc+fHXPf3X7yU0Cf7mN+aipg4=' | base64 -d > "$RUNNER_TEMP/key"
+          echo "$hash" | xxd -r -p > "$RUNNER_TEMP/hash"
+          echo "$sig" | xxd -r -p > "$RUNNER_TEMP/sig"
+          openssl pkeyutl -verify -rawin -pubin -inkey "$RUNNER_TEMP/key" -keyform DER -sigfile "$RUNNER_TEMP/sig" -in "$RUNNER_TEMP/hash"
+          jq -n --arg version "$version" --argjson size "$size" --arg sha256 "$hash" --arg signature "$sig" '{version:$version,size:$size,sha256:$sha256,signature:$signature}' > "$pin"
+          if ! git show-ref --verify --quiet "refs/remotes/origin/$branch"; then
+            git add -- "$pin"
+            git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -m "build(discord): pin LeagueRPC $tag"
+            git push origin "HEAD:refs/heads/$branch"
+          fi
+          echo "[Review LeagueRPC $tag]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/compare/$base...$branch?expand=1)" >> "$GITHUB_STEP_SUMMARY"
+          if [[ -z "$(gh pr list --base "$base" --head "$branch" --state all --json number --jq '.[0].number // empty')" ]]; then
+            gh pr create --base "$base" --head "$branch" --title "build(discord): pin LeagueRPC $tag" --body "Review https://github.com/$upstream/releases/tag/$tag and verify the profile schema and tray launch before merging." || echo "::warning::Open the review link in the job summary if Actions cannot create PRs."
+          fi

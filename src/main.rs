@@ -11,6 +11,7 @@ mod obs;
 mod overlay;
 mod rank;
 mod replay;
+mod rpc;
 mod tft;
 mod ui;
 mod updater;

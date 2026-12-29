@@ -28,11 +28,11 @@ struct Release {
 }
 
 #[derive(Deserialize)]
-struct Asset {
-    name: String,
-    size: u64,
-    digest: Option<String>,
-    browser_download_url: String,
+pub(crate) struct Asset {
+    pub(crate) name: String,
+    pub(crate) size: u64,
+    pub(crate) digest: Option<String>,
+    pub(crate) browser_download_url: String,
 }
 
 impl Release {
@@ -74,7 +74,7 @@ fn allowed_redirect(url: &Url) -> bool {
         && url.host_str() == Some("release-assets.githubusercontent.com")
 }
 
-fn client() -> Result<Client> {
+pub(crate) fn client() -> Result<Client> {
     Ok(Client::builder()
         .user_agent("RiftClips")
         .https_only(true)
@@ -116,7 +116,7 @@ pub struct Installer {
 }
 
 impl Installer {
-    fn verify(path: &Path, asset: &Asset) -> Result<Self> {
+    pub(crate) fn verify(path: &Path, asset: &Asset) -> Result<Self> {
         ensure!(!path.is_symlink());
         let mut file = File::options().read(true).share_mode(1).open(path)?;
         ensure!(file.metadata()?.len() == asset.size);
@@ -133,8 +133,17 @@ impl Installer {
     }
 
     pub fn launch(&self) -> bool {
+        self.shell(false)
+    }
+
+    pub(crate) fn launch_hidden(&self) -> bool {
+        self.shell(true)
+    }
+
+    fn shell(&self, hidden: bool) -> bool {
         use std::ptr::{null, null_mut};
         use windows_sys::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL};
+        let args: Vec<_> = "--hidden".encode_utf16().chain([0]).collect();
         let path: Vec<_> = self.path.as_os_str().encode_wide().chain([0]).collect();
         // SAFETY: the absolute, NUL-terminated path lives through this call.
         // Use the Windows shell so Internet-zone warnings remain in effect.
@@ -143,7 +152,7 @@ impl Installer {
                 null_mut(),
                 null(),
                 path.as_ptr(),
-                null(),
+                if hidden { args.as_ptr() } else { null() },
                 null(),
                 SW_SHOWNORMAL,
             )
@@ -165,7 +174,7 @@ fn stage(client: &Client, asset: &Asset, dir: &Path) -> Result<Installer> {
     cache_download(response, asset, &path)
 }
 
-fn cache_download(input: impl Read, asset: &Asset, path: &Path) -> Result<Installer> {
+pub(crate) fn cache_download(input: impl Read, asset: &Asset, path: &Path) -> Result<Installer> {
     let mut tmp = tempfile::NamedTempFile::new_in(path.parent().context("Missing cache folder")?)?;
     ensure!(io::copy(&mut input.take(asset.size + 1), &mut tmp)? == asset.size);
     tmp.as_file().sync_all()?;

@@ -230,6 +230,7 @@ pub struct Summary {
     kills: u16,
     deaths: u16,
     assists: u16,
+    cs: Option<u16>,
     seconds: u32,
     win: Option<bool>,
 }
@@ -272,6 +273,7 @@ fn session_counts_only_finished_games() {
         kills: 1,
         deaths: 2,
         assists: 3,
+        cs: None,
         seconds: 90,
     };
     assert!(session.add(sample).is_none());
@@ -301,6 +303,7 @@ impl Summary {
             kills: stat("kills")?,
             deaths: stat("deaths")?,
             assists: stat("assists")?,
+            cs: stat("creepScore"),
             seconds: game as u32,
             win,
         })
@@ -311,8 +314,12 @@ impl Summary {
             Some(false) => "Defeat",
             None => "Last seen",
         };
+        let cs = self
+            .cs
+            .map(|n| format!("    ·    {n} CS"))
+            .unwrap_or_default();
         format!(
-            "{result}   {}:{:02}    ·    {}/{}/{} K/D/A",
+            "{result}   {}:{:02}    ·    {}/{}/{} K/D/A{cs}",
             self.seconds / 60,
             self.seconds % 60,
             self.kills,
@@ -348,6 +355,17 @@ fn match_summary_uses_only_own_scores_and_known_results() {
     let end = serde_json::json!({"EventName":"GameEnd","Result":"Win"});
     let sample = Summary::sample(&v, &ids, 749., &[end]).unwrap();
     assert_eq!(sample.label(), "Victory   12:29    ·    7/2/3 K/D/A");
+    let legacy: Summary =
+        serde_json::from_str(r#"{"kills":7,"deaths":2,"assists":3,"seconds":749,"win":true}"#)
+            .unwrap();
+    assert_eq!(legacy.label(), sample.label());
+    let mut scored = v.clone();
+    for cs in [0, 154, 70000] {
+        scored["allPlayers"][1]["scores"]["creepScore"] = cs.into();
+        let summary = Summary::sample(&scored, &ids, 749., &[]).unwrap();
+        assert_eq!(summary.cs, u16::try_from(cs).ok());
+        assert_eq!(summary.label().ends_with(&format!("{cs} CS")), cs < 70000);
+    }
     assert_eq!(Summary::sample(&v, &ids, 10., &[]).unwrap().win, None);
     assert!(Summary::sample(&v, &HashSet::new(), 10., &[]).is_none());
 }

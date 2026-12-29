@@ -1,3 +1,4 @@
+mod about;
 mod chrome;
 mod dashboard;
 mod editor;
@@ -43,6 +44,7 @@ enum Page {
     Matches,
     Events,
     Settings,
+    About,
 }
 impl Page {
     fn title(self) -> &'static str {
@@ -51,6 +53,7 @@ impl Page {
             Self::Matches => "Full matches",
             Self::Events => "Capture events",
             Self::Settings => "Settings",
+            Self::About => "About",
         }
     }
 }
@@ -469,6 +472,7 @@ pub struct App {
     workers: Option<Workers>,
     section: usize,
     page: Page,
+    about: about::Section,
     settings: Settings,
     draft: Settings,
     password: String,
@@ -557,6 +561,7 @@ impl App {
             workers: Some(workers),
             section: 0,
             page: Page::Clips,
+            about: about::Section::default(),
             draft: settings.clone(),
             settings,
             password: String::new(),
@@ -642,6 +647,7 @@ impl App {
             (Page::Matches, Key::Num2),
             (Page::Events, Key::Num3),
             (Page::Settings, Key::Num4),
+            (Page::About, Key::Num5),
         ] {
             if page == Page::Events {
                 ui.add_space(8.);
@@ -702,6 +708,11 @@ impl App {
                     p.circle_stroke(c, 8., pen);
                     p.circle_filled(c, 3.5, color);
                 }
+                Page::About => {
+                    p.circle_stroke(c, 8., pen);
+                    p.circle_filled(c - vec2(0., 3.5), 1.1, color);
+                    p.line_segment([c - vec2(0., 0.5), c + vec2(0., 4.)], pen);
+                }
                 Page::Settings => {
                     for y in [-4., 4.] {
                         p.line_segment([c + vec2(-8., y), c + vec2(8., y)], pen);
@@ -728,50 +739,58 @@ impl App {
             }
             r.on_hover_text(format!("Ctrl+{}", key.name()));
         }
-        ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
-            if ui.button("Quit RiftClips").clicked() {
-                ui.ctx().data_mut(|d| d.insert_temp(Id::new("quit"), true));
-                ui.ctx().send_viewport_cmd(ViewportCommand::Close);
-            }
-            if matches!(self.updater.status, Some(Status::Available(..)))
-                && primary(ui, "Update available")
+        if ui.available_height() < 260. {
+            ScrollArea::vertical()
+                .id_salt("sidebar-status")
+                .show(ui, |ui| self.sidebar_status(ui));
+        } else {
+            ui.with_layout(Layout::bottom_up(Align::Min), |ui| self.sidebar_status(ui));
+        }
+    }
+
+    fn sidebar_status(&mut self, ui: &mut Ui) {
+        if ui.button("Quit RiftClips").clicked() {
+            ui.ctx().data_mut(|d| d.insert_temp(Id::new("quit"), true));
+            ui.ctx().send_viewport_cmd(ViewportCommand::Close);
+        }
+        if matches!(self.updater.status, Some(Status::Available(..)))
+            && primary(ui, "Update available")
+        {
+            self.section = 4;
+            self.page = Page::Settings;
+        }
+        if cfg!(debug_assertions) {
+            if let Some(name) = &self.development.branch
+                && name != concat!("v", env!("CARGO_PKG_VERSION"))
             {
-                self.section = 4;
-                self.page = Page::Settings;
+                ui.add(Label::new(name).truncate()).on_hover_text(name);
             }
-            if cfg!(debug_assertions) {
-                if let Some(name) = &self.development.branch
-                    && name != concat!("v", env!("CARGO_PKG_VERSION"))
-                {
-                    ui.add(Label::new(name).truncate()).on_hover_text(name);
-                }
-                ui.label(RichText::new("Development").strong().color(GREEN));
-            }
-            ui.add_space(6.);
-            muted(
-                ui,
-                format!(
-                    "{:.2} GB in library",
-                    self.clips
-                        .iter()
-                        .filter(|c| !c.export)
-                        .map(|c| c.bytes)
-                        .sum::<u64>() as f64
-                        / 1e9
-                ),
-            );
-            if self.retrying && ui.button("Retry capture now").clicked() {
-                self.command(Task::Retry, "Retrying capture...");
-            }
-            ui.label(RichText::new(&self.state).color(if self.retrying {
-                Color32::LIGHT_RED
-            } else if self.state.ends_with("Buffer active") {
-                GREEN
-            } else {
-                SOFT
-            }));
-            ui.separator();
-        });
+            ui.label(RichText::new("Development").strong().color(GREEN));
+        }
+        ui.add_space(6.);
+        muted(
+            ui,
+            format!(
+                "{:.2} GB in library",
+                self.clips
+                    .iter()
+                    .filter(|c| !c.export)
+                    .map(|c| c.bytes)
+                    .sum::<u64>() as f64
+                    / 1e9
+            ),
+        );
+        if self.retrying && ui.button("Retry capture now").clicked() {
+            self.command(Task::Retry, "Retrying capture...");
+        }
+        ui.label(RichText::new(&self.state).color(if self.retrying {
+            Color32::LIGHT_RED
+        } else if self.state.ends_with("Buffer active") {
+            GREEN
+        } else {
+            SOFT
+        }));
+        ui.separator();
     }
     fn updates(&mut self, ui: &mut Ui) {
         // Surface a pending installer on the recording page before a game starts.
@@ -943,6 +962,7 @@ impl App {
                     for (keys, action) in [
                         ("Ctrl+1 / Ctrl+2", "Clips / Full matches"),
                         ("Ctrl+3 / Ctrl+4", "Capture events / Settings"),
+                        ("Ctrl+5", "About RiftClips"),
                         ("Ctrl+F", "Search the library"),
                         ("Escape", "Clear filters while searching"),
                         ("Ctrl+S", "Save pending settings"),
@@ -2098,6 +2118,8 @@ impl eframe::App for App {
                             if Icon::Refresh.button(ui, "Refresh library").clicked() {
                                 self.refresh();
                             }
+                        } else if self.page == Page::About {
+                            muted(ui, concat!("RiftClips v", env!("CARGO_PKG_VERSION")));
                         } else {
                             let dirty = self.settings != self.draft || !self.password.is_empty();
                             let save = ui.add_enabled_ui(dirty, |ui| primary(ui, "Save settings"));
@@ -2127,6 +2149,7 @@ impl eframe::App for App {
                     Page::Settings => {
                         self.settings_page(ui);
                     }
+                    Page::About => about::show(ui, &mut self.about, &self.logo),
                     _ => self.gallery(ui),
                 }
             });

@@ -27,6 +27,8 @@ pub struct Settings {
     pub league: PathBuf,
     pub port: u16,
     pub quality: Quality,
+    #[serde(default)]
+    pub hevc: bool,
     pub resolution: Resolution,
     pub frame_rate: FrameRate,
     pub game: crate::banners::Game,
@@ -91,6 +93,7 @@ impl Default for Settings {
             league: r"C:\Riot Games\League of Legends".into(),
             port: 4455,
             quality: Quality::default(),
+            hevc: false,
             resolution: Resolution::default(),
             frame_rate: FrameRate::default(),
             game: Default::default(),

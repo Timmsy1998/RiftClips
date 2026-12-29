@@ -334,6 +334,45 @@ fn video_filter(
     source
 }
 
+fn capture_encoder(cmd: &mut Command, s: &Settings, encoder: [&str; 5]) {
+    let fps = s.frame_rate.fps();
+    let (target, peak) = s.quality.rates();
+    cmd.arg("-c:v")
+        .args(encoder)
+        .args([
+            "-colorspace",
+            "bt709",
+            "-color_primaries",
+            "bt709",
+            "-color_trc",
+            "bt709",
+            "-color_range",
+            "tv",
+        ])
+        .args([
+            "-b:v",
+            target,
+            "-maxrate",
+            peak,
+            "-bufsize",
+            peak,
+            "-g",
+            &(fps * 2).to_string(),
+            "-force_key_frames",
+            "expr:gte(t,n_forced*2)",
+            if encoder[0].ends_with("_nvenc") {
+                "-forced-idr"
+            } else {
+                "-forced_idr"
+            },
+            "1",
+            "-bf",
+            "0",
+            "-r",
+            &fps.to_string(),
+        ]);
+}
+
 // Try a real frame. An encoder listed by FFmpeg may lack compatible hardware or drivers.
 fn detect(s: &Settings) -> Result<[&'static str; 5]> {
     ensure!(
@@ -347,24 +386,35 @@ fn detect(s: &Settings) -> Result<[&'static str; 5]> {
         s.frame_rate.fps()
     );
     for encoder in [
-        ["h264_nvenc", "-preset", "p1", "-tune", "ll"],
-        ["h264_amf", "-quality", "speed", "-usage", "lowlatency"],
+        [
+            if s.hevc { "hevc_nvenc" } else { "h264_nvenc" },
+            "-preset",
+            "p1",
+            "-tune",
+            "ll",
+        ],
+        [
+            if s.hevc { "hevc_amf" } else { "h264_amf" },
+            "-quality",
+            "speed",
+            "-usage",
+            "lowlatency",
+        ],
     ] {
-        let mut probe = Command::new(executable)
-            .creation_flags(0x08000000)
-            .args([
-                "-nostdin",
-                "-v",
-                "error",
-                "-f",
-                "lavfi",
-                "-i",
-                &probe_input,
-                "-frames:v",
-                "1",
-                "-c:v",
-            ])
-            .args(encoder)
+        let mut cmd = Command::new(executable);
+        cmd.creation_flags(0x08000000).args([
+            "-nostdin",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            &probe_input,
+            "-frames:v",
+            "1",
+        ]);
+        capture_encoder(&mut cmd, s, encoder);
+        let mut probe = cmd
             .args(["-f", "null", "-"])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -387,7 +437,10 @@ fn detect(s: &Settings) -> Result<[&'static str; 5]> {
             thread::sleep(Duration::from_millis(25));
         }
     }
-    anyhow::bail!("No working NVIDIA or AMD H.264 encoder. Check drivers or use OBS.")
+    anyhow::bail!(
+        "No working hardware encoder for {}. Check drivers or use OBS.",
+        if s.hevc { "HEVC" } else { "H.264" }
+    )
 }
 
 fn audio_maps(filter: &mut String, tracks: usize) -> Vec<String> {
@@ -484,10 +537,9 @@ impl Recorder {
         let (warning, audio_warnings) = std::sync::mpsc::channel();
         let game = crate::audio::Game::find(s.game, &s.audio_sources, warning)?;
         let encoder = detect(s)?;
-        let amd = encoder[0] == "h264_amf";
         let _ = ui.send(Update::Notice(format!(
             "Lightweight Recorder selected {}.",
-            if amd { "AMD" } else { "NVIDIA" }
+            encoder[0]
         )));
         let source = capture_source(s, game.hwnd);
         let tracks = if s.separate_audio && !s.audio_sources.is_empty() {
@@ -495,7 +547,6 @@ impl Recorder {
         } else {
             1
         };
-        let fps = s.frame_rate.fps();
         let mut cmd = Command::new(s.ffmpeg_executable()?);
         cmd.creation_flags(0x08000000).args([
             "-nostdin",
@@ -523,48 +574,19 @@ impl Recorder {
             let input = format!("{source},hwdownload,format=bgra");
             (video_filter(&mut cmd, input, 1, badge), None)
         };
-        let (target, peak) = s.quality.rates();
         let maps = audio_maps(&mut filter, tracks);
+        cmd.args([
+            "-filter_complex_threads",
+            "1",
+            "-filter_complex",
+            &filter,
+            "-map",
+            "[out]",
+        ])
+        .args(maps)
+        .args(["-c:a", "aac", "-b:a", "128k"]);
+        capture_encoder(&mut cmd, s, encoder);
         let mut child = cmd
-            .args([
-                "-filter_complex_threads",
-                "1",
-                "-filter_complex",
-                &filter,
-                "-map",
-                "[out]",
-            ])
-            .args(maps)
-            .args(["-c:a", "aac", "-b:a", "128k", "-c:v"])
-            .args(encoder)
-            .args([
-                "-colorspace",
-                "bt709",
-                "-color_primaries",
-                "bt709",
-                "-color_trc",
-                "bt709",
-                "-color_range",
-                "tv",
-            ])
-            .args([
-                "-b:v",
-                target,
-                "-maxrate",
-                peak,
-                "-bufsize",
-                peak,
-                "-g",
-                &(fps * 2).to_string(),
-                "-force_key_frames",
-                "expr:gte(t,n_forced*2)",
-                if amd { "-forced_idr" } else { "-forced-idr" },
-                "1",
-                "-bf",
-                "0",
-                "-r",
-                &fps.to_string(),
-            ])
             .args(MUX)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -689,6 +711,49 @@ impl Drop for Recorder {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    #[ignore = "requires FFmpeg and optional HEVC hardware"]
+    fn hevc_transport() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let s = Settings {
+            engine: Engine::Lightweight,
+            hevc: true,
+            library: dir.path().into(),
+            frame_rate: crate::config::FrameRate::Fps30,
+            ..Default::default()
+        };
+        let Ok(encoder) = detect(&s) else {
+            eprintln!("No hardware HEVC encoder available");
+            return Ok(());
+        };
+        eprintln!("Testing {}", encoder[0]);
+        let mut cmd = Command::new(s.ffmpeg_executable()?);
+        cmd.creation_flags(0x08000000).args([
+            "-nostdin",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=1280x720:rate=30,format=nv12",
+            "-frames:v",
+            "90",
+        ]);
+        capture_encoder(&mut cmd, &s, encoder);
+        let input = cmd.args(MUX).output()?;
+        assert!(
+            input.status.success(),
+            "{}",
+            String::from_utf8_lossy(&input.stderr)
+        );
+        let ring = Mutex::new(Ring::new(Duration::from_secs(30)));
+        receive(input.stdout.as_slice(), &ring, None);
+        let snap = ring.lock().unwrap().snapshot(3)?;
+        let clip = crate::media::save_replay(&s, snap, &crate::events::Job::test(None, "HEVC"))?;
+        crate::media::thumbnail(&s, &clip)?;
+        Ok(())
+    }
+
     #[test]
     fn capture_uses_selected_video_format() {
         let s = Settings {

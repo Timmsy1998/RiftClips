@@ -13,7 +13,7 @@ windows = { version = "0.62", features = ["Globalization", "Graphics_Imaging", "
 anyhow = "1"
 base64 = "0.22"
 eframe = { version = "0.33.3", default-features = false, features = ["default_fonts", "glow"] }
-image = { version = "0.25", default-features = false, features = ["png"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls-webpki-roots"] }
 semver = "1"
 serde = { version = "1", features = ["derive"] }

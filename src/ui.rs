@@ -596,6 +596,7 @@ pub struct App {
     section: usize,
     page: Page,
     about: about::Section,
+    artwork: about::Artwork,
     settings: Settings,
     draft: Settings,
     password: String,
@@ -691,6 +692,7 @@ impl App {
             dashboard: Default::default(),
             accounts: Default::default(),
             about: about::Section::default(),
+            artwork: about::Artwork::default(),
             draft: settings.clone(),
             settings,
             password: String::new(),
@@ -2341,7 +2343,7 @@ impl eframe::App for App {
                     Page::Settings => {
                         self.settings_page(ui);
                     }
-                    Page::About => about::show(ui, &mut self.about, &self.logo),
+                    Page::About => about::show(ui, &mut self.about, &mut self.artwork),
                     Page::Dashboard => self.dashboard_page(ui),
                     Page::Clips | Page::Matches => self.gallery(ui, focus_search),
                 }

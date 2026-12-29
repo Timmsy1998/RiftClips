@@ -614,6 +614,7 @@ fn capture(
     let mut recovery = Recovery::default();
     let mut ready = false;
     let mut checked = Instant::now();
+    let mut feed_missing = false;
     let mut last_seen: Option<Instant> = None;
     let mut launched = false;
     let mut test = None;
@@ -702,6 +703,14 @@ fn capture(
             live.as_ref()
                 .and_then(|v| tracker.update(v, &s, now, || league::queue(&http, &s).ok()))
         };
+        if !other && last_seen.is_some() && feed_missing != champ.is_none() {
+            feed_missing = champ.is_none();
+            let _=ui.send(Update::Notice(if feed_missing {
+                "League data interrupted. Retrying for 15 seconds. Check the client version if this persists."
+            }else{"League data restored."}.into()));
+        } else if other || last_seen.is_none() {
+            feed_missing = false;
+        }
         if champ.is_none()
             && let Some(request) = &mut test
             && request.folder.is_none()

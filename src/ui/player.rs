@@ -143,6 +143,9 @@ fn render(
     }
     let before = session.last;
     let mut controls = before.unwrap_or_default();
+    if !defer && before.is_some() && session.video.take_ended() {
+        session.editor.playback_ended(&mut controls);
+    }
     let mut toggle =
         ctx.input(|i| i.key_pressed(Key::F) || (fullscreen && i.key_pressed(Key::Escape)));
     TopBottomPanel::bottom("transport")

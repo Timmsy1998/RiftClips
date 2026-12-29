@@ -330,8 +330,12 @@ fn remux(s: &Settings, src: &Path, folder: &str, title: &str, input: &[&str]) ->
 
 pub type Timeline = std::sync::Arc<std::sync::Mutex<Vec<(f64, usize)>>>;
 fn marker_key(path: &Path) -> Result<String> {
+    let normal: PathBuf = path.components().collect();
+    timeline_key(&normal, &path.metadata()?)
+}
+
+fn timeline_key(path: &Path, info: &fs::Metadata) -> Result<String> {
     use sha2::{Digest, Sha256};
-    let info = path.metadata()?;
     let digest = Sha256::new()
         .chain_update(path.as_os_str().as_encoded_bytes())
         .chain_update(info.len().to_le_bytes())
@@ -416,10 +420,47 @@ impl Markers {
     }
 }
 pub fn markers(path: &Path, duration: f64) -> Option<Vec<(f64, usize)>> {
+    read_markers(&crate::config::data(), path, duration)
+}
+
+fn read_markers(data: &Path, path: &Path, duration: f64) -> Option<Vec<(f64, usize)>> {
     use std::io::Read;
-    let input = fs::File::open(crate::config::data().join(marker_key(path).ok()?)).ok()?;
+    let info = path.metadata().ok()?;
+    let normal: PathBuf = path.components().collect();
+    let input = match fs::File::open(data.join(timeline_key(&normal, &info).ok()?)) {
+        Ok(input) => input,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            // Older recorders joined a slash-delimited date/match folder
+            // between the Windows library root and the filename.
+            let root = normal.ancestors().nth(5)?;
+            let folder = normal.parent()?.strip_prefix(root).ok()?.to_str()?;
+            let legacy = root
+                .join(folder.replace('\\', "/"))
+                .join(normal.file_name()?);
+            fs::File::open(data.join(timeline_key(&legacy, &info).ok()?)).ok()?
+        }
+        Err(_) => return None,
+    };
     let markers: Markers = serde_json::from_reader(input.take(96 * 1024)).ok()?;
     Some(markers.resolve(duration))
+}
+
+#[test]
+fn library_finds_recorded_and_legacy_markers() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let saved = dir.path().join("2026/01/02/match").join("clip.mkv");
+    fs::create_dir_all(saved.parent().unwrap())?;
+    fs::write(&saved, [])?;
+    let scanned = dir.path().join(r"2026\01\02\match\clip.mkv");
+    assert_eq!(marker_key(&saved)?, marker_key(&scanned)?);
+    let legacy = timeline_key(&saved, &saved.metadata()?)?;
+    fs::write(dir.path().join(legacy), "[[2,0]]")?;
+    assert_eq!(read_markers(dir.path(), &scanned, 10.), Some(vec![(2., 0)]));
+    fs::write(dir.path().join(marker_key(&saved)?), "[[3,1]]")?;
+    assert_eq!(read_markers(dir.path(), &scanned, 10.), Some(vec![(3., 1)]));
+    fs::write(&saved, [1])?;
+    assert_eq!(read_markers(dir.path(), &scanned, 10.), None);
+    Ok(())
 }
 
 #[test]
@@ -534,7 +575,13 @@ fn edit_dir<'a>(s: &Settings, src: &'a Path) -> Result<&'a Path> {
     Ok(dir)
 }
 
-pub fn cut(s: &Settings, src: &Path, start: f64, end: f64, levels: &[u16]) -> Result<PathBuf> {
+pub enum AudioEdit {
+    Separate(Vec<u16>),
+    Stereo(Vec<u16>),
+}
+
+pub fn cut(s: &Settings, src: &Path, start: f64, end: f64, audio: AudioEdit) -> Result<PathBuf> {
+    let (AudioEdit::Separate(levels) | AudioEdit::Stereo(levels)) = &audio;
     ensure!(
         (0.0..86400.).contains(&start) && (1.0..=21600.).contains(&(end - start)),
         "Choose 1 second to 6 hours"
@@ -549,8 +596,16 @@ pub fn cut(s: &Settings, src: &Path, start: f64, end: f64, levels: &[u16]) -> Re
     let duration = format!("{:.3}", end - start);
     let mut output = vec!["-t", &duration, "-map", "0:v:0"];
     let mut graph = String::new();
-    if levels.is_empty() {
+    let mut filters = Vec::new();
+    if matches!(audio, AudioEdit::Separate(_)) || levels.is_empty() {
         output.extend(["-map", "0:a?"]);
+        for (i, &gain) in levels.iter().enumerate() {
+            if gain != 100 {
+                filters.push(format!("-filter:a:{i}"));
+                filters.push(format!("volume={:.2}", f64::from(gain) / 100.));
+            }
+        }
+        output.extend(filters.iter().map(String::as_str));
     } else if levels.iter().all(|&v| v == 0) {
         output.push("-an");
     } else {

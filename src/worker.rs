@@ -66,7 +66,14 @@ pub enum Work {
         Vec<media::highlights::Moment>,
         media::Markers,
     ),
-    Cut(PathBuf, Settings, f64, f64, Vec<u16>, media::Markers),
+    Cut(
+        PathBuf,
+        Settings,
+        f64,
+        f64,
+        media::AudioEdit,
+        media::Markers,
+    ),
     Match {
         timeline: media::Timeline,
         raw: PathBuf,
@@ -286,8 +293,8 @@ fn process(
             let _ = ui.send(Update::Notice(msg.into()));
             s.library
         }
-        Work::Cut(file, s, start, end, levels, events) => {
-            let path = media::cut(&s, &file, start, end, &levels)
+        Work::Cut(file, s, start, end, audio, events) => {
+            let path = media::cut(&s, &file, start, end, audio)
                 .context("Cannot save selection. Check the recording and FFmpeg.")?;
             let msg = if events.save(&path).is_ok() {
                 "Selection saved to Clips"

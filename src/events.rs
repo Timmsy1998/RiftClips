@@ -215,18 +215,32 @@ fn classify(e: &Value, ids: &HashSet<String>) -> Option<usize> {
 }
 
 // Live Client Data doesn't expose gold bounties. Detect a broken killing spree.
-fn shutdown(history: &[Value], victim: &Value) -> bool {
-    let victim = name(victim);
-    !victim.is_empty()
-        && history
-            .iter()
-            .rev()
-            .filter(|e| e["EventName"] == "ChampionKill")
-            .take_while(|e| name(&e["VictimName"]) != victim)
-            .filter(|e| name(&e["KillerName"]) == victim)
-            .take(3)
-            .count()
-            == 3
+fn shutdown(history: &[Value], victim: &Value, v: &Value) -> bool {
+    let Some(enemy) = unique_player(v, &HashSet::from([name(victim)])) else {
+        return false;
+    };
+    let names = aliases(enemy);
+    let mut unique = names.clone();
+    for other in v["allPlayers"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|p| *p != enemy)
+    {
+        for alias in aliases(other) {
+            unique.remove(&alias);
+        }
+    }
+    // An ambiguous death may have ended the streak. Never credit an ambiguous kill.
+    history
+        .iter()
+        .rev()
+        .filter(|e| e["EventName"] == "ChampionKill")
+        .take_while(|e| !names.contains(&name(&e["VictimName"])))
+        .filter(|e| unique.contains(&name(&e["KillerName"])))
+        .take(3)
+        .count()
+        == 3
 }
 
 pub const TEST_SECONDS: u64 = 8;
@@ -616,6 +630,12 @@ impl Tracker {
 
     fn trigger(&mut self, s: &Settings, champ: &str, kind: usize, at: Instant, now: Instant) {
         self.note(at, marker_id(kind), now, s.record_match());
+        // Preserve the shutdown marker even when only ordinary kills are saved.
+        let kind = if kind == 10 && !s.rules["Shutdown"].enabled {
+            0
+        } else {
+            kind
+        };
         let label = EVENTS[kind];
         let rule = &s.rules[label];
         if !rule.enabled || (s.record_match() && !s.match_clips) {
@@ -682,11 +702,7 @@ impl Tracker {
                 continue;
             };
             let kind = match kind {
-                0 if s.rules["Shutdown"].enabled
-                    && shutdown(&events[..position], &e["VictimName"]) =>
-                {
-                    10
-                }
+                0 if shutdown(&events[..position], &e["VictimName"], v) => 10,
                 7 | 8 if !s.rules[EVENTS[kind]].enabled && s.rules[EVENTS[kind + 4]].enabled => {
                     kind + 4
                 }
@@ -738,9 +754,27 @@ mod tests {
             Some(9)
         );
         let mut history = vec![json!({"EventName":"ChampionKill","KillerName":"enemy"}); 3];
-        assert!(shutdown(&history, &json!("Enemy")));
+        let v = json!({"allPlayers":[{"riotId":"enemy#1","summonerName":"enemy"}]});
+        assert!(shutdown(&history, &json!("Enemy#1"), &v));
+        let mut ambiguous = v.clone();
+        ambiguous["allPlayers"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"riotId":"enemy#2","summonerName":"enemy"}));
+        assert!(!shutdown(&history, &json!("Enemy#1"), &ambiguous));
         history.push(json!({"EventName":"ChampionKill","VictimName":"enemy"}));
-        assert!(!shutdown(&history, &json!("enemy")));
+        assert!(!shutdown(&history, &json!("enemy#1"), &v));
+    }
+
+    #[test]
+    fn shutdown_marker_preserves_kill_capture() {
+        let mut tracker = Tracker::default();
+        let now = Instant::now();
+        let mut s = Settings::default();
+        s.rules.get_mut("Shutdown").unwrap().enabled = false;
+        tracker.trigger(&s, "Jinx", 10, now, now);
+        assert_eq!(tracker.pending[0].kind, 0);
+        assert_eq!(tracker.recent.last().unwrap().1, 10);
     }
     #[test]
     fn merge_and_deduplicate() {

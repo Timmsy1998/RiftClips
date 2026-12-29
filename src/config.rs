@@ -47,6 +47,7 @@ pub struct Settings {
     pub limit_gb: u32,
     pub auto_clean: bool,
     pub cap: u32,
+    pub watermark: String,
     pub separate_audio: bool,
     pub audio_sources: Vec<crate::audio::Source>,
     pub rules: std::collections::BTreeMap<String, Rule>,
@@ -110,6 +111,7 @@ impl Default for Settings {
             limit_gb: 0,
             auto_clean: false,
             cap: 10,
+            watermark: String::new(),
             separate_audio: false,
             audio_sources: vec![],
             rules: defaults(),
@@ -300,7 +302,19 @@ impl Settings {
         s.validate()?;
         Ok(s)
     }
+    pub fn brand(&self) -> Result<&str> {
+        ensure!(
+            self.watermark.len() <= 32
+                && self
+                    .watermark
+                    .bytes()
+                    .all(|ch| ch.is_ascii_alphanumeric() || b" _-".contains(&ch)),
+            "Use up to 32 letters A-Z, digits, spaces, underscores or hyphens for the watermark"
+        );
+        Ok(self.watermark.trim())
+    }
     fn validate(&self) -> Result<()> {
+        self.brand()?;
         ensure!(
             local(&self.library) && self.library.parent().is_some(),
             "Choose a local library folder"

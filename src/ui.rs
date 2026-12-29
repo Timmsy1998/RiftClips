@@ -3,6 +3,7 @@ mod dashboard;
 mod editor;
 mod icons;
 use icons::Icon;
+mod extensions;
 mod native;
 mod player;
 mod preferences;
@@ -482,6 +483,7 @@ pub struct App {
     sheets: HashMap<usize, TextureHandle>,
     tray: Option<TrayIcon>,
     clips: Vec<Clip>,
+    views: extensions::Views,
     source_picker_open: bool,
     device_scan: Option<std::thread::JoinHandle<(Vec<crate::audio::Source>, bool)>>,
     applications: Vec<crate::audio::Source>,
@@ -568,6 +570,7 @@ impl App {
             sheets: HashMap::new(),
             tray,
             clips: vec![],
+            views: extensions::load(&crate::config::data().join("Extensions")),
             source_picker_open: false,
             device_scan: None,
             applications: vec![],
@@ -1503,6 +1506,23 @@ impl App {
                         }
                     });
                 filter.response.on_hover_text("Filter by event");
+            }
+            if !self.views.items.is_empty() || self.views.invalid {
+                ui.menu_button("Views", |ui| {
+                    for view in &self.views.items {
+                        if ui.button(&view.name).clicked() {
+                            self.search[usize::from(matches)].clone_from(&view.query);
+                            self.favourites = view.favourites;
+                            if !matches {
+                                self.filter = 0;
+                            }
+                            ui.close();
+                        }
+                    }
+                    if self.views.invalid {
+                        ui.label("Some view extensions could not be loaded.");
+                    }
+                });
             }
             Icon::Star.toggle(ui, "Favourites only", &mut self.favourites);
             if ui

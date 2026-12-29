@@ -1050,7 +1050,7 @@ impl App {
             } else {
                 muted(
                     ui,
-                    "League game window only   ·   Game audio   ·   Automatic AMD or NVIDIA H.264",
+                    "League game window only   ·   Game audio   ·   Hardware video encoding",
                 );
             }
         }
@@ -1081,6 +1081,12 @@ impl App {
         });
         if !obs {
             use crate::config::{FrameRate, Quality, Resolution};
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Recording codec");
+                ui.selectable_value(&mut self.draft.hevc, false, "H.264");
+                ui.selectable_value(&mut self.draft.hevc, true, "HEVC")
+                    .on_hover_text("Requires a hardware HEVC encoder and a compatible player.");
+            });
             if let Some(rx) = &self.benchmark {
                 match rx.try_recv() {
                     Err(mpsc::TryRecvError::Empty) => {}

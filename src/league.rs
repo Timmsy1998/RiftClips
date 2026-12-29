@@ -76,9 +76,11 @@ fn normalize(mut data: Value) -> Result<Value> {
     {
         alias(player, "riotId", "riotID");
     }
-    alias(&mut data["events"], "Events", "events");
-    let events = data["events"]["Events"]
-        .as_array_mut()
+    let container = data.get_mut("events").context("Missing League events")?;
+    alias(container, "Events", "events");
+    let events = container
+        .get_mut("Events")
+        .and_then(Value::as_array_mut)
         .context("Unsupported League events")?;
     ensure!(events.len() <= 16384, "Too many League events");
     for event in events.iter_mut() {
@@ -101,7 +103,17 @@ fn patch_variations_and_invalid_snapshots() {
     let v = normalize(data.clone()).unwrap();
     assert_eq!(v["events"]["Events"][0]["EventName"], "GameStart");
     assert_eq!(v["allPlayers"][0]["riotId"], "test");
-    data["events"] = Value::Null;
+    for invalid in [
+        json!(null),
+        json!([]),
+        json!("offline"),
+        json!(false),
+        json!({"Events":{}}),
+    ] {
+        data["events"] = invalid;
+        assert!(normalize(data.clone()).is_err());
+    }
+    data.as_object_mut().unwrap().remove("events");
     assert!(normalize(data).is_err());
     assert!(normalize(Value::Null).is_err());
 }

@@ -70,7 +70,16 @@ fn muted(ui: &mut Ui, t: impl Into<String>) {
     ui.label(RichText::new(t).color(SOFT));
 }
 
-fn session_summary(ui: &mut Ui, session: &str, points: &str) {
+fn session_summary(ui: &mut Ui, session: &str, points: &str, recap: &mut String) {
+    if !recap.is_empty() {
+        ui.horizontal_wrapped(|ui| {
+            ui.strong("Last match");
+            ui.add(Label::new(recap.as_str()).wrap());
+            if ui.small_button("Dismiss").clicked() {
+                recap.clear();
+            }
+        });
+    }
     if session.is_empty() && points.is_empty() {
         return;
     }
@@ -109,11 +118,15 @@ fn session_text_stays_above_library_controls() {
                 },
                 |ctx| {
                     CentralPanel::default().show(ctx, |ui| {
-                        session_summary(ui, session, points);
+                        let mut recap = String::from("Ahri    Ranked Solo/Duo    Victory   32:15    ·    10/2/8 K/D/A    ·    256 CS");
+                        session_summary(ui, session, points, &mut recap);
                         controls = ui.button("Favourites").rect.top();
                     });
                 },
             );
+            assert!(output.shapes.iter().any(|shape| matches!(&shape.shape, Shape::Text(text)
+                if text.galley.text().contains("256 CS") && text.visual_bounding_rect().bottom() < controls
+                && text.visual_bounding_rect().right() <= width)));
             assert!(output.shapes.iter().any(|shape| {
                 let Shape::Text(text) = &shape.shape else {
                     return false;
@@ -403,6 +416,7 @@ pub struct App {
     state: String,
     notice: String,
     session: String,
+    recap: String,
     points: String,
     rank: String,
     overlay_ready: bool,
@@ -487,6 +501,7 @@ impl App {
                 String::new()
             },
             session: String::new(),
+            recap: String::new(),
             points: String::new(),
             rank: String::new(),
             overlay_ready: false,
@@ -1319,7 +1334,7 @@ impl App {
         }
     }
     fn gallery(&mut self, ui: &mut Ui) {
-        session_summary(ui, &self.session, &self.points);
+        session_summary(ui, &self.session, &self.points, &mut self.recap);
         let matches = self.page == Page::Matches;
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().interact_size.y = 34.;
@@ -1755,7 +1770,10 @@ impl eframe::App for App {
                 }
                 Update::Rank(r) => self.rank = r,
                 Update::Overlay(ready) => self.overlay_ready = ready,
-                Update::Session(s) => self.session = s,
+                Update::Session { totals, recap } => {
+                    self.session = totals;
+                    self.recap = recap;
+                }
                 Update::Points(s) => self.points = s,
                 Update::State(s, retrying) => {
                     if let Some(splash) = &mut self.startup {

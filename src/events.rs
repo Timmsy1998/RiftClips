@@ -469,6 +469,19 @@ fn fight_windows_preserve_both_edges_and_respect_buffer() {
 }
 
 impl Tracker {
+    // Keep both clips when a higher-priority event cannot cover the earlier
+    // play. Only remove a pending job after its entire interval fits.
+    fn enqueue(&mut self, mut next: Job, capacity: u64) {
+        for i in (0..self.pending.len()).rev() {
+            if merge_fight(&mut self.pending[i], &next, capacity) {
+                next = self.pending.remove(i);
+            }
+        }
+        if self.pending.len() < 64 {
+            self.pending.push(next);
+        }
+    }
+
     pub fn window(&mut self, label: &str) -> String {
         if self.folder.is_empty() {
             self.folder = format!("{} - {label}", Zoned::now().strftime("%Y/%m/%d/%H-%M-%S"));
@@ -585,50 +598,23 @@ impl Tracker {
             if !rule.enabled || (s.record_match() && !s.match_clips) {
                 continue;
             }
-            if kind == 9
-                && let Some(i) = self
-                    .pending
-                    .iter()
-                    .rposition(|j| j.kind == 0 && now.duration_since(j.at).as_secs() <= 2)
-            {
-                self.pending.remove(i);
-            }
-            if (1..=4).contains(&kind) {
-                let mut remaining = kind + 1;
-                for i in (0..self.pending.len()).rev() {
-                    let j = &self.pending[i];
-                    if remaining > 0 && j.kind <= 4 && now.duration_since(j.at).as_secs() <= 30 {
-                        remaining = remaining.saturating_sub(j.kind + 1);
-                        self.pending.remove(i);
-                    }
-                }
-            }
-            if self.pending.len() < 64 {
-                let next = Job {
-                    folder: self.folder.clone(),
-                    title: format!("{} - {champ} - {label}", stamp.strftime("%H-%M-%S")),
-                    length: rule.before + rule.after,
-                    due: now + Duration::from_secs(rule.after),
-                    events: vec![],
-                    at: now,
-                    kind,
-                };
-                let capacity = s
-                    .rules
-                    .values()
-                    .filter(|r| r.enabled)
-                    .map(|r| r.before + r.after)
-                    .max()
-                    .unwrap_or_default();
-                if !self
-                    .pending
-                    .iter_mut()
-                    .rev()
-                    .any(|job| merge_fight(job, &next, capacity))
-                {
-                    self.pending.push(next);
-                }
-            }
+            let next = Job {
+                folder: self.folder.clone(),
+                title: format!("{} - {champ} - {label}", stamp.strftime("%H-%M-%S")),
+                length: rule.before + rule.after,
+                due: now + Duration::from_secs(rule.after),
+                events: vec![],
+                at: now,
+                kind,
+            };
+            let capacity = s
+                .rules
+                .values()
+                .filter(|r| r.enabled)
+                .map(|r| r.before + r.after)
+                .max()
+                .unwrap_or_default();
+            self.enqueue(next, capacity);
         }
         Some(champ)
     }
@@ -702,6 +688,26 @@ mod tests {
         assert_eq!(job.events[1], (job.at, 1));
         assert!(job.title.ends_with("Double kill"));
     }
+    #[test]
+    fn multikill_never_discards_uncovered_footage() {
+        let mut t = Tracker::default();
+        let start = Instant::now();
+        for (kind, offset, length) in [(0, 0, 30), (1, 7, 20)] {
+            let mut j = Job::test(Some("game".into()), "");
+            j.kind = kind;
+            j.length = length;
+            j.at = start + Duration::from_secs(offset);
+            j.due = j.at + Duration::from_secs(10);
+            t.enqueue(j, 30);
+        }
+        assert_eq!(t.pending.len(), 2);
+        let mut last = t.pending.pop().unwrap();
+        last.kind = 2;
+        t.enqueue(last, 37);
+        assert_eq!(t.pending.len(), 1);
+        assert_eq!((t.pending[0].kind, t.pending[0].length), (2, 37));
+    }
+
     #[test]
     fn queue_lookup_is_opt_in_and_once_per_match() {
         let v = json!({"activePlayer":{"riotId":"a"},"allPlayers":[{"riotId":"a","championName":"MonkeyKing"}],"gameData":{"gameTime":40,"gameMode":"CLASSIC"},"events":{"Events":[]}});

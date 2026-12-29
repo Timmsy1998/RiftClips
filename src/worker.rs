@@ -101,6 +101,7 @@ pub struct Workers {
     pub editor: SyncSender<Work>,
     pub rx: Receiver<Update>,
     handles: Vec<thread::JoinHandle<()>>,
+    stop_recaps: mpsc::Sender<()>,
 }
 impl Workers {
     pub fn start(settings: Settings) -> Self {
@@ -131,6 +132,33 @@ impl Workers {
             }));
         }
         let (rank_tx, rank_rx) = mpsc::sync_channel(8);
+        let (stop_recaps, stop) = mpsc::channel();
+        let recap_ui = updates.clone();
+        let refresh = media.clone();
+        handles.push(thread::spawn(move || {
+            loop {
+                let result = Settings::load().and_then(|s| {
+                    if media::recaps::generate(&s, jiff::Zoned::now().date())? {
+                        let _ = recap_ui.send(Update::Notice(
+                            "Gameplay recap saved in Compilations".into(),
+                        ));
+                        let _ = refresh.try_send(Work::Scan(s.library));
+                    }
+                    Ok::<_, anyhow::Error>(())
+                });
+                if result.is_err() {
+                    let _ = recap_ui.send(Update::Notice(
+                        "Could not check or save gameplay recap. Retrying in an hour.".into(),
+                    ));
+                }
+                if !matches!(
+                    stop.recv_timeout(Duration::from_secs(3600)),
+                    Err(mpsc::RecvTimeoutError::Timeout)
+                ) {
+                    break;
+                }
+            }
+        }));
         let rank_ui = updates.clone();
         handles.push(thread::spawn(move || rank_loop(rank_rx, rank_ui)));
         handles.push(thread::spawn(move || {
@@ -144,10 +172,12 @@ impl Workers {
             editor,
             pending,
             rx: inbox,
+            stop_recaps,
             handles,
         }
     }
     pub fn shutdown(self) {
+        drop(self.stop_recaps);
         let _ = self.tx.send(Task::Quit);
         drop(self.media);
         drop(self.editor);

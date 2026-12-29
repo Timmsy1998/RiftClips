@@ -1971,7 +1971,7 @@ impl eframe::App for App {
                 ctx,
                 &self.logo,
                 &self.settings,
-                &self.workers.as_ref().unwrap().media,
+                &self.workers.as_ref().unwrap().editor,
             ) {
                 Ok(false) => {}
                 Ok(true) => self.player = None,
@@ -2055,6 +2055,7 @@ impl eframe::App for App {
         self.confirm_cleanup(ctx);
     }
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
+        drop(self.player.take());
         self.workers.take().unwrap().shutdown();
     }
 }

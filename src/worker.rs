@@ -78,6 +78,7 @@ pub enum Work {
     Cleanup(PathBuf, Vec<media::Removal>),
     Remove(media::Removal),
     Scan(PathBuf),
+    Refresh(PathBuf, Option<(PathBuf, u32, bool)>),
 }
 pub enum Update {
     Notice(String),
@@ -95,6 +96,7 @@ pub struct Workers {
     pub pending: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     pub tx: SyncSender<Task>,
     pub media: SyncSender<Work>,
+    pub editor: SyncSender<Work>,
     pub rx: Receiver<Update>,
     handles: Vec<thread::JoinHandle<()>>,
 }
@@ -106,16 +108,26 @@ impl Workers {
         let (exports, encoder) = exports::start(updates.clone());
         let pending = exports.pending.clone();
         let mut handles = vec![encoder];
-        let ui = updates.clone();
-        handles.push(thread::spawn(move || {
-            while let Ok(job) = jobs.recv() {
-                let result = process(job, &ui, &exports);
-                if let Err(e) = result {
-                    let _ = ui.send(Update::Notice(e.to_string()));
+        let (output, saves) = mpsc::sync_channel(8);
+        let (editor, edits) = mpsc::sync_channel(8);
+        // Only the library lane publishes snapshots or performs retention cleanup.
+        // Join in reverse producer order so every accepted recording can drain.
+        for (jobs, library) in [
+            (jobs, None),
+            (edits, Some(media.clone())),
+            (saves, Some(media.clone())),
+        ] {
+            let exports = exports.clone();
+            let ui = updates.clone();
+            handles.push(thread::spawn(move || {
+                while let Ok(job) = jobs.recv() {
+                    let result = process(job, &ui, &exports, library.as_ref());
+                    if let Err(e) = result {
+                        let _ = ui.send(Update::Notice(e.to_string()));
+                    }
                 }
-            }
-        }));
-        let output = media.clone();
+            }));
+        }
         let (rank_tx, rank_rx) = mpsc::sync_channel(8);
         let rank_ui = updates.clone();
         handles.push(thread::spawn(move || rank_loop(rank_rx, rank_ui)));
@@ -127,6 +139,7 @@ impl Workers {
         Self {
             tx,
             media,
+            editor,
             pending,
             rx: inbox,
             handles,
@@ -135,6 +148,7 @@ impl Workers {
     pub fn shutdown(self) {
         let _ = self.tx.send(Task::Quit);
         drop(self.media);
+        drop(self.editor);
         for handle in self.handles.into_iter().rev() {
             if handle.join().is_err() {
                 eprintln!("Worker failed")
@@ -162,7 +176,12 @@ fn cleanup(items: Vec<media::Removal>, ui: &Ui) {
     };
     let _ = ui.send(Update::Notice(msg));
 }
-fn process(job: Work, ui: &Ui, exports: &exports::Queue) -> Result<()> {
+fn process(
+    job: Work,
+    ui: &Ui,
+    exports: &exports::Queue,
+    library: Option<&SyncSender<Work>>,
+) -> Result<()> {
     let mut saved = None;
     let root = match job {
         Work::Diagnostics(s) => {
@@ -200,6 +219,10 @@ fn process(job: Work, ui: &Ui, exports: &exports::Queue) -> Result<()> {
             root
         }
         Work::Scan(root) => root,
+        Work::Refresh(root, item) => {
+            saved = item;
+            root
+        }
         Work::Waveform(file, s, track, start, reply) => {
             let _ = reply.send(media::waveform(&s, &file, track, start).ok());
             return Ok(());
@@ -289,6 +312,11 @@ fn process(job: Work, ui: &Ui, exports: &exports::Queue) -> Result<()> {
             return Ok(());
         }
     };
+    if let Some(tx) = library {
+        return tx
+            .send(Work::Refresh(root, saved))
+            .map_err(|_| anyhow::anyhow!("Library worker unavailable"));
+    }
     if let Some((path, limit, enabled)) = saved {
         if media::annotation::register(&path).is_err() {
             let _ = ui.send(Update::Notice(
@@ -312,6 +340,23 @@ fn process(job: Work, ui: &Ui, exports: &exports::Queue) -> Result<()> {
         Ok(clips) => Update::Library(clips),
         Err(err) => Update::ScanFailed(format!("Library scan failed. {err}")),
     });
+    Ok(())
+}
+
+#[test]
+fn producer_forwards_refresh_without_scanning() -> Result<()> {
+    let (ui, updates) = mpsc::channel();
+    let (queue, handle) = exports::start(ui.clone());
+    let (library, rx) = mpsc::sync_channel(1);
+    let dir = tempfile::tempdir()?;
+    process(Work::Scan(dir.path().into()), &ui, &queue, Some(&library))?;
+    assert!(updates.try_recv().is_err());
+    let refresh = rx.try_recv()?;
+    assert!(matches!(refresh, Work::Refresh(_, None)));
+    process(refresh, &ui, &queue, None)?;
+    assert!(matches!(updates.try_recv()?, Update::Library(_)));
+    drop(queue);
+    handle.join().unwrap();
     Ok(())
 }
 

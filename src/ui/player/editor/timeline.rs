@@ -78,7 +78,7 @@ fn glyph(p: &Painter, c: Pos2, kind: usize, name: &str) {
         p.line_segment([c + a, c + b], Stroke::new(2_f32, color));
     };
     match name {
-        "Kill" | "First blood" | "Shutdown" | "Fight" | "Ace" => {
+        "Kill" | "First blood" | "Shutdown" | "Fight" | "Comeback" | "Ace" => {
             let color = match name {
                 "First blood" => red,
                 "Shutdown" => gold,

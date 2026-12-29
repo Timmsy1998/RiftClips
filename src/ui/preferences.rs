@@ -113,10 +113,14 @@ pub(super) fn events(ui: &mut Ui, draft: &mut Settings) {
                         continue;
                     };
                     let response = ui.checkbox(&mut r.enabled, key);
-                    if key=="Fight"{response.on_hover_text("Two different victims within 12 seconds of each other. You must be involved in both plays.");} else if key == "Shutdown" {
-                        response.on_hover_text(
-                            "End an enemy streak of at least three kills. Gold bounties are unavailable.",
-                        );
+                    let hint = match key {
+                        "Fight" => Some("Two different victims within 12 seconds. You must be involved in both plays."),
+                        "Shutdown" => Some("End an enemy streak of at least three kills. Gold bounties are unavailable."),
+                        "Comeback" => Some("Help secure two kills within 20 seconds without dying, cutting a deficit of at least five team kills by two or more."),
+                        _ => None,
+                    };
+                    if let Some(hint) = hint {
+                        response.on_hover_text(hint);
                     }
                     for (value, max, side) in [
                         (&mut r.before, 75, "before"),

@@ -8,7 +8,8 @@ use std::{
 };
 
 const FIGHT: usize = 16;
-pub const EVENTS: [&str; 17] = [
+const COMEBACK: usize = 17;
+pub const EVENTS: [&str; 18] = [
     "Kill",
     "Double kill",
     "Triple kill",
@@ -26,6 +27,7 @@ pub const EVENTS: [&str; 17] = [
     "Turret kill",
     "Inhibitor kill",
     "Fight",
+    "Comeback",
 ];
 // Existing recordings store League markers 0..16 and game banners 16..30.
 const BANNER_START: usize = 16;
@@ -89,6 +91,7 @@ pub fn defaults() -> BTreeMap<String, Rule> {
             (20, 10),
             (20, 10),
             (25, 10),
+            (30, 10),
         ])
         .enumerate()
         .map(|(index, (name, (before, after)))| {
@@ -154,6 +157,34 @@ fn unique_player<'a>(v: &'a Value, ids: &HashSet<String>) -> Option<&'a Value> {
         .filter(|p| !aliases(p).is_disjoint(ids));
     let player = players.next()?;
     players.next().is_none().then_some(player)
+}
+
+// Use the score before this play, even when several kills arrive in one poll.
+fn kill_deficit(v: &Value, ids: &HashSet<String>, history: &[Value]) -> Option<i64> {
+    let me = unique_player(v, ids)?;
+    let team = me["team"].as_str()?;
+    let mut sides = BTreeMap::new();
+    let mut opponents = false;
+    for p in v["allPlayers"].as_array()? {
+        if !matches!(p["team"].as_str()?, "ORDER" | "CHAOS") {
+            return None;
+        }
+        let ally = p["team"] == team;
+        opponents |= !ally;
+        for alias in aliases(p) {
+            sides
+                .entry(alias)
+                .and_modify(|side| *side = 0)
+                .or_insert(if ally { -1 } else { 1 });
+        }
+    }
+    opponents.then(|| {
+        history
+            .iter()
+            .filter(|e| e["EventName"] == "ChampionKill")
+            .filter_map(|e| sides.get(&name(&e["KillerName"])))
+            .sum()
+    })
 }
 
 fn allied_objective(v: &Value, e: &Value, ids: &HashSet<String>) -> Option<usize> {
@@ -276,6 +307,7 @@ pub struct Tracker {
     recent: Vec<(Instant, usize)>,
     last: Option<u64>,
     last_combat: Option<(f64, String)>,
+    rally: Option<(f64, i64)>,
     game: f64,
     folder: String,
     pub pending: Vec<Job>,
@@ -465,7 +497,7 @@ pub fn test_folder(
 
 // Merge only overlapping, still buffered player combat. Never shorten either clip.
 fn merge_fight(previous: &mut Job, next: &Job, capacity: u64) -> bool {
-    let combat = |k| matches!(k, 0..=6 | 9 | 10 | FIGHT);
+    let combat = |k| matches!(k, 0..=6 | 9 | 10 | FIGHT | COMEBACK);
     if !combat(previous.kind)
         || !combat(next.kind)
         || previous.folder != next.folder
@@ -489,6 +521,7 @@ fn merge_fight(previous: &mut Job, next: &Job, capacity: u64) -> bool {
     let score = |k| match k {
         1..=4 => 10 + k,
         9 | 10 => 5,
+        COMEBACK => 6,
         FIGHT => 3,
         0 => 4,
         5 => 2,
@@ -595,6 +628,17 @@ impl Tracker {
         &self.folder
     }
 
+    fn comeback(&mut self, time: f64, deficit: i64) -> bool {
+        if let Some((start, behind)) = self.rally.take()
+            && (0.0..=20.).contains(&(time - start))
+            && deficit < behind
+        {
+            return true;
+        }
+        self.rally = (deficit >= 5).then_some((time, deficit));
+        false
+    }
+
     fn fight(&mut self, e: &Value, game: f64) -> bool {
         let Some(time) = e["EventTime"].as_f64().filter(|t| (0.0..=game).contains(t)) else {
             return false;
@@ -641,11 +685,12 @@ impl Tracker {
         if !rule.enabled || (s.record_match() && !s.match_clips) {
             return;
         }
-        let (length, after) = if s.dynamic_clips && matches!(kind, 0..=6 | 9 | 10 | FIGHT) {
-            self.combat_window(rule, at, now)
-        } else {
-            (rule.before + rule.after, rule.after)
-        };
+        let (length, after) =
+            if s.dynamic_clips && matches!(kind, 0..=6 | 9 | 10 | FIGHT | COMEBACK) {
+                self.combat_window(rule, at, now)
+            } else {
+                (rule.before + rule.after, rule.after)
+            };
         let next = Job {
             folder: self.folder.clone(),
             title: format!("{} - {champ} - {label}", Zoned::now().strftime("%H-%M-%S")),
@@ -715,6 +760,15 @@ impl Tracker {
                 continue;
             };
             self.trigger(s, &champ, kind, at, now);
+            if kind == 5 {
+                self.rally = None;
+            } else if matches!(kind, 0 | 6 | 10)
+                && let Some(time) = e["EventTime"].as_f64().filter(|t| (0.0..=game).contains(t))
+                && let Some(deficit) = kill_deficit(v, &ids, &events[..position])
+                && self.comeback(time, deficit)
+            {
+                self.trigger(s, &champ, COMEBACK, at, now);
+            }
             if matches!(kind, 0 | 5 | 6 | 10) && self.fight(e, game) {
                 self.trigger(s, &champ, FIGHT, at, now);
             }
@@ -899,6 +953,30 @@ mod tests {
         v["allPlayers"][1]["summonerName"] = json!("enemy");
         assert!(check(&v, &s).is_empty());
     }
+    #[test]
+    fn comeback_counts_history_and_batched_assists() {
+        let mut t = Tracker::default();
+        let mut s = Settings::default();
+        for (label, r) in &mut s.rules {
+            r.enabled = label == "Comeback";
+        }
+        let mut events: Vec<_> = (0..5).map(|i| json!({"EventID":i,"EventTime":i,"EventName":"ChampionKill","KillerName":"enemy"})).collect();
+        events.push(json!({"EventID":5,"EventTime":39,"EventName":"ChampionKill","KillerName":"me","VictimName":"a"}));
+        events.push(json!({"EventID":6,"EventTime":40,"EventName":"ChampionKill","KillerName":"ally","Assisters":["me"],"VictimName":"b"}));
+        let v = json!({"activePlayer":{"riotId":"me"},"allPlayers":[{"riotId":"me","championName":"Jinx","team":"ORDER"},{"riotId":"ally","team":"ORDER"},{"riotId":"enemy","team":"CHAOS"}],"gameData":{"gameTime":40},"events":{"Events":events}});
+        for _ in 0..2 {
+            t.update(&v, &s, Instant::now(), || None).unwrap();
+        }
+        assert_eq!(t.pending.len(), 1);
+        assert_eq!(t.pending[0].kind, COMEBACK);
+        assert_eq!(marker_label(marker_id(COMEBACK)), Some("Comeback"));
+        assert!(!t.comeback(50., 4));
+        assert!(!t.comeback(51., 5));
+        assert!(!t.comeback(72., 4));
+        assert!(!t.comeback(73., 5));
+        assert!(!t.comeback(74., 5));
+    }
+
     #[test]
     fn queue_lookup_is_opt_in_and_once_per_match() {
         let v = json!({"activePlayer":{"riotId":"a"},"allPlayers":[{"riotId":"a","championName":"MonkeyKing"}],"gameData":{"gameTime":40,"gameMode":"CLASSIC"},"events":{"Events":[]}});

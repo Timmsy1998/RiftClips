@@ -10,6 +10,7 @@ pub(super) struct Studio {
     fights: bool,
     visible: Vec<(f64, usize)>,
     ranked: Vec<Moment>,
+    custom: Vec<Moment>,
     cached: Option<(usize, bool, f64)>,
     zoom: bool,
     undo: Vec<(f64, Option<f64>)>,
@@ -29,6 +30,68 @@ pub(super) fn choice(ui: &mut Ui, on: bool, text: &str) -> bool {
             .hline(r.rect.x_range(), r.rect.bottom(), Stroke::new(2_f32, GREEN));
     }
     r.clicked()
+}
+
+fn insert_trim(
+    picks: &mut Vec<Moment>,
+    (start, end): (f64, f64),
+    duration: f64,
+) -> Result<(), &'static str> {
+    if picks.len() >= 5 {
+        return Err("Reel full");
+    }
+    if !(0.0..=duration.min(86400.)).contains(&end)
+        || start < 0.
+        || !(1.0..=35.).contains(&(end - start))
+    {
+        return Err("Use 1–35 s");
+    }
+    if picks.iter().any(|m| start < m.end && end > m.start) {
+        return Err("Overlapping trim");
+    }
+    let index = picks.partition_point(|m| m.start < start);
+    picks.insert(
+        index,
+        Moment {
+            start,
+            end,
+            score: 0,
+            peak: 0,
+            fight: false,
+        },
+    );
+    Ok(())
+}
+
+#[test]
+fn custom_reels_keep_disjoint_trims_in_order() {
+    let mut picks = vec![];
+    for range in [(20., 25.), (0., 20.), (35., 36.), (40., 75.)] {
+        insert_trim(&mut picks, range, 80.).unwrap();
+    }
+    for range in [(24., 27.), (30., 30.5), (36., 81.), (-1., 0.), (76., 81.)] {
+        assert!(insert_trim(&mut picks, range, 80.).is_err());
+    }
+    insert_trim(&mut picks, (25., 30.), 80.).unwrap();
+    assert!(insert_trim(&mut picks, (30., 32.), 80.).is_err());
+    assert_eq!(
+        picks.iter().map(|m| m.start).collect::<Vec<_>>(),
+        [0., 20., 25., 35., 40.]
+    );
+}
+
+fn queue_reel(source: &Source, events: &[(f64, usize)], picks: Vec<Moment>) -> &'static str {
+    let markers = highlights::rebase(events, &picks);
+    match source.queue.try_send(Work::Reel(
+        source.file.clone(),
+        source.settings.clone(),
+        picks,
+        markers,
+    )) {
+        Ok(()) => "Queued",
+        Err(std::sync::mpsc::TrySendError::Full(_)) => "Busy",
+        Err(std::sync::mpsc::TrySendError::Disconnected(_)) => "Export unavailable",
+    }
 }
 
 impl Studio {
@@ -75,10 +138,40 @@ impl Studio {
         events: &[(f64, usize)],
         source: &Source,
         notice: &mut &'static str,
+        trim: (f64, f64),
     ) -> Option<Moment> {
+        ui.horizontal_wrapped(|ui| {
+            if ui.button("Add current trim").clicked() {
+                *notice = insert_trim(&mut self.custom, trim, c.duration)
+                    .err()
+                    .unwrap_or("");
+            }
+            if ui
+                .add_enabled(
+                    !self.custom.is_empty(),
+                    Button::new(format!("Save custom reel ({}/5)", self.custom.len())),
+                )
+                .clicked()
+            {
+                *notice = queue_reel(source, events, self.custom.clone());
+            }
+        });
+        ui.small("Choose a moment or set In and Out in Trim. Add up to five separate sections of 1–35 s in video order.");
+        let mut selected = None;
+        self.custom.retain(|m| {
+            ui.horizontal_wrapped(|ui| {
+                if ui
+                    .button(format!("{} – {}", clock(m.start), clock(m.end)))
+                    .clicked()
+                {
+                    selected = Some(*m);
+                }
+                !ui.small_button("Remove").clicked()
+            })
+            .inner
+        });
         if events.is_empty() {
-            ui.label("No saved events in this video.");
-            return None;
+            return selected;
         }
         ui.horizontal_wrapped(|ui| {
             for (i, name) in ["All", "Combat", "Objectives", "Structures", "Other games"]
@@ -96,7 +189,7 @@ impl Studio {
         self.filtered(events, c.duration);
         if self.ranked.is_empty() {
             ui.label("No matching highlights. Try another filter.");
-            return None;
+            return selected;
         }
         ui.horizontal_wrapped(|ui| {
             let prev = self.visible.iter().rev().find(|e| e.0 < c.position - 0.1);
@@ -112,31 +205,13 @@ impl Studio {
                 }
             }
             if ui
-                .button(format!("Save reel ({})", self.ranked.len().min(5)))
+                .button(format!("Save top {} as reel", self.ranked.len().min(5)))
                 .clicked()
             {
-                let picks = highlights::best(&self.ranked);
-                let markers = highlights::rebase(events, &picks);
-                *notice = if source
-                    .queue
-                    .try_send(Work::Reel(
-                        source.file.clone(),
-                        source.settings.clone(),
-                        picks,
-                        markers,
-                    ))
-                    .is_ok()
-                {
-                    "Queued"
-                } else {
-                    "Busy"
-                };
+                *notice = queue_reel(source, events, highlights::best(&self.ranked));
             }
         });
-        ui.small(
-            "Reel saves the top five in match order with original tracks. Select a moment to trim.",
-        );
-        let mut selected = None;
+        ui.small("Reels keep the original audio tracks.");
         for m in &self.ranked {
             let label = marker_label(m.peak).unwrap_or("Event");
             let tag = if m.fight { "Fight / " } else { "" };

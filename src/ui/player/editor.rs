@@ -199,9 +199,14 @@ impl Editor {
                         1 => studio.playback(ui, c),
                         2 => self.mixer.draw(ui, &self.source, c),
                         _ => {
-                            if let Some(m) =
-                                studio.highlights(ui, c, events, &self.source, &mut self.notice)
-                            {
+                            if let Some(m) = studio.highlights(
+                                ui,
+                                c,
+                                events,
+                                &self.source,
+                                &mut self.notice,
+                                (self.start, self.end.unwrap_or(c.duration)),
+                            ) {
                                 self.start = m.start;
                                 self.end = Some(m.end);
                                 c.position = m.start;

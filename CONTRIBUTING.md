@@ -1,5 +1,7 @@
 # Contributing
 
+If you use an AI coding tool, have it read [AGENTS.md](AGENTS.md) before editing. The guide covers recording performance, safe Git operations and PR evidence.
+
 Use 64-bit Windows, Git for Windows, Visual Studio Build Tools with Desktop development with C++ and the Windows SDK, and stable Rust MSVC with rustfmt and Clippy. Run `./scripts/ffmpeg.ps1` before media tests to extract the pinned FFmpeg and FFplay binaries and add them to PATH for this session.
 
 ## Work on a change

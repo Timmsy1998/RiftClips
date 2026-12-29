@@ -5,6 +5,7 @@
 ## Validation
 
 <!-- List commands, results, manual checks and anything untested. Include hardware for capture changes. -->
+<!-- For performance-sensitive changes, compare CPU and memory before and after under the same workload. Identify synthetic tests and any gaps in live testing. -->
 
 ## Risks and migration
 

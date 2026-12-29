@@ -151,6 +151,9 @@ impl Default for Snapshot {
     }
 }
 impl Snapshot {
+    pub fn bytes(&self) -> u64 {
+        self.chunks.iter().map(|c| c.len() as u64).sum()
+    }
     pub fn write(&self, mut file: impl Write) -> Result<()> {
         for bytes in self.chunks.iter() {
             file.write_all(bytes)?;
@@ -162,6 +165,8 @@ impl Snapshot {
 // Disk failures must not take down the independent in-memory replay buffer.
 struct MatchWriter {
     out: BufWriter<std::fs::File>,
+    dir: std::path::PathBuf,
+    checked: Instant,
     job: Work,
     work: SyncSender<Work>,
     ui: Sender<Update>,
@@ -175,13 +180,16 @@ impl MatchWriter {
     ) -> Result<Self> {
         let dir = s.library.join(folder);
         std::fs::create_dir_all(&dir)?;
+        crate::media::space::check(&dir, 0)?;
         let (file, raw) = tempfile::Builder::new()
             .prefix("Match-")
             .suffix(".ts")
-            .tempfile_in(dir)?
+            .tempfile_in(&dir)?
             .keep()?;
         let title = format!("{} - Full match", jiff::Zoned::now().strftime("%H-%M-%S"));
         Ok(Self {
+            dir,
+            checked: Instant::now(),
             out: BufWriter::with_capacity(256 * 1024, file),
             job: Work::Match {
                 raw,
@@ -193,6 +201,14 @@ impl MatchWriter {
             work: work.clone(),
             ui: ui.clone(),
         })
+    }
+    fn room_for_match(&mut self) -> Result<()> {
+        if self.checked.elapsed() >= Duration::from_secs(1) {
+            self.checked = Instant::now();
+            // Leave room for the second copy during finalisation.
+            crate::media::space::check(&self.dir, self.out.get_ref().metadata()?.len())?;
+        }
+        Ok(())
     }
     fn finish(mut self) {
         if self.out.flush().is_err() {
@@ -242,6 +258,16 @@ fn receive(input: impl Read, ring: &Mutex<Ring>, mut recording: Option<MatchWrit
             * PACKET;
         if count > 0 {
             let bytes = &buf[..count];
+            if let Some(writer) = &mut recording
+                && writer.room_for_match().is_err()
+                && let Some(writer) = recording.take()
+            {
+                let _ = writer.ui.send(Update::Notice(
+                    "Full match stopped early. Check free space. Replay buffering continues."
+                        .into(),
+                ));
+                writer.finish();
+            }
             if let Some(writer) = &mut recording
                 && writer.out.write_all(bytes).is_err()
             {

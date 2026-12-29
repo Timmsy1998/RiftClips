@@ -203,11 +203,11 @@ See [building and contributing](CONTRIBUTING.md), [packaging and releases](RELEA
 
 ## About RiftClips
 
-Open **About** from the sidebar or press **Ctrl+5** to meet the developer, find contribution guides, explore collaborations and partnerships, or read the changelog. The page works offline. Links open in your browser.
+Open **About** from the sidebar or press **Ctrl+5** to meet the developer, find contribution guides, explore collaborations and partnerships, or read the changelog. The Developer tab shows Timmsy Shoutouts and checks GitHub for the developer photo when opened, at most once every five minutes while visible. It sends no account or recording details. The bundled portrait and [ASH Esports logo](https://www.ashesports.co.uk/apple-touch-icon.png) work offline. Links open in your browser.
 
 ## Licence and credits
 
-Original RiftClips code and artwork are under [MIT](LICENSE). Third-party software retains its own licences. The bundled [Riot CA certificate](https://static.developer.riotgames.com/docs/lol/riotgames.pem) is used for [local League API verification](https://developer.riotgames.com/docs/lol#game-client-api). Champion names and portraits from [Data Dragon](https://developer.riotgames.com/docs/lol#data-dragon) and [queue data](https://static.developer.riotgames.com/docs/lol/queues.json) belong to Riot Games and are excluded from the MIT licence.
+Original RiftClips code and artwork are under [MIT](LICENSE). Third-party software retains its own licences. The [ASH Esports](https://ashesports.co.uk) logo and [developer portrait](https://github.com/Timmsy1998) belong to their respective owners and are excluded from the MIT licence. The bundled [Riot CA certificate](https://static.developer.riotgames.com/docs/lol/riotgames.pem) is used for [local League API verification](https://developer.riotgames.com/docs/lol#game-client-api). Champion names and portraits from [Data Dragon](https://developer.riotgames.com/docs/lol#data-dragon) and [queue data](https://static.developer.riotgames.com/docs/lol/queues.json) belong to Riot Games and are excluded from the MIT licence.
 
 RiftClips isn't endorsed by Riot Games and doesn't reflect the views or opinions of Riot Games or anyone officially involved in producing or managing Riot Games properties. Riot Games, and all associated properties are trademarks or registered trademarks of Riot Games, Inc. OBS and Discord do not endorse RiftClips.
 

@@ -573,7 +573,30 @@ pub fn export(s: &Settings, src: &Path) -> Result<PathBuf> {
     let dir = src.parent().context("Missing parent")?.join("Discord");
     fs::create_dir_all(&dir)?;
     let stem = src.file_stem().context("Missing name")?.to_string_lossy();
-    let target = dir.join(format!("{stem} [{} MB max].mp4", s.cap));
+    let brand = s.brand()?;
+    let (suffix, overlay) = if brand.is_empty() {
+        (String::new(), String::new())
+    } else {
+        use sha2::{Digest, Sha256};
+        let font = std::env::var("SystemRoot")?.replace('\\', "/");
+        ensure!(
+            font.as_bytes().get(1) == Some(&b':')
+                && font
+                    .bytes()
+                    .enumerate()
+                    .all(|(i, ch)| i == 1 || ch.is_ascii_alphanumeric() || b" /_-".contains(&ch)),
+            "Unsupported font path"
+        );
+        let font = font.replace(':', r"\:");
+        let id = format!("{:x}", Sha256::digest(brand));
+        (
+            format!(" [{}]", &id[..16]),
+            format!(
+                ",drawtext=fontfile='{font}/Fonts/segoeui.ttf':text='{brand}':expansion=none:fontsize=min(h/24\\,w/40):fontcolor=white@0.9:shadowcolor=black:shadowx=1:shadowy=1:x=w-tw-w/40:y=h-th-h/24"
+            ),
+        )
+    };
+    let target = dir.join(format!("{stem}{suffix} [{} MB max].mp4", s.cap));
     let cap = s.cap as u64 * 1_000_000;
     if target.try_exists()? {
         ensure!(
@@ -586,7 +609,7 @@ pub fn export(s: &Settings, src: &Path) -> Result<PathBuf> {
     }
     let tmp = NamedTempFile::new_in(&dir)?;
     for (quality, height) in [("21", 1080), ("26", 720), ("31", 540), ("36", 360)] {
-        let scale = format!("scale=-2:trunc(min(ih\\,{height})/2)*2");
+        let scale = format!("scale=-2:trunc(min(ih\\,{height})/2)*2{overlay}");
         run(
             s,
             src,
@@ -715,6 +738,16 @@ mod tests {
             .unwrap();
         assert!(export(&s, &first).is_err());
         assert_eq!(scan(&s.library).unwrap().len(), 3);
+        let mut branded = s.clone();
+        branded.watermark = "AA_7 - Channel".into();
+        let copy = export(&branded, &first).unwrap();
+        assert_ne!(copy, mp4);
+        assert_ne!(
+            thumbnail(&s, &copy).unwrap(),
+            thumbnail(&s, &first).unwrap()
+        );
+        branded.watermark = "a:b,drawtext".into();
+        assert!(export(&branded, &first).is_err());
         let mut picks = highlights::moments(&[(2., 0)], 3.);
         picks.push(highlights::Moment {
             start: 4.,

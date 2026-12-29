@@ -1137,6 +1137,18 @@ impl App {
                 "Exports include the first audio track, which may contain voice chat.",
             );
         }
+        ui.horizontal_wrapped(|ui| {
+            let name = ui.label("Discord watermark");
+            ui.add(
+                TextEdit::singleline(&mut self.draft.watermark)
+                    .char_limit(32)
+                    .hint_text("Optional channel name"),
+            )
+            .labelled_by(name.id);
+        });
+        if let Err(e) = self.draft.brand() {
+            ui.colored_label(ui.visuals().error_fg_color, e.to_string());
+        }
     }
     fn league(&mut self, ui: &mut Ui, obs: bool) {
         ui.checkbox(

@@ -186,6 +186,11 @@ mod tests {
         let init = tool("git.exe")
             .unwrap()
             .args(["init", "-q", "-b", "feat/test"])
+            // A pre-push hook in a linked worktree inherits the real repository.
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_COMMON_DIR")
+            .env_remove("GIT_WORK_TREE")
+            .env_remove("GIT_INDEX_FILE")
             .current_dir(root)
             .status()
             .unwrap();

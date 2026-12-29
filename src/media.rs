@@ -13,6 +13,7 @@ use std::{
 use tempfile::NamedTempFile;
 
 pub mod highlights;
+pub mod recaps;
 mod removal;
 pub use removal::{Removal, plan};
 pub struct Clip {
@@ -204,11 +205,19 @@ fn run_inputs<'a>(
     inputs: impl Iterator<Item = Vec<&'a str>>,
     output: &[&str],
 ) -> Result<()> {
-    ensure!(local(src) && src.is_file(), "Check clip path");
+    run_files(s, tmp, inputs.map(|args| (src, args)), output)
+}
+fn run_files<'p, 'a>(
+    s: &Settings,
+    tmp: &NamedTempFile,
+    inputs: impl Iterator<Item = (&'p Path, Vec<&'a str>)>,
+    output: &[&str],
+) -> Result<()> {
     let mut cmd = Command::new(s.ffmpeg_executable()?);
     cmd.creation_flags(0x08000000)
         .args(["-nostdin", "-v", "error", "-y"]);
-    for input in inputs {
+    for (src, input) in inputs {
+        ensure!(local(src) && src.is_file(), "Check clip path");
         cmd.args([
             "-protocol_whitelist",
             "file",
@@ -242,6 +251,8 @@ fn run_inputs<'a>(
         if start.elapsed()
             > Duration::from_secs(if output.contains(&"framecrc") {
                 10
+            } else if output.contains(&"-filter_complex_threads") {
+                180
             } else if output.contains(&"libx264") {
                 21600
             } else {

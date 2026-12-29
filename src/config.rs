@@ -18,6 +18,14 @@ pub enum Engine {
     #[serde(alias = "Amd", alias = "Nvidia")]
     Lightweight,
 }
+#[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Cadence {
+    #[default]
+    Off,
+    Weekly,
+    Monthly,
+}
+
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -38,6 +46,7 @@ pub struct Settings {
     pub match_clips: bool,
     pub check_updates: bool,
     pub high_contrast: bool,
+    pub recaps: Cadence,
     pub rank: bool,
     pub rank_avg: bool,
     pub track_lp: bool,
@@ -102,6 +111,7 @@ impl Default for Settings {
             match_clips: true,
             check_updates: !cfg!(debug_assertions),
             high_contrast: false,
+            recaps: Cadence::Off,
             rank: false,
             rank_avg: false,
             track_lp: false,

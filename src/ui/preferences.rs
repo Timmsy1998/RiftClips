@@ -82,7 +82,8 @@ pub(super) fn events(ui: &mut Ui, draft: &mut Settings) {
         ("Steals", 7..9),
         ("Milestones", 9..11),
         ("Objectives", 11..14),
-        ("Structures", 14..EVENTS.len()),
+        ("Structures", 14..16),
+        ("Key moments", 16..EVENTS.len()),
     ] {
         ui.add_space(14.);
         Grid::new(("rules", group))
@@ -104,7 +105,7 @@ pub(super) fn events(ui: &mut Ui, draft: &mut Settings) {
                         continue;
                     };
                     let response = ui.checkbox(&mut r.enabled, key);
-                    if key == "Shutdown" {
+                    if key=="Fight"{response.on_hover_text("Two different victims within 12 seconds of each other. You must be involved in both plays.");} else if key == "Shutdown" {
                         response.on_hover_text(
                             "End an enemy streak of at least three kills. Gold bounties are unavailable.",
                         );
@@ -176,7 +177,7 @@ mod tests {
                 })
                 .collect();
             if pass == 1 {
-                assert_eq!(headings.len(), 5);
+                assert_eq!(headings.len(), 6);
                 assert!(headings.iter().all(|left| *left == headings[0]));
             }
         }

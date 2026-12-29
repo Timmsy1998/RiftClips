@@ -7,7 +7,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub const EVENTS: [&str; 16] = [
+const FIGHT: usize = 16;
+pub const EVENTS: [&str; 17] = [
     "Kill",
     "Double kill",
     "Triple kill",
@@ -24,8 +25,18 @@ pub const EVENTS: [&str; 16] = [
     "Herald kill",
     "Turret kill",
     "Inhibitor kill",
+    "Fight",
 ];
-// Marker IDs are persisted. Keep League rule IDs stable and append banner IDs separately.
+// Existing recordings store League markers 0..16 and game banners 16..30.
+const BANNER_START: usize = 16;
+const EXTRA_START: usize = 30;
+fn marker_id(rule: usize) -> usize {
+    if rule < BANNER_START {
+        rule
+    } else {
+        EXTRA_START + (rule - BANNER_START)
+    }
+}
 const BANNERS: &[&str] = &[
     "Augment selection",
     "Portal selection",
@@ -43,10 +54,12 @@ const BANNERS: &[&str] = &[
     "TFT match end",
 ];
 pub fn marker_label(kind: usize) -> Option<&'static str> {
-    if kind < EVENTS.len() {
-        return Some(EVENTS[kind]);
+    match kind {
+        0..BANNER_START => EVENTS.get(kind),
+        BANNER_START..EXTRA_START => BANNERS.get(kind - BANNER_START),
+        _ => EVENTS.get(kind - EXTRA_START + BANNER_START),
     }
-    BANNERS.get(kind - EVENTS.len()).copied()
+    .copied()
 }
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
@@ -75,6 +88,7 @@ pub fn defaults() -> BTreeMap<String, Rule> {
             (25, 10),
             (20, 10),
             (20, 10),
+            (25, 10),
         ])
         .enumerate()
         .map(|(index, (name, (before, after)))| {
@@ -219,6 +233,7 @@ pub struct Tracker {
     pub markers: Vec<(Instant, usize)>,
     recent: Vec<(Instant, usize)>,
     last: Option<u64>,
+    last_combat: Option<(f64, String)>,
     game: f64,
     folder: String,
     pub pending: Vec<Job>,
@@ -408,7 +423,7 @@ pub fn test_folder(
 
 // Merge only overlapping, still buffered player combat. Never shorten either clip.
 fn merge_fight(previous: &mut Job, next: &Job, capacity: u64) -> bool {
-    let combat = |k| matches!(k, 0..=6 | 9 | 10);
+    let combat = |k| matches!(k, 0..=6 | 9 | 10 | FIGHT);
     if !combat(previous.kind)
         || !combat(next.kind)
         || previous.folder != next.folder
@@ -432,6 +447,7 @@ fn merge_fight(previous: &mut Job, next: &Job, capacity: u64) -> bool {
     let score = |k| match k {
         1..=4 => 10 + k,
         9 | 10 => 5,
+        FIGHT => 3,
         0 => 4,
         5 => 2,
         _ => 1,
@@ -513,7 +529,7 @@ impl Tracker {
         let kind = BANNERS
             .iter()
             .position(|&name| name == event)
-            .map_or(usize::MAX, |i| i + EVENTS.len());
+            .map_or(usize::MAX, |i| i + BANNER_START);
         if let Some(at) = at
             && kind != usize::MAX
         {
@@ -535,6 +551,47 @@ impl Tracker {
     }
     pub fn folder(&self) -> &str {
         &self.folder
+    }
+
+    fn fight(&mut self, e: &Value, game: f64) -> bool {
+        let Some(time) = e["EventTime"].as_f64().filter(|t| (0.0..=game).contains(t)) else {
+            return false;
+        };
+        let victim = name(&e["VictimName"]);
+        if victim.is_empty() {
+            return false;
+        }
+        let hit = self.last_combat.as_ref().is_some_and(|(previous, other)| {
+            other != &victim && (0.0..=12.).contains(&(time - previous))
+        });
+        self.last_combat = Some((time, victim));
+        hit
+    }
+
+    fn trigger(&mut self, s: &Settings, champ: &str, kind: usize, at: Instant, now: Instant) {
+        self.note(at, marker_id(kind), now, s.record_match());
+        let label = EVENTS[kind];
+        let rule = &s.rules[label];
+        if !rule.enabled || (s.record_match() && !s.match_clips) {
+            return;
+        }
+        let next = Job {
+            folder: self.folder.clone(),
+            title: format!("{} - {champ} - {label}", Zoned::now().strftime("%H-%M-%S")),
+            length: rule.before + rule.after,
+            due: now + Duration::from_secs(rule.after),
+            events: vec![],
+            at: now,
+            kind,
+        };
+        let capacity = s
+            .rules
+            .values()
+            .filter(|r| r.enabled)
+            .map(|r| r.before + r.after)
+            .max()
+            .unwrap_or_default();
+        self.enqueue(next, capacity);
     }
 
     pub fn update(
@@ -585,36 +642,16 @@ impl Tracker {
                 }
                 _ => kind,
             };
-            {
-                let delay = e["EventTime"]
-                    .as_f64()
-                    .map_or(0., |t| (game - t).clamp(0., 86400.));
-                if let Some(at) = now.checked_sub(Duration::from_secs_f64(delay)) {
-                    self.note(at, kind, now, s.record_match());
-                }
-            }
-            let label = EVENTS[kind];
-            let rule = &s.rules[label];
-            if !rule.enabled || (s.record_match() && !s.match_clips) {
+            let delay = e["EventTime"]
+                .as_f64()
+                .map_or(0., |t| (game - t).clamp(0., 86400.));
+            let Some(at) = now.checked_sub(Duration::from_secs_f64(delay)) else {
                 continue;
-            }
-            let next = Job {
-                folder: self.folder.clone(),
-                title: format!("{} - {champ} - {label}", stamp.strftime("%H-%M-%S")),
-                length: rule.before + rule.after,
-                due: now + Duration::from_secs(rule.after),
-                events: vec![],
-                at: now,
-                kind,
             };
-            let capacity = s
-                .rules
-                .values()
-                .filter(|r| r.enabled)
-                .map(|r| r.before + r.after)
-                .max()
-                .unwrap_or_default();
-            self.enqueue(next, capacity);
+            self.trigger(s, &champ, kind, at, now);
+            if matches!(kind, 0 | 5 | 6 | 10) && self.fight(e, game) {
+                self.trigger(s, &champ, FIGHT, at, now);
+            }
         }
         Some(champ)
     }
@@ -706,6 +743,36 @@ mod tests {
         t.enqueue(last, 37);
         assert_eq!(t.pending.len(), 1);
         assert_eq!((t.pending[0].kind, t.pending[0].length), (2, 37));
+    }
+
+    #[test]
+    fn local_fights_use_distinct_victims_and_stable_marker_ids() {
+        assert_eq!(marker_label(16), Some("Augment selection"));
+        assert_eq!(marker_label(29), Some("TFT match end"));
+        assert_eq!(marker_label(marker_id(FIGHT)), Some("Fight"));
+        assert_eq!(marker_label(usize::MAX), None);
+        let mut s = Settings::default();
+        for (label, r) in &mut s.rules {
+            r.enabled = label == "Fight";
+        }
+        let mut t = Tracker::default();
+        let mut v = json!({"activePlayer":{"riotId":"me"},"allPlayers":[{"riotId":"me","championName":"Jinx"}],"gameData":{"gameTime":40},"events":{"Events":[]}});
+        for (i, (time, victim, assister)) in [
+            (40, "a", "me"),
+            (41, "a", "me"),
+            (42, "b", "other"),
+            (55, "c", "me"),
+            (62, "d", "me"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            v["gameData"]["gameTime"] = json!(time);
+            v["events"]["Events"].as_array_mut().unwrap().push(json!({"EventID":i,"EventName":"ChampionKill","EventTime":time,"VictimName":victim,"Assisters":[assister]}));
+            t.update(&v, &s, Instant::now(), || None).unwrap();
+            assert_eq!(t.pending.len(), usize::from(i == 4));
+        }
+        assert!(t.pending[0].title.ends_with("Fight"));
     }
 
     #[test]

@@ -259,7 +259,9 @@ fn run_inputs<'a>(
         if start.elapsed()
             > Duration::from_secs(if output.contains(&"framecrc") {
                 10
-            } else if output.contains(&"libx264") {
+            } else if output.contains(&"libx264")
+                || output.iter().any(|arg| arg.starts_with("av1_"))
+            {
                 21600
             } else {
                 90
@@ -604,6 +606,50 @@ pub fn thumbnail(s: &Settings, path: &Path) -> Result<image::RgbaImage> {
     Ok(image::load_from_memory(&fs::read(tmp.path())?)?.into_rgba8())
 }
 
+#[derive(Clone, Copy)]
+pub enum Conversion {
+    Av1,
+}
+
+pub fn convert(s: &Settings, src: &Path, mode: Conversion) -> Result<PathBuf> {
+    library_video(s, src)?;
+    let dir = edit_dir(s, src)?;
+    let tmp = NamedTempFile::new_in(dir)?;
+    let stem = src
+        .file_stem()
+        .and_then(|v| v.to_str())
+        .context("Invalid video name")?;
+    match mode {
+        Conversion::Av1 => {
+            let codec = crate::encoder::av1(s)?
+                .context("No working AV1 hardware encoder. Check GPU support and drivers.")?;
+            run(
+                s,
+                src,
+                &tmp,
+                &[],
+                &[
+                    "-map",
+                    "0:v:0",
+                    "-map",
+                    "0:a?",
+                    "-vf",
+                    "format=nv12",
+                    "-c:v",
+                    codec,
+                    "-b:v",
+                    s.quality.rates().0,
+                    "-c:a",
+                    "copy",
+                    "-f",
+                    "matroska",
+                ],
+            )?;
+            publish(dir, &format!("{stem} - AV1"), tmp)
+        }
+    }
+}
+
 pub fn export(s: &Settings, src: &Path) -> Result<PathBuf> {
     let dir = src.parent().context("Missing parent")?.join("Discord");
     fs::create_dir_all(&dir)?;
@@ -761,6 +807,12 @@ mod tests {
         let j = Job::test(None, "OBS");
         let first = trim(&s, &raw, &j).unwrap();
         assert_ne!(first, trim(&s, &raw, &j).unwrap());
+        assert!(convert(&s, &raw, Conversion::Av1).is_err());
+        if crate::encoder::av1(&s).unwrap().is_some() {
+            let video = convert(&s, &first, Conversion::Av1).unwrap();
+            assert_eq!(thumbnail(&s, &video).unwrap().dimensions(), (320, 180));
+            fs::remove_file(video).unwrap();
+        }
         assert_eq!(thumbnail(&s, &first).unwrap().dimensions(), (320, 180));
         let mp4 = export(&s, &first).unwrap();
         assert!(mp4.metadata().unwrap().len() <= 10_000_000);

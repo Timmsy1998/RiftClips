@@ -55,6 +55,7 @@ pub enum Source {
 pub enum Work {
     Summary(PathBuf, String, crate::events::Summary),
     Trim(Source, Job, Settings),
+    Convert(PathBuf, Settings, media::Conversion),
     Export(PathBuf, Settings),
     Waveform(PathBuf, Settings, usize, f64, mpsc::Sender<Option<Vec<u8>>>),
     Recover(Settings),
@@ -313,6 +314,10 @@ fn process(
             }
             saved = Some((clip, s.limit_gb, s.auto_clean));
             s.library
+        }
+        Work::Convert(src, s, mode) => {
+            exports.convert(src, s, mode)?;
+            return Ok(());
         }
         Work::Export(src, s) => {
             exports.push(src, s, true)?;

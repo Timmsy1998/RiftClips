@@ -1768,6 +1768,7 @@ impl App {
                             }
                             let mut play = false;
                             let mut share = false;
+                            let mut conversion = None;
                             let mut favourite = false;
                             let mut remove = false;
                             let mut folder = false;
@@ -1805,6 +1806,10 @@ impl App {
                                 );
                                 if ui.button("Open folder").clicked() {
                                     folder = true;
+                                    ui.close();
+                                }
+                                if ui.button("Encode AV1 copy…").on_hover_text("Save an MKV at the selected recording bitrate with all audio tracks. Requires AV1 hardware.").clicked() {
+                                    conversion = Some(media::Conversion::Av1);
                                     ui.close();
                                 }
                                 if !matches && ui.button("Copy for Discord").clicked() {
@@ -1928,6 +1933,13 @@ impl App {
                             }
                             if folder && media::open_folder(&clip.file).is_err() {
                                 self.notice = "Cannot open folder".into();
+                            }
+                            if let Some(mode) = conversion {
+                                let job = Work::Convert(clip.file.clone(), self.settings.clone(), mode);
+                                self.notice = match queue_media(self.workers.as_ref().map(|w| &w.media), job) {
+                                    Ok(()) => "Preparing video copy…".into(),
+                                    Err(reason) => reason.into(),
+                                };
                             }
                             if copy || share {
                                 let job = Work::Export(clip.file.clone(), self.settings.clone());

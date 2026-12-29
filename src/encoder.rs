@@ -66,6 +66,15 @@ fn measure(s: &Settings, encoder: &str, frames: u32, timeout: Duration) -> Resul
     }
 }
 
+pub fn av1(s: &Settings) -> Result<Option<&'static str>> {
+    for &(_, name) in HARDWARE {
+        if name.starts_with("av1_") && measure(s, name, 4, Duration::from_secs(3))?.is_some() {
+            return Ok(Some(name));
+        }
+    }
+    Ok(None)
+}
+
 pub fn benchmark(s: &Settings) -> Result<String> {
     let mut results = Vec::new();
     for &(vendor, encoder) in HARDWARE {

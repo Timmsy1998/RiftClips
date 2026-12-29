@@ -1077,6 +1077,24 @@ impl App {
         if self.setup.is_none() {
             ui.add_space(14.);
             ui.strong("Storage");
+            if ui
+                .add_enabled(
+                    self.draft.library == self.settings.library,
+                    Button::new("Recover interrupted matches"),
+                )
+                .on_hover_text(
+                    "Try to rebuild unfinished full matches. Original .ts files are kept.",
+                )
+                .clicked()
+            {
+                self.notice = match queue_media(
+                    self.workers.as_ref().map(|w| &w.media),
+                    Work::Recover(self.settings.clone()),
+                ) {
+                    Ok(()) => "Checking unfinished matches…".into(),
+                    Err(e) => e.into(),
+                };
+            }
         }
         ui.horizontal_wrapped(|ui| {
             let bytes = self.clips.iter().map(|c| c.bytes).sum::<u64>();

@@ -31,6 +31,13 @@ pub struct Clip {
     pub summary: Option<crate::events::Summary>,
 }
 impl Clip {
+    pub fn recent(&self, days: u32) -> bool {
+        days == 0
+            || self
+                .modified
+                .and_then(|t| t.elapsed().ok())
+                .is_some_and(|d| d.as_secs() < u64::from(days) * 86400)
+    }
     pub fn favourite(&self) -> bool {
         matches!(self.protection.as_deref(), Some("star" | "saved"))
     }

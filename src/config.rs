@@ -52,6 +52,8 @@ pub struct Settings {
     pub match_clips: bool,
     pub dynamic_clips: bool,
     pub allied_objectives: bool,
+    pub start_with_windows: bool,
+    pub close_to_tray: bool,
     pub check_updates: bool,
     pub high_contrast: bool,
     pub recaps: Cadence,
@@ -123,6 +125,8 @@ impl Default for Settings {
             match_clips: true,
             dynamic_clips: false,
             allied_objectives: false,
+            start_with_windows: !cfg!(debug_assertions),
+            close_to_tray: true,
             check_updates: !cfg!(debug_assertions),
             high_contrast: false,
             recaps: Cadence::Off,
@@ -410,6 +414,22 @@ impl Settings {
                 self.rules.values().any(|r| r.enabled)
             }
     }
+    pub fn only_window_changes(&self, saved: &Self) -> bool {
+        let mut previous = saved.clone();
+        previous.start_with_windows = self.start_with_windows;
+        previous.close_to_tray = self.close_to_tray;
+        self == &previous
+    }
+
+    pub fn save_window_preferences(&self, saved: &Self) -> Result<()> {
+        ensure!(self.only_window_changes(saved));
+        self.persist()
+    }
+
+    fn persist(&self) -> Result<()> {
+        write("settings.json", &serde_json::to_vec_pretty(self)?)
+    }
+
     pub fn save(&self, password: &str) -> Result<()> {
         self.validate()?;
         if self.capture_enabled() {
@@ -425,13 +445,28 @@ impl Settings {
                 .set_password(password)
                 .context("Cannot save OBS credential")?;
         }
-        write("settings.json", &serde_json::to_vec_pretty(self)?)
+        self.persist()
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn window_preferences_default_on_and_preserve_opt_out() {
+        let saved = Settings::decode(b"{}").unwrap();
+        assert_eq!(saved.start_with_windows, !cfg!(debug_assertions));
+        assert!(saved.close_to_tray);
+        let mut draft = saved.clone();
+        draft.start_with_windows = false;
+        draft.close_to_tray = false;
+        assert!(draft.only_window_changes(&saved));
+        let loaded = Settings::decode(&serde_json::to_vec(&draft).unwrap()).unwrap();
+        assert!(!loaded.start_with_windows && !loaded.close_to_tray);
+        draft.port += 1;
+        assert!(!draft.only_window_changes(&saved));
+    }
 
     #[test]
     fn ffmpeg_launch_requires_a_local_executable() -> Result<()> {

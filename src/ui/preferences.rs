@@ -145,9 +145,65 @@ pub(super) fn events(ui: &mut Ui, draft: &mut Settings) {
     }
 }
 
+pub(super) fn windows(ui: &mut Ui, draft: &mut Settings, tray_available: bool, logon_failed: bool) {
+    ui.strong("Windows sign-in");
+    ui.add_enabled(
+        !cfg!(debug_assertions),
+        Checkbox::new(
+            &mut draft.start_with_windows,
+            "Start RiftClips with Windows",
+        ),
+    );
+    if cfg!(debug_assertions) {
+        muted(ui, "Development builds leave Windows startup unchanged.");
+    } else if logon_failed {
+        ui.label("Windows startup could not be updated. Check permissions or another RiftClips startup entry, then save again.");
+    }
+    ui.add_space(14.);
+    ui.strong("Closing the window");
+    ui.checkbox(&mut draft.close_to_tray, "Close to system tray");
+    muted(
+        ui,
+        if !tray_available {
+            "The tray is unavailable. Closing the window will quit RiftClips."
+        } else if draft.close_to_tray {
+            "Recording continues in the background. Choose Quit RiftClips to exit."
+        } else {
+            "Closing the window quits RiftClips and stops recording."
+        },
+    );
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn windows_options_fit_narrow_settings_and_setup() {
+        let mut draft = Settings::default();
+        for width in [360., 560.] {
+            let output = Context::default().run(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width, 400.))),
+                    ..Default::default()
+                },
+                |ctx| {
+                    CentralPanel::default().show(ctx, |ui| {
+                        windows(ui, &mut draft, true, true);
+                        assert!(ui.min_rect().width() <= width);
+                    });
+                },
+            );
+            for label in ["Start RiftClips with Windows", "Close to system tray"] {
+                assert!(
+                    output
+                        .shapes
+                        .iter()
+                        .any(|s| matches!(&s.shape, Shape::Text(t) if t.galley.text() == label))
+                );
+            }
+        }
+    }
 
     #[test]
     fn missing_rule_does_not_block_event_settings() {

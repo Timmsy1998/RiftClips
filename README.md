@@ -103,7 +103,7 @@ With Windows HDR enabled, Lightweight recording tone maps the game to SDR before
 
 1. With your game visible, click **Save test clip** in Settings. Wait about eight seconds, then open **Clips** and click the **thumbnail**. Check the sound too.
 2. Open **Capture events**. Choose kills, multikills, deaths, assists or dragon and Baron steals. Set how many seconds to keep before and after each event. For example, 15 seconds before a kill and 5 seconds after gives you roughly 20 seconds of footage.
-3. Save your capture settings. Event clipping is always available. Choose individual triggers in **Events**. Leave RiftClips running while you play. Closing the window normally keeps capture running in the system tray. Right-click the tray icon to reopen or quit.
+3. Save your capture settings. Event clipping is always available. Choose individual triggers in **Events**. Leave RiftClips running while you play. Closing the window normally keeps capture running in the system tray. Right-click the tray icon to reopen or quit. In **Settings → Windows**, clear **Start RiftClips with Windows** or **Close to system tray** and click **Save settings** to turn either default off. With tray closing off, closing the window stops recording and quits.
 
 **Change settings between games.** Saving restarts detection and clears pending clips. RiftClips skips events that happened before it started watching. You can keep up to 75 seconds before and 30 seconds after an event, with a total of 1–90 seconds. Clip length depends on available footage and video keyframes.
 
@@ -160,6 +160,8 @@ Set **League folder**, enable **Show my rank in OBS** and save. Click **Sample**
 Ranked Flex shows Flex rank. Other modes show Solo/Duo. The optional lobby average counts at least two ranked players with visible names during a game. RiftClips checks the client every ten seconds. Only display fields are available on the local browser endpoint. Anyone on this PC can read them while enabled. The display hides when rank data is unavailable. For a plain text source, use **Copy text file path** with **Text (GDI+) → Read from file**.
 
 ## Updates
+
+Release builds register the current executable for your Windows account on first launch, including upgrades and portable copies. Windows opens RiftClips at your next sign-in. Before moving a portable copy, turn off startup and save, then enable it from the new location. Development builds leave Windows startup alone. These settings are independent of LeagueRPC.
 
 RiftClips checks [GitHub Releases](https://github.com/Timmsy1998/RiftClips/releases/latest) at startup and every 24 hours while running. To turn this off, clear the automatic update checkbox in **Settings** and click **Save settings**. **Check for updates** runs a check on demand.
 

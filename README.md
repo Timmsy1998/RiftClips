@@ -127,6 +127,14 @@ These signals use the local game feed. They can miss plays between samples. Enab
 - **Copy for Discord** creates an MP4 in a local Discord subfolder and puts the file on your clipboard. Paste it into a chat when you’re ready. Check the first audio track for voice chat before sharing. RiftClips doesn’t post anything for you.
 - In **Settings**, choose **Free**, **Nitro Classic** or **Nitro** for Discord copies. RiftClips tries lower resolutions if needed. Automatic preparation creates copies without changing your clipboard.
 
+### Encoding and storage
+
+Use **Benchmark encoders** in Lightweight Recorder settings to compare hardware encoders with synthetic video at the selected resolution, frame rate and bitrate. Each result includes startup time for a 120-frame run. Game performance can differ.
+
+Right-click a recording and select **Remux to MP4** or **Remux to MKV** to copy all streams without re-encoding. If a track is incompatible, the conversion fails and the source stays intact. **Encode AV1 copy…** creates an MKV with hardware-encoded AV1 video and the original audio tracks. AV1 is available for saved recordings only.
+
+RiftClips checks for 1 GiB of headroom during full-match capture and FFmpeg processing. Full-match capture also budgets for the final copy. Keep space available on both the recording and Windows temporary drives. OBS manages its own recording files.
+
 ## Troubleshooting
 
 If the checks below don't help, [search existing issues](https://github.com/Timmsy1998/RiftClips/issues) or [report a bug](https://github.com/Timmsy1998/RiftClips/issues/new). Include your RiftClips version, Windows version, recording mode and steps to reproduce. Leave out personal details, OBS credentials and the League lockfile. [Report security issues privately](SECURITY.md).

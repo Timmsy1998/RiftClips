@@ -1818,7 +1818,12 @@ impl App {
                                     folder = true;
                                     ui.close();
                                 }
-                                if ui.button("Encode AV1 copy…").on_hover_text("Save an MKV at the selected recording bitrate with all audio tracks. Requires AV1 hardware.").clicked() {
+                                let action=if clip.file.extension().is_some_and(|e|e.eq_ignore_ascii_case("mkv")) {"Remux to MP4"}else{"Remux to MKV"};
+if ui.button(action).on_hover_text("Copy every stream to a new file without re-encoding. Keeps the original.").clicked(){
+conversion=Some(media::Conversion::Remux);
+ui.close();
+}
+if ui.button("Encode AV1 copy…").on_hover_text("Save an MKV at the selected recording bitrate with all audio tracks. Requires AV1 hardware.").clicked() {
                                     conversion = Some(media::Conversion::Av1);
                                     ui.close();
                                 }

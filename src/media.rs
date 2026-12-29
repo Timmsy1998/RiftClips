@@ -207,16 +207,15 @@ fn run_inputs<'a>(
 ) -> Result<()> {
     ensure!(local(src) && src.is_file(), "Check clip path");
     let dir = tmp.path().parent().context("Missing output directory")?;
-    let copying = output.contains(&"copy")
+    let mut copying = output.contains(&"copy")
         && !output.contains(&"framecrc")
         && !output.contains(&"-t")
-        && !output.contains(&"-ss")
-        && !output.contains(&"-sseof");
-    space::check(dir, if copying { src.metadata()?.len() } else { 0 })?;
+        && !output.contains(&"-ss");
     let mut cmd = Command::new(s.ffmpeg_executable()?);
     cmd.creation_flags(0x08000000)
         .args(["-nostdin", "-v", "error", "-y"]);
     for input in inputs {
+        copying &= !input.iter().any(|x| matches!(*x, "-ss" | "-sseof" | "-t"));
         cmd.args([
             "-protocol_whitelist",
             "file",
@@ -231,6 +230,7 @@ fn run_inputs<'a>(
         .arg("-i")
         .arg(src);
     }
+    space::check(dir, if copying { src.metadata()?.len() } else { 0 })?;
     let mut child = cmd
         .args(output)
         .arg(tmp.path())
@@ -263,6 +263,8 @@ fn run_inputs<'a>(
                 || output.iter().any(|arg| arg.starts_with("av1_"))
             {
                 21600
+            } else if copying {
+                1800
             } else {
                 90
             })
@@ -570,13 +572,16 @@ pub fn cut(s: &Settings, src: &Path, start: f64, end: f64, levels: &[u16]) -> Re
 }
 
 fn publish(dir: &Path, title: &str, tmp: NamedTempFile) -> Result<PathBuf> {
+    publish_as(dir, title, tmp, "mkv")
+}
+fn publish_as(dir: &Path, title: &str, tmp: NamedTempFile, extension: &str) -> Result<PathBuf> {
     for n in 1..=999 {
         let suffix = if n == 1 {
             String::new()
         } else {
             format!(" ({n})")
         };
-        let dst = dir.join(format!("{title}{suffix}.mkv"));
+        let dst = dir.join(format!("{title}{suffix}.{extension}"));
         if !dst.try_exists()? {
             tmp.persist_noclobber(&dst)?;
             return Ok(dst);
@@ -609,6 +614,7 @@ pub fn thumbnail(s: &Settings, path: &Path) -> Result<image::RgbaImage> {
 #[derive(Clone, Copy)]
 pub enum Conversion {
     Av1,
+    Remux,
 }
 
 pub fn convert(s: &Settings, src: &Path, mode: Conversion) -> Result<PathBuf> {
@@ -620,6 +626,25 @@ pub fn convert(s: &Settings, src: &Path, mode: Conversion) -> Result<PathBuf> {
         .and_then(|v| v.to_str())
         .context("Invalid video name")?;
     match mode {
+        Conversion::Remux => {
+            let (format, ext) = if src
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("mkv"))
+            {
+                ("mp4", "mp4")
+            } else {
+                ("matroska", "mkv")
+            };
+            run(
+                s,
+                src,
+                &tmp,
+                &[],
+                &["-map", "0", "-c", "copy", "-f", format],
+            )
+            .context("Cannot remux all tracks. Check container compatibility and free space.")?;
+            publish_as(dir, &format!("{stem} - Remux"), tmp, ext)
+        }
         Conversion::Av1 => {
             let codec = crate::encoder::av1(s)?
                 .context("No working AV1 hardware encoder. Check GPU support and drivers.")?;
@@ -869,6 +894,30 @@ mod tests {
                 .unwrap()
                 .success()
         );
+        assert!(convert(&s, &raw, Conversion::Remux).is_err());
+        let original = fs::read(&audio).unwrap();
+        let copy = convert(&s, &audio, Conversion::Remux).unwrap();
+        assert_eq!(copy.extension().unwrap(), "mp4");
+        assert_ne!(copy, convert(&s, &audio, Conversion::Remux).unwrap());
+        let back = convert(&s, &copy, Conversion::Remux).unwrap();
+        assert_eq!(back.extension().unwrap(), "mkv");
+        assert_eq!(original, fs::read(&audio).unwrap());
+        let video_hash = |path: &Path| {
+            let result = Command::new(&s.ffmpeg)
+                .creation_flags(0x08000000)
+                .args(["-v", "error", "-i"])
+                .arg(path)
+                .args(["-map", "0:v", "-fps_mode", "passthrough", "-f", "hash", "-"])
+                .output()
+                .unwrap();
+            assert!(result.status.success() && !result.stdout.is_empty());
+            result.stdout
+        };
+        let hash = video_hash(&audio);
+        for file in [&copy, &back] {
+            assert_eq!(tracks(&s, file).unwrap(), 2);
+            assert_eq!(hash, video_hash(file));
+        }
         let mixed = highlights::reel(&s, &audio, &picks).unwrap();
         assert_eq!(tracks(&s, &mixed).unwrap(), 2);
         let peaks = waveform(&s, &mixed, 1, 0.).unwrap();

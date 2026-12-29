@@ -214,16 +214,23 @@ fn group_header(
 ) -> bool {
     let d = &clip.details;
     let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), 64.), Sense::click());
-    let count = format!("{count} {}", if count == 1 { "clip" } else { "clips" });
-    let summary = clip.summary.map(|s| s.label()).unwrap_or_default();
-    let details = [d.started.as_str(), d.queue.as_str(), summary.as_str()]
-        .into_iter()
-        .filter(|s| !s.is_empty() && *s != "Queue unavailable")
-        .collect::<Vec<_>>()
-        .join("    ");
-    let label = format!("{}    {details}    {count}", d.match_name);
-    r.widget_info(|| WidgetInfo::selected(WidgetType::CollapsingHeader, true, expanded, &label));
+    let labels = std::cell::LazyCell::new(|| {
+        let count = format!("{count} {}", if count == 1 { "clip" } else { "clips" });
+        let summary = clip.summary.map(|s| s.label()).unwrap_or_default();
+        let details = [d.started.as_str(), d.queue.as_str(), summary.as_str()]
+            .into_iter()
+            .filter(|s| !s.is_empty() && *s != "Queue unavailable")
+            .collect::<Vec<_>>()
+            .join("    ");
+        (count, details)
+    });
+    let label = || {
+        let (count, details) = &*labels;
+        format!("{}    {details}    {count}", d.match_name)
+    };
+    r.widget_info(|| WidgetInfo::selected(WidgetType::CollapsingHeader, true, expanded, label()));
     if ui.is_rect_visible(rect) {
+        let (count, details) = &*labels;
         let p = ui.painter();
         p.rect_filled(
             rect,
@@ -271,16 +278,17 @@ fn group_header(
                         Label::new(RichText::new(&d.match_name).size(17.).color(WHITE)).truncate(),
                     );
                     if !details.is_empty() {
-                        ui.add(
-                            Label::new(RichText::new(&details).size(14.).color(SOFT)).truncate(),
-                        );
+                        ui.add(Label::new(RichText::new(details).size(14.).color(SOFT)).truncate());
                     }
                 });
             },
         );
     }
     r.on_hover_cursor(CursorIcon::PointingHand)
-        .on_hover_text(label)
+        .on_hover_ui(|ui| {
+            ui.set_max_width(ui.spacing().tooltip_width);
+            ui.label(label());
+        })
         .clicked()
 }
 fn tray(ctx: &Context, icon: &IconData) -> anyhow::Result<TrayIcon> {
@@ -2160,6 +2168,38 @@ impl eframe::App for App {
         drop(self.player.take());
         self.workers.take().unwrap().shutdown();
     }
+}
+
+#[test]
+fn library_headers_show_counts_only_inside_the_viewport() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("test.mkv"), [0; 512]).unwrap();
+    let clip = media::scan(dir.path()).unwrap().pop().unwrap();
+    let mut sheets = HashMap::new();
+    let output = Context::default().run(
+        RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(600., 120.))),
+            ..Default::default()
+        },
+        |ctx| {
+            CentralPanel::default().show(ctx, |ui| {
+                ScrollArea::vertical().show(ui, |ui| {
+                    for count in 1..=10 {
+                        group_header(ui, &mut sheets, &clip, count, false);
+                    }
+                });
+            });
+        },
+    );
+    let painted = |label| {
+        output
+            .shapes
+            .iter()
+            .any(|s| matches!(&s.shape, Shape::Text(text) if text.galley.text() == label))
+    };
+    assert!(painted("1 clip"));
+    assert!(painted("2 clips"));
+    assert!(!painted("10 clips"));
 }
 
 #[cfg(test)]

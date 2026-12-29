@@ -81,6 +81,13 @@ impl Ring {
 
     fn push(&mut self, p: &[u8; PACKET], now: Instant) {
         if p[1] & 0x5f == 0x40 && p[2] == 0 {
+            // Finished groups stay buffered for the full history and can outlive
+            // it in snapshots. Release spare growth capacity once per keyframe.
+            if let Some(group) = self.groups.back_mut()
+                && let Some(bytes) = Arc::get_mut(&mut group.bytes)
+            {
+                bytes.shrink_to_fit();
+            }
             self.groups.push_back(Group {
                 start: now,
                 bytes: Arc::default(),
@@ -840,6 +847,28 @@ mod tests {
         }
         assert_eq!(ring.size, 13 * 3 * PACKET);
         assert_eq!(ring.snapshot(8).unwrap().chunks.len(), 9);
+    }
+
+    #[test]
+    fn finished_groups_release_spare_capacity_and_preserve_video() {
+        let mut ring = Ring::new(Duration::from_secs(94));
+        let now = Instant::now();
+        let mut pat = [0; PACKET];
+        pat[1] = 0x40;
+        let mut video = [0; PACKET];
+        video[1] = 0x41;
+        ring.push(&pat, now);
+        for _ in 0..2600 {
+            ring.push(&video, now);
+        }
+        let before = ring.snapshot(8).unwrap();
+        ring.push(&pat, now + Duration::from_secs(1));
+        let after = ring.snapshot(8).unwrap();
+        let finished = &after.chunks[0];
+        assert_eq!(finished.len(), 2601 * PACKET);
+        assert!(finished.capacity() <= finished.len() + PACKET);
+        assert_eq!(before.chunks[0].as_slice(), &finished[..2600 * PACKET]);
+        assert_eq!(&finished[2600 * PACKET..], &video);
     }
 
     #[test]

@@ -191,6 +191,10 @@ Settings and rank text live in `%LOCALAPPDATA%\RiftClips-Rust`. The OBS password
 
 See [building and contributing](CONTRIBUTING.md), [packaging and releases](RELEASING.md) and [security reporting](SECURITY.md). With the build prerequisites installed, run `dev.cmd` from the repository in CMD. The debug build uses separate settings and credentials under `RiftClips-Rust-Dev` and defaults to `%USERPROFILE%\Videos\RiftClips Dev` for new profiles. Check the saved library path when switching branches. Quit other instances before recording.
 
+## About RiftClips
+
+Open **About** from the sidebar or press **Ctrl+5** to meet the developer, find contribution guides, explore collaborations and partnerships, or read the changelog. The page works offline. Links open in your browser.
+
 ## Licence and credits
 
 Original RiftClips code and artwork are under [MIT](LICENSE). Third-party software retains its own licences. The bundled [Riot CA certificate](https://static.developer.riotgames.com/docs/lol/riotgames.pem) is used for [local League API verification](https://developer.riotgames.com/docs/lol#game-client-api). Champion names and portraits from [Data Dragon](https://developer.riotgames.com/docs/lol#data-dragon) and [queue data](https://static.developer.riotgames.com/docs/lol/queues.json) belong to Riot Games and are excluded from the MIT licence.

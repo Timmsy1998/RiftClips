@@ -107,6 +107,18 @@ With Windows HDR enabled, Lightweight recording tone maps the game to SDR before
 
 **Change settings between games.** Saving restarts detection and clears pending clips. RiftClips skips events that happened before it started watching. You can keep up to 75 seconds before and 30 seconds after an event, with a total of 1–90 seconds. Clip length depends on available footage and video keyframes.
 
+### Fine-tune League highlights
+
+In **Events**, set the seconds to keep before and after each play. Nearby combat clips merge while pending if the replay buffer can hold both windows. **Dynamic clip length** follows related combat back through plays up to 12 seconds apart and keeps at least five seconds after the trigger. Allow up to 90 seconds of replay history for longer fights.
+
+- **Fight** looks for your kills, deaths or assists involving two different victims within 12 seconds.
+- **Include allied objective captures** applies your enabled dragon, Baron, Herald, turret and inhibitor rules to teammates. Steals stay personal.
+- **Shutdown** estimates a broken streak of at least three kills. The live feed does not provide gold bounties.
+- **Comeback** looks for two kills or assists in 20 seconds without dying that cut a deficit of at least five kills by two or more. It counts kills attributed to known players.
+- **Close escape** looks for a drop from at least 25% health to 10% or less within three seconds. The marker appears after five seconds alive without a further observed health drop. Missing health or a gap over three seconds cancels detection.
+
+These signals use the local game feed. They can miss plays between samples. Enable individual rules to save separate clips, or use the markers in full-match recordings.
+
 ## Find and share clips
 
 - **Clips** groups recordings by local day and match start. Search by champion, queue or date. Champion portraits work offline. Dates and times are local.

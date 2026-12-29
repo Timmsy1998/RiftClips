@@ -17,7 +17,7 @@ fn weight(kind: usize) -> u32 {
         Some("Quadra kill" | "Clutch" | "Dragon steal") => 75,
         Some("Triple kill" | "Flawless") => 55,
         Some("Double kill" | "Shutdown" | "First blood") => 35,
-        Some("Fight") => 25,
+        Some("Fight" | "Comeback") => 25,
         Some("Death" | "Assist") => 5,
         Some("Kill") => 15,
         Some(_) => 10,

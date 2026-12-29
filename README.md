@@ -112,23 +112,17 @@ If Windows can't play a recording, RiftClips retries in FFplay. Use **Space** to
 
 ## Performance and storage
 
-### RiftClips, Ascent, Medal and Outplayed
+### League of Legends recording performance
 
-**How much fits on disk?** An hour of video at RiftClips' Balanced setting (4 Mbps) comes to **1.8 GB**. That's 60% less video data than the 10 Mbps settings Ascent and Outplayed used in the test below, and about 73% less than Medal at 14.9 Mbps. These estimates exclude audio and container overhead. All four apps can use different settings, and lower bitrates can lose detail in fast fights.
+[Ascent compared its recorder with Medal](https://www.ascent.gg/compare/ascent-vs-medal) on Summoner's Rift in March 2026. The game ran at 1080p with maximum graphics and no FPS cap on a Ryzen 5 5600X, RTX 3070 and 16 GB of RAM. Ascent used FrameView and averaged [three five-minute runs per recorder](https://www.ascent.gg/blog/best-game-recorder-no-fps-drop).
 
-**What happens to game performance?** [Ascent's December 2026 benchmark](https://www.ascent.gg/blog/ascent-vs-medal-vs-outplayed-cpu-ram-deadlock) measured each recorder and its background processes during two 90-second Deadlock runs. The PC had a Ryzen 9 9950X3D, RTX 5070 Ti and 128 GiB of RAM. All three recorded at 1080p60 using NVENC H.264.
+| Recorder | Average game FPS | FPS lost | Drop from baseline |
+| --- | ---: | ---: | ---: |
+| Recording off | 342 | 0 | 0% |
+| Ascent | 339 | 3 | 0.9% |
+| Medal | 318 | 24 | 7.0% |
 
-| Recorder | Average CPU | Average private RAM | Average game FPS | Estimated video per hour |
-| --- | ---: | ---: | ---: | ---: |
-| Recording off | — | — | 261.8 | — |
-| **RiftClips Balanced** | Untested | Untested | Untested | **1.8 GB** |
-| Ascent | 1.03% | 480 MiB | 252.7 | 4.5 GB |
-| Medal | 1.78% | 1,269 MiB | 250.2 | 6.7 GB |
-| Outplayed with Overwolf | 4.49% | 2,004 MiB | 231.5 | 4.5 GB |
-
-Overwolf's browser processes accounted for about **3.58% CPU and 1,448 MiB** on average across the two runs. That's part of the Outplayed total. RiftClips Lightweight runs without Overwolf. Ascent didn't test RiftClips, so its results can't tell us which recorder is fastest in League.
-
-In [Ascent's separate League of Legends test](https://www.ascent.gg/blog/medal-alternatives), the game averaged **342 FPS** with recording off, **339 FPS** with Ascent and **318 FPS** with Medal at 1080p on a Ryzen 5 5600X and RTX 3070.
+Ascent's League test didn't include RiftClips or Outplayed with Overwolf. The [Ascent vs Outplayed comparison](https://www.ascent.gg/compare/ascent-vs-outplayed) covers recording features, but neither comparison reports CPU or RAM usage for League.
 
 ### Export speed
 

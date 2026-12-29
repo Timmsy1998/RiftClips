@@ -73,6 +73,7 @@ pub enum Work {
         title: String,
         settings: Settings,
     },
+    Benchmark(Settings, mpsc::Sender<String>),
     Diagnostics(Settings),
     Favourite(PathBuf, PathBuf, PathBuf, String),
     Cleanup(PathBuf, Vec<media::Removal>),
@@ -184,6 +185,12 @@ fn process(
 ) -> Result<()> {
     let mut saved = None;
     let root = match job {
+        Work::Benchmark(s, reply) => {
+            let result = crate::encoder::benchmark(&s)
+                .unwrap_or_else(|_| "Benchmark failed. Check the saved FFmpeg path.".into());
+            let _ = reply.send(result);
+            return Ok(());
+        }
         Work::Diagnostics(s) => {
             let dir = config::data().join("Diagnostics");
             let save = || -> Result<PathBuf> {

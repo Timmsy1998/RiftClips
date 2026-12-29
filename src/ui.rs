@@ -499,6 +499,8 @@ pub struct App {
     thumbs: Thumbs,
     loading: bool,
     startup: Option<startup::Splash>,
+    benchmark: Option<mpsc::Receiver<String>>,
+    benchmark_result: String,
     editor: Option<editor::Editor>,
 }
 impl App {
@@ -586,6 +588,8 @@ impl App {
             thumbs: Thumbs::new(),
             loading: false,
             startup: Some(startup::Splash::new()),
+            benchmark: None,
+            benchmark_result: String::new(),
             editor: None,
         };
         app.refresh();
@@ -1077,6 +1081,33 @@ impl App {
         });
         if !obs {
             use crate::config::{FrameRate, Quality, Resolution};
+            if let Some(rx) = &self.benchmark {
+                match rx.try_recv() {
+                    Err(mpsc::TryRecvError::Empty) => {}
+                    result => {
+                        self.benchmark_result =
+                            result.unwrap_or_else(|_| "Benchmark interrupted.".into());
+                        self.benchmark = None;
+                    }
+                }
+            }
+            let busy = self.benchmark.is_some();
+            if ui.add_enabled(!busy, Button::new(if busy { "Testing encoders…" } else { "Benchmark encoders" }))
+                .on_hover_text("Encode 120 synthetic frames per encoder at the selected settings using saved FFmpeg. Includes startup time. Run outside a match to avoid GPU contention.")
+                .clicked() {
+                let (tx, rx) = mpsc::channel();
+                let mut s = self.settings.clone();
+                s.resolution = self.draft.resolution;
+                s.frame_rate = self.draft.frame_rate;
+                s.quality = self.draft.quality;
+                match queue_media(self.workers.as_ref().map(|w| &w.editor), Work::Benchmark(s, tx)) {
+                    Ok(()) => { self.benchmark = Some(rx); self.benchmark_result.clear(); }
+                    Err(reason) => self.benchmark_result = reason.into(),
+                }
+            }
+            if !self.benchmark_result.is_empty() {
+                muted(ui, &self.benchmark_result);
+            }
             ui.horizontal_wrapped(|ui| {
                 ui.label("Resolution");
                 for resolution in Resolution::ALL {

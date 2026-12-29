@@ -125,6 +125,7 @@ These signals use the local game feed. They can miss plays between samples. Enab
 - Click a thumbnail to play in a separate RiftClips window. Drag the timeline to seek or use the left and right arrows to skip five seconds. Click the video or press **Space** to pause or resume. Adjust volume with the speaker slider, press **M** to mute or **F** for fullscreen. **Esc** leaves fullscreen or closes the player. If Windows cannot decode a recording, RiftClips automatically retries in the bundled FFplay window. Use **Space** to pause, arrow keys to seek, **F** for fullscreen and **Q** to close. No system codec installation is needed for this player.
 - Use **Folder** to open files in Explorer and **Refresh** after moving files.
 - **Copy for Discord** creates an MP4 in a local Discord subfolder and puts the file on your clipboard. Paste it into a chat when you’re ready. Check the first audio track for voice chat before sharing. RiftClips never posts your clips.
+- **Discord watermark** adds a dark-backed label, outlined text or a transparent PNG to Discord copies only. Choose a corner, size and opacity or select **Off**. The default top left keeps the minimap clear. Keep the selected local PNG in place (up to 2048 × 2048 and 4 MiB). Replacing it changes future exports, including automatic copies.
 - In **Settings**, choose **Free**, **Nitro Classic** or **Nitro** for Discord copies. RiftClips tries lower resolutions if needed. Automatic preparation creates copies without changing your clipboard.
 
 ### Encoding and storage

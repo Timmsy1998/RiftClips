@@ -105,6 +105,117 @@ fn session_summary(ui: &mut Ui, session: &str, points: &str, recap: &mut String)
     );
 }
 
+fn watermark_controls(ui: &mut Ui, draft: &mut Settings, notice: &mut String) {
+    use config::{Corner, MarkStyle};
+    let mark = &mut draft.mark;
+    ui.horizontal_wrapped(|ui| {
+        ui.strong("Discord watermark");
+        for (style, label) in [
+            (MarkStyle::Off, "Off"),
+            (MarkStyle::Label, "Label"),
+            (MarkStyle::Outline, "Outline"),
+            (MarkStyle::Image, "Image"),
+        ] {
+            ui.selectable_value(&mut mark.style, style, label);
+        }
+    });
+    match mark.style {
+        MarkStyle::Off => return,
+        MarkStyle::Image => {
+            ui.horizontal_wrapped(|ui| {
+                if ui.button("Choose PNG...").clicked() {
+                    match native::browse(Some("*.png")) {
+                        Ok(Some(path)) => mark.image = path,
+                        Ok(None) => (),
+                        Err(_) => *notice = "Choose a local PNG file.".into(),
+                    }
+                }
+                if let Some(name) = mark.image.file_name() {
+                    ui.label(name.to_string_lossy());
+                }
+            });
+            muted(
+                ui,
+                "Keep the PNG in place. Transparency supported, up to 2048 × 2048 and 4 MiB.",
+            );
+        }
+        _ => {
+            ui.horizontal_wrapped(|ui| {
+                let name = ui.label("Text");
+                ui.add(
+                    TextEdit::singleline(&mut draft.watermark)
+                        .char_limit(32)
+                        .hint_text("Leave blank to hide"),
+                )
+                .labelled_by(name.id);
+            });
+            if draft.watermark.trim().is_empty() {
+                return;
+            }
+        }
+    }
+    ui.horizontal_wrapped(|ui| {
+        ui.label("Position");
+        for (corner, label) in [
+            (Corner::TopLeft, "Top left"),
+            (Corner::TopRight, "Top right"),
+            (Corner::BottomLeft, "Bottom left"),
+            (Corner::BottomRight, "Bottom right"),
+        ] {
+            ui.selectable_value(&mut mark.corner, corner, label);
+        }
+    });
+    ui.vertical(|ui| {
+        ui.add(
+            Slider::new(&mut mark.size, 50..=150)
+                .suffix("%")
+                .text("Size"),
+        );
+        ui.add(
+            Slider::new(&mut mark.opacity, 10..=100)
+                .suffix("%")
+                .text("Opacity"),
+        );
+    });
+}
+
+#[test]
+fn watermark_controls_fit_narrow_settings() {
+    let mut draft = Settings {
+        watermark: "Channel".into(),
+        ..Default::default()
+    };
+    for (width, scale) in [(360., 1.5), (560., 1.)] {
+        for style in [config::MarkStyle::Label, config::MarkStyle::Image] {
+            draft.mark.style = style;
+            let ctx = Context::default();
+            preferences::contrast(&ctx, scale > 1.);
+            let mut input = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width, 400.))),
+                ..Default::default()
+            };
+            input
+                .viewports
+                .get_mut(&ViewportId::ROOT)
+                .unwrap()
+                .native_pixels_per_point = Some(scale);
+            let output = ctx.run(input, |ctx| {
+                CentralPanel::default().show(ctx, |ui| {
+                    watermark_controls(ui, &mut draft, &mut String::new());
+                    assert!(
+                        ui.min_rect().width() <= width,
+                        "{width} {:?}",
+                        ui.min_rect()
+                    );
+                });
+            });
+            for label in ["Top left", "Bottom right", "Size", "Opacity"] {
+                assert!(output.shapes.iter().any(|shape| matches!(&shape.shape,Shape::Text(t) if t.galley.text()==label && t.visual_bounding_rect().right()<=width)), "{label}");
+            }
+        }
+    }
+}
+
 #[test]
 fn session_text_stays_above_library_controls() {
     let ctx = Context::default();
@@ -1368,15 +1479,8 @@ impl App {
                 "Exports include the first audio track, which may contain voice chat.",
             );
         }
-        ui.horizontal_wrapped(|ui| {
-            let name = ui.label("Discord watermark");
-            ui.add(
-                TextEdit::singleline(&mut self.draft.watermark)
-                    .char_limit(32)
-                    .hint_text("Optional channel name"),
-            )
-            .labelled_by(name.id);
-        });
+        ui.add_space(8.);
+        watermark_controls(ui, &mut self.draft, &mut self.notice);
         if let Err(e) = self.draft.brand() {
             ui.colored_label(ui.visuals().error_fg_color, e.to_string());
         }

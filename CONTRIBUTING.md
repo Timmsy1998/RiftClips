@@ -75,6 +75,10 @@ Keep network and media work off the UI thread. Send commands through Task or Wor
 
 **Artwork** — edit assets/mark.svg using filled paths in the existing 64-unit view box. Run `powershell -NoProfile -File scripts/art.ps1` to rebuild the PNG, multi-size ICO and NSIS bitmap.
 
+## GPU compatibility
+
+After running `./scripts/ffmpeg.ps1`, run `./scripts/gpu-matrix.ps1 | Format-Table`. Pass `-Encoder nvenc` or `-Encoder amf` for one vendor. Each row tests a short synthetic H.264 encode and software decode at a supported resolution and frame rate. A missing vendor normally reports False. Record the GPU, driver and failing rows. Verify sustained capture, HDR and frame pacing separately in a practice game.
+
 ## Test layers
 
 - `cargo test --release --locked` runs deterministic cases including loopback WebSocket simulations.

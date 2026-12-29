@@ -55,7 +55,7 @@ pub enum Work {
 pub enum Update {
     Notice(String),
     State(String, bool),
-    Session(String),
+    Session { totals: String, recap: String },
     Points(String),
     Library(Vec<media::Clip>),
     ScanFailed(String),
@@ -591,8 +591,18 @@ fn capture(
     let mut tracker = Tracker::default();
     let mut session = crate::events::Session::default();
     let mut finish = |tracker: &mut Tracker, s: &Settings| {
-        if let Some(label) = tracker.summary.and_then(|game| session.add(game)) {
-            let _ = ui.send(Update::Session(label));
+        if let Some(game) = tracker.summary
+            && let Some(totals) = session.add(game)
+        {
+            let group = tracker.folder().replace('/', "-");
+            let details = crate::catalog::Details::parse(&group, "");
+            let recap = format!(
+                "{}    {}    {}",
+                details.match_name,
+                details.queue,
+                game.label()
+            );
+            let _ = ui.send(Update::Session { totals, recap });
         }
         if let Some(summary) = tracker.summary.take()
             && work

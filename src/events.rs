@@ -403,6 +403,68 @@ pub fn test_folder(
     match_folder(&Zoned::now(), game_time(v)?, &player(v)?.0, v, s, lookup)
 }
 
+// Merge only overlapping, still buffered player combat. Never shorten either clip.
+fn merge_fight(previous: &mut Job, next: &Job, capacity: u64) -> bool {
+    let combat = |k| matches!(k, 0..=6 | 9 | 10);
+    if !combat(previous.kind)
+        || !combat(next.kind)
+        || previous.folder != next.folder
+        || next.at > previous.due
+        || next.at.duration_since(previous.at) > Duration::from_secs(12)
+    {
+        return false;
+    }
+    let end = previous.due.max(next.due);
+    let extend = |job: &Job| {
+        job.length
+            + end
+                .duration_since(job.due)
+                .as_nanos()
+                .div_ceil(1_000_000_000) as u64
+    };
+    let length = extend(previous).max(extend(next));
+    if length > capacity {
+        return false;
+    }
+    let score = |k| match k {
+        1..=4 => 10 + k,
+        9 | 10 => 5,
+        0 => 4,
+        5 => 2,
+        _ => 1,
+    };
+    if score(next.kind) > score(previous.kind) {
+        previous.title.clone_from(&next.title);
+        previous.kind = next.kind;
+    }
+    previous.length = length;
+    previous.due = end;
+    previous.at = next.at;
+    true
+}
+
+#[test]
+fn fight_windows_preserve_both_edges_and_respect_buffer() {
+    let mut first = Job::test(None, "game");
+    first.kind = 0;
+    first.length = 30;
+    first.due = first.at + Duration::from_secs(10);
+    let mut next = Job::test(None, "game");
+    next.folder.clone_from(&first.folder);
+    next.kind = 5;
+    next.length = 25;
+    next.at = first.at + Duration::from_millis(6500);
+    next.due = next.at + Duration::from_secs(5);
+    assert!(!merge_fight(&mut first, &next, 31));
+    assert!(merge_fight(&mut first, &next, 32));
+    assert_eq!(first.length, 32);
+    next.kind = 7;
+    assert!(!merge_fight(&mut first, &next, 90));
+    next.kind = 0;
+    next.at += Duration::from_secs(14);
+    assert!(!merge_fight(&mut first, &next, 90));
+}
+
 impl Tracker {
     pub fn window(&mut self, label: &str) -> String {
         if self.folder.is_empty() {
@@ -539,7 +601,7 @@ impl Tracker {
                 }
             }
             if self.pending.len() < 64 {
-                self.pending.push(Job {
+                let next = Job {
                     folder: self.folder.clone(),
                     title: format!("{} - {champ} - {label}", stamp.strftime("%H-%M-%S")),
                     length: rule.before + rule.after,
@@ -547,7 +609,22 @@ impl Tracker {
                     events: vec![],
                     at: now,
                     kind,
-                });
+                };
+                let capacity = s
+                    .rules
+                    .values()
+                    .filter(|r| r.enabled)
+                    .map(|r| r.before + r.after)
+                    .max()
+                    .unwrap_or_default();
+                if !self
+                    .pending
+                    .iter_mut()
+                    .rev()
+                    .any(|job| merge_fight(job, &next, capacity))
+                {
+                    self.pending.push(next);
+                }
             }
         }
         Some(champ)

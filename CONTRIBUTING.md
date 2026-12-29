@@ -1,38 +1,43 @@
 # Contributing
 
+If you use an AI coding tool, have it read [AGENTS.md](AGENTS.md) before editing. The guide covers recording performance, safe Git operations and PR evidence.
+
 Use 64-bit Windows, Git for Windows, Visual Studio Build Tools with Desktop development with C++ and the Windows SDK, and stable Rust MSVC with rustfmt and Clippy. Run `./scripts/ffmpeg.ps1` before media tests to extract the pinned FFmpeg and FFplay binaries and add them to PATH for this session.
 
 ## Work on a change
 
-Start from the active version branch (currently `v1.5.0`). Feature and fix PRs target that branch. Only a version branch can enter `master`. Review the scripts in .githooks before enabling them once per clone. Preserve any existing company hook policy.
+Start from the active version branch (currently `v1.6.0`). Feature and fix PRs target that branch. Only a version branch can enter `master`. Review the scripts in .githooks before enabling them once per clone. Preserve any existing company hook policy.
 
 ```powershell
 git fetch origin
-git switch --detach origin/v1.5.0
+git switch --detach origin/v1.6.0
 git config --local core.hooksPath .githooks
 git switch -c feat/assist-window
 ./dev.cmd
 ```
 
-Debug builds use a separate profile but share the default video library. When testing capture, quit the installed app, use a separate library folder and verify a test clip in each supported mode on available hardware. Check CPU, GPU video encode and memory in Task Manager during a game and after leaving it. Record the GPU model and FFmpeg version with results.
+New debug profiles use a separate video library. Existing profiles retain their saved paths. When testing capture, quit the installed app, use a separate library folder and verify a test clip in each supported mode on available hardware. Check CPU, GPU video encode and memory in Task Manager during a game and after leaving it. Record the GPU model and FFmpeg version with results.
 
 ### Updating champion art and queues
 
 Run `./scripts/portraits.ps1 -Patch 16.24.1` with the desired Data Dragon version. Check the generated roster and all six sprite sheets together, review any layout changes in `src/catalog.rs` and run the catalog tests. Update queue labels against [Riot's queue list](https://static.developer.riotgames.com/docs/lol/queues.json). Keep unknown modes distinguishable from ranked queues.
 
+### Before opening a pull request
+
 Use short-lived branches such as feat/assist-window, fix/obs-reconnect or docs/setup. Keep one purpose per pull request. Commit Cargo.lock with dependency changes and review new packages, licences and build scripts.
 
 ```powershell
 cargo install cargo-audit --locked --version 0.23.0
+./scripts/ffmpeg.ps1
 cargo fmt --all
 ./scripts/check.ps1
 git diff --check
 git status --short
 ```
 
-Stage explicit paths and review `git diff --cached`. Use a Conventional Commit subject like `fix(obs): handle a restarted replay buffer`. Use the same format for the PR title. Push your topic branch with `git push -u origin HEAD` and open a PR with `v1.5.0` as the base. Include test evidence, sanitised screenshots for UI changes and migration notes for storage changes. Use a merge commit.
+Stage explicit paths and review `git diff --cached`. Use a Conventional Commit subject like `fix(obs): handle a restarted replay buffer`. Use the same format for the PR title. Push your topic branch with `git push -u origin HEAD` and open a PR with `v1.6.0` as the base. Include test evidence, sanitised screenshots for UI changes and migration notes for storage changes. Use a merge commit.
 
-Keep topic history linear. The required **version-source** check normally rejects new merge commits and accepts merges inherited from the target branch. The only exception is the same-repository `fix/reconcile-v1.5.0` PR into `v1.5.0` to reconcile the v1.4.1 release. It must merge the current `master` directly at the fork point without changing files in either the resolution or the tested PR merge. GitHub blocks force pushes. If your topic needs an update, start a fresh branch from the version tip and cherry-pick your commits.
+Keep topic history linear. The required **version-source** check normally rejects new merge commits and accepts merges inherited from the target branch. GitHub blocks force pushes. If your topic needs an update, start a fresh branch from the version tip and cherry-pick your commits.
 
 Hooks check whitespace, common private file names, formatting and commit subjects. Pre-push blocks writes to master/main and runs Clippy and fast tests. Hooks are local guardrails. CI runs the full checks and builds an installer. See [repository rules](RELEASING.md).
 
@@ -56,7 +61,12 @@ Current debug builds share one development profile across branches, with separat
 | rank, overlay | Rank selection, visible-player averages and embedded OBS browser source |
 | events | Player identity, event classification, deduplication and timed jobs |
 | obs | OBS v5 authentication, requests and output events |
+| replay, audio | Lightweight capture, replay buffering, process audio and mixing |
+| banners, tft | Local OCR and TFT match results |
 | media | Library scan, FFmpeg, safe output naming and Explorer |
+| media/highlights, media/annotation, media/removal | Reel assembly, annotations and library deletion |
+| catalog | Champion artwork and queue labels |
+| development, updater | Local branch preview and release checks |
 | config | Validated settings, atomic writes and Credential Manager |
 
 Keep network and media work off the UI thread. Send commands through Task or Work and return Update messages. Capture polls about every 750 ms. After a trigger the tracker waits for the after-window before requesting a replay. The media worker trims the tail of that replay. After 15 seconds without game data and once pending jobs finish, capture releases its buffer.
@@ -67,8 +77,12 @@ Keep network and media work off the UI thread. Send commands through Task or Wor
 
 **Artwork** — edit assets/mark.svg using filled paths in the existing 64-unit view box. Run `powershell -NoProfile -File scripts/art.ps1` to rebuild the PNG, multi-size ICO and NSIS bitmap.
 
+## GPU compatibility
+
+After running `./scripts/ffmpeg.ps1`, run `./scripts/gpu-matrix.ps1 | Format-Table`. Pass `-Encoder nvenc` or `-Encoder amf` for one vendor. Each row tests a short synthetic H.264 encode and software decode at a supported resolution and frame rate. A missing vendor normally reports False. Record the GPU, driver and failing rows. Verify sustained capture, HDR and frame pacing separately in a practice game.
+
 ## Test layers
 
 - `cargo test --release --locked` runs deterministic cases including loopback WebSocket simulations.
-- `./scripts/check.ps1` adds formatting, strict Clippy, a synthetic FFmpeg round trip and RustSec audit. Audit needs network access. Treat warnings as review items.
+- `./scripts/check.ps1` adds formatting, strict Clippy, media integration tests, banner recognition and RustSec audit. Install English OCR in Windows and run `./scripts/ffmpeg.ps1` in the same PowerShell session first. Audit needs network access. Treat warnings as review items.
 - Follow the [release checklist](RELEASING.md) for changes affecting OBS, League, installation or tray behaviour. Never commit real client payloads or recordings.

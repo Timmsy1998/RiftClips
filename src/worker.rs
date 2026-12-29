@@ -14,6 +14,31 @@ use std::{
     time::{Duration, Instant},
 };
 
+fn diagnostic_report(s: &Settings) -> serde_json::Value {
+    serde_json::json!({
+    "schema":1,"version":env!("CARGO_PKG_VERSION"),"engine":s.engine,
+    "resolution":s.resolution,"fps":s.frame_rate.fps(),"quality":s.quality,
+    "audio_inputs":s.audio_sources.len(),"full_match":s.full_match,
+    "library_available":s.library.is_dir(),"ffmpeg_available":s.ffmpeg_executable().is_ok()
+    })
+}
+#[test]
+fn diagnostics_exclude_private_fields() {
+    let mut s = Settings {
+        library: "private-user".into(),
+        ffmpeg: "private-file.exe".into(),
+        obs: "private-token".into(),
+        ..Default::default()
+    };
+    s.rules.insert(
+        "private-event".into(),
+        s.rules.values().next().unwrap().clone(),
+    );
+    let report = diagnostic_report(&s);
+    assert_eq!(report.as_object().unwrap().len(), 10);
+    assert!(!report.to_string().contains("private"));
+}
+
 pub enum Task {
     Configure(Box<Settings>),
     Retry,
@@ -30,8 +55,10 @@ pub enum Source {
 pub enum Work {
     Summary(PathBuf, String, crate::events::Summary),
     Trim(Source, Job, Settings),
+    Convert(PathBuf, Settings, media::Conversion),
     Export(PathBuf, Settings),
     Waveform(PathBuf, Settings, usize, f64, mpsc::Sender<Option<Vec<u8>>>),
+    Recover(Settings),
     Probe(PathBuf, Settings, mpsc::Sender<Option<usize>>),
     Reel(
         PathBuf,
@@ -47,44 +74,91 @@ pub enum Work {
         title: String,
         settings: Settings,
     },
+    Benchmark(Settings, mpsc::Sender<String>),
+    Diagnostics(Settings),
     Favourite(PathBuf, PathBuf, PathBuf, String),
     Cleanup(PathBuf, Vec<media::Removal>),
     Remove(media::Removal),
     Scan(PathBuf),
+    Refresh(PathBuf, Option<(PathBuf, u32, bool)>),
 }
 pub enum Update {
     Notice(String),
     State(String, bool),
-    Session(String),
+    Session { totals: String, recap: String },
     Points(String),
     Library(Vec<media::Clip>),
     ScanFailed(String),
+    Exported,
     Rank(String),
     Overlay(bool),
 }
+mod exports;
 pub struct Workers {
+    pub pending: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     pub tx: SyncSender<Task>,
     pub media: SyncSender<Work>,
+    pub editor: SyncSender<Work>,
     pub rx: Receiver<Update>,
     handles: Vec<thread::JoinHandle<()>>,
+    stop_recaps: mpsc::Sender<()>,
 }
 impl Workers {
     pub fn start(settings: Settings) -> Self {
         let (tx, rx) = mpsc::sync_channel(8);
         let (media, jobs) = mpsc::sync_channel(32);
         let (updates, inbox) = mpsc::channel();
-        let mut handles = vec![];
-        let ui = updates.clone();
+        let (exports, encoder) = exports::start(updates.clone());
+        let pending = exports.pending.clone();
+        let mut handles = vec![encoder];
+        let (output, saves) = mpsc::sync_channel(8);
+        let (editor, edits) = mpsc::sync_channel(8);
+        // Only the library lane publishes snapshots or performs retention cleanup.
+        // Join in reverse producer order so every accepted recording can drain.
+        for (jobs, library) in [
+            (jobs, None),
+            (edits, Some(media.clone())),
+            (saves, Some(media.clone())),
+        ] {
+            let exports = exports.clone();
+            let ui = updates.clone();
+            handles.push(thread::spawn(move || {
+                while let Ok(job) = jobs.recv() {
+                    let result = process(job, &ui, &exports, library.as_ref());
+                    if let Err(e) = result {
+                        let _ = ui.send(Update::Notice(e.to_string()));
+                    }
+                }
+            }));
+        }
+        let (rank_tx, rank_rx) = mpsc::sync_channel(8);
+        let (stop_recaps, stop) = mpsc::channel();
+        let recap_ui = updates.clone();
+        let refresh = media.clone();
         handles.push(thread::spawn(move || {
-            while let Ok(job) = jobs.recv() {
-                let result = process(job, &ui);
-                if let Err(e) = result {
-                    let _ = ui.send(Update::Notice(e.to_string()));
+            loop {
+                let result = Settings::load().and_then(|s| {
+                    if media::recaps::generate(&s, jiff::Zoned::now().date())? {
+                        let _ = recap_ui.send(Update::Notice(
+                            "Gameplay recap saved in Compilations".into(),
+                        ));
+                        let _ = refresh.try_send(Work::Scan(s.library));
+                    }
+                    Ok::<_, anyhow::Error>(())
+                });
+                if result.is_err() {
+                    let _ = recap_ui.send(Update::Notice(
+                        "Could not check or save gameplay recap. Retrying in an hour.".into(),
+                    ));
+                }
+                if !matches!(
+                    stop.recv_timeout(Duration::from_secs(3600)),
+                    Err(mpsc::RecvTimeoutError::Timeout)
+                ) {
+                    break;
                 }
             }
         }));
-        let output = media.clone();
-        let (rank_tx, rank_rx) = mpsc::sync_channel(8);
         let rank_ui = updates.clone();
         handles.push(thread::spawn(move || rank_loop(rank_rx, rank_ui)));
         handles.push(thread::spawn(move || {
@@ -95,13 +169,18 @@ impl Workers {
         Self {
             tx,
             media,
+            editor,
+            pending,
             rx: inbox,
+            stop_recaps,
             handles,
         }
     }
     pub fn shutdown(self) {
+        drop(self.stop_recaps);
         let _ = self.tx.send(Task::Quit);
         drop(self.media);
+        drop(self.editor);
         for handle in self.handles.into_iter().rev() {
             if handle.join().is_err() {
                 eprintln!("Worker failed")
@@ -129,9 +208,38 @@ fn cleanup(items: Vec<media::Removal>, ui: &Ui) {
     };
     let _ = ui.send(Update::Notice(msg));
 }
-fn process(job: Work, ui: &Ui) -> Result<()> {
+fn process(
+    job: Work,
+    ui: &Ui,
+    exports: &exports::Queue,
+    library: Option<&SyncSender<Work>>,
+) -> Result<()> {
     let mut saved = None;
     let root = match job {
+        Work::Benchmark(s, reply) => {
+            let result = crate::encoder::benchmark(&s)
+                .unwrap_or_else(|_| "Benchmark failed. Check the saved FFmpeg path.".into());
+            let _ = reply.send(result);
+            return Ok(());
+        }
+        Work::Diagnostics(s) => {
+            let dir = config::data().join("Diagnostics");
+            let save = || -> Result<PathBuf> {
+                std::fs::create_dir_all(&dir)?;
+                let mut file = tempfile::Builder::new()
+                    .prefix("riftclips-")
+                    .suffix(".json")
+                    .tempfile_in(dir)?;
+                serde_json::to_writer_pretty(&mut file, &diagnostic_report(&s))?;
+                file.as_file().sync_all()?;
+                Ok(file.keep()?.1)
+            };
+            let file = save().context("Cannot save diagnostic report")?;
+            media::open_folder(&file)
+                .context("Report saved in Diagnostics. Cannot open folder.")?;
+            let _ = ui.send(Update::Notice("Diagnostic report saved locally".into()));
+            return Ok(());
+        }
         Work::Favourite(root, file, path, old) => {
             media::annotation::toggle(&file, &path, &old)
                 .context("Cannot update favourite. Refresh the library.")?;
@@ -149,9 +257,19 @@ fn process(job: Work, ui: &Ui) -> Result<()> {
             root
         }
         Work::Scan(root) => root,
+        Work::Refresh(root, item) => {
+            saved = item;
+            root
+        }
         Work::Waveform(file, s, track, start, reply) => {
             let _ = reply.send(media::waveform(&s, &file, track, start).ok());
             return Ok(());
+        }
+        Work::Recover(s) => {
+            let report = media::recovery::recover(&s)
+                .context("Cannot scan the library for interrupted recordings")?;
+            let _ = ui.send(Update::Notice(report));
+            s.library
         }
         Work::Probe(file, s, reply) => {
             let _ = reply.send(media::tracks(&s, &file).ok());
@@ -220,27 +338,27 @@ fn process(job: Work, ui: &Ui) -> Result<()> {
             };
             let _ = ui.send(Update::Notice(msg));
             if s.auto_export
-                && let Err(e) = media::export(&s, &clip)
+                && let Err(e) = exports.push(clip.clone(), s.clone(), false)
             {
                 let _ = ui.send(Update::Notice(e.to_string()));
             }
             saved = Some((clip, s.limit_gb, s.auto_clean));
             s.library
         }
+        Work::Convert(src, s, mode) => {
+            exports.convert(src, s, mode)?;
+            return Ok(());
+        }
         Work::Export(src, s) => {
-            let path = media::export(&s, &src)?;
-            let result = arboard::Clipboard::new().and_then(|mut c| c.set().file_list(&[path]));
-            let _ = ui.send(Update::Notice(
-                if result.is_ok() {
-                    "MP4 copied. Paste in Discord."
-                } else {
-                    "MP4 saved. Clipboard unavailable."
-                }
-                .into(),
-            ));
-            s.library
+            exports.push(src, s, true)?;
+            return Ok(());
         }
     };
+    if let Some(tx) = library {
+        return tx
+            .send(Work::Refresh(root, saved))
+            .map_err(|_| anyhow::anyhow!("Library worker unavailable"));
+    }
     if let Some((path, limit, enabled)) = saved {
         if media::annotation::register(&path).is_err() {
             let _ = ui.send(Update::Notice(
@@ -264,6 +382,23 @@ fn process(job: Work, ui: &Ui) -> Result<()> {
         Ok(clips) => Update::Library(clips),
         Err(err) => Update::ScanFailed(format!("Library scan failed. {err}")),
     });
+    Ok(())
+}
+
+#[test]
+fn producer_forwards_refresh_without_scanning() -> Result<()> {
+    let (ui, updates) = mpsc::channel();
+    let (queue, handle) = exports::start(ui.clone());
+    let (library, rx) = mpsc::sync_channel(1);
+    let dir = tempfile::tempdir()?;
+    process(Work::Scan(dir.path().into()), &ui, &queue, Some(&library))?;
+    assert!(updates.try_recv().is_err());
+    let refresh = rx.try_recv()?;
+    assert!(matches!(refresh, Work::Refresh(_, None)));
+    process(refresh, &ui, &queue, None)?;
+    assert!(matches!(updates.try_recv()?, Update::Library(_)));
+    drop(queue);
+    handle.join().unwrap();
     Ok(())
 }
 
@@ -580,6 +715,43 @@ fn recovery_backs_off_and_announces_once() {
     assert_eq!(r.failures, 0);
 }
 
+fn resolve_game(
+    game: crate::banners::Game,
+    stats: impl FnOnce() -> Option<serde_json::Value>,
+) -> Option<crate::banners::Game> {
+    use crate::banners::Game;
+    if game != Game::League {
+        return Some(game);
+    }
+    let data = stats()?;
+    match data["gameMode"].as_str()?.trim() {
+        "" => None,
+        "TFT" => Some(Game::Tft),
+        _ => Some(Game::League),
+    }
+}
+
+#[test]
+fn auto_detection_resolves_shared_window_and_respects_settings() {
+    use crate::banners::Game::*;
+    assert!(resolve_game(League, || None).is_none());
+    assert!(resolve_game(League, || Some(serde_json::json!({"gameMode":"TFT"}))) == Some(Tft));
+    assert!(
+        resolve_game(League, || Some(serde_json::json!({"gameMode":"CLASSIC"}))) == Some(League)
+    );
+    assert!(resolve_game(Siege, || panic!("unexpected Riot lookup")) == Some(Siege));
+    let mut s = Settings {
+        engine: Engine::Lightweight,
+        game: Siege,
+        ..Settings::default()
+    };
+    assert!(!s.detecting() && !s.capture_enabled());
+    s.auto_detect = true;
+    assert!(s.detecting() && s.capture_enabled() && !s.events_enabled());
+    s.engine = Engine::Obs;
+    assert!(!s.detecting());
+}
+
 fn capture(
     mut s: Settings,
     rx: Receiver<Task>,
@@ -591,8 +763,18 @@ fn capture(
     let mut tracker = Tracker::default();
     let mut session = crate::events::Session::default();
     let mut finish = |tracker: &mut Tracker, s: &Settings| {
-        if let Some(label) = tracker.summary.and_then(|game| session.add(game)) {
-            let _ = ui.send(Update::Session(label));
+        if let Some(game) = tracker.summary
+            && let Some(totals) = session.add(game)
+        {
+            let group = tracker.folder().replace('/', "-");
+            let details = crate::catalog::Details::parse(&group, "");
+            let recap = format!(
+                "{}    {}    {}",
+                details.match_name,
+                details.queue,
+                game.label()
+            );
+            let _ = ui.send(Update::Session { totals, recap });
         }
         if let Some(summary) = tracker.summary.take()
             && work
@@ -614,6 +796,7 @@ fn capture(
     let mut recovery = Recovery::default();
     let mut ready = false;
     let mut checked = Instant::now();
+    let mut feed_missing = false;
     let mut last_seen: Option<Instant> = None;
     let mut launched = false;
     let mut test = None;
@@ -688,6 +871,39 @@ fn capture(
                 "Media queue full. TFT highlight could not be saved.".into(),
             ));
         }
+        if test.as_ref().is_some_and(|t| now >= t.deadline) {
+            test = None;
+            let _ = ui.send(Update::Notice(
+                "Test timed out. Check capture settings.".into(),
+            ));
+        }
+        // Keep the runtime choice through post-roll, recovery and the usual
+        // disconnect grace period. Never overwrite the saved manual choice.
+        if s.detecting() && last_seen.is_none() && recorder.is_none() && tracker.pending.is_empty()
+        {
+            let enabled = s.capture_enabled() || test.is_some();
+            let game = enabled
+                .then(crate::audio::detect_game)
+                .flatten()
+                .and_then(|g| resolve_game(g, || league::game_stats(&http).ok()));
+            let Some(game) = game else {
+                let waiting = if enabled {
+                    "Waiting for one supported game and its mode"
+                } else {
+                    "No events selected"
+                };
+                if previous != waiting {
+                    previous = waiting.to_owned();
+                    let _ = ui.send(Update::State(previous.clone(), false));
+                }
+                continue;
+            };
+            if s.game != game {
+                s.game = game;
+                recovery = Recovery::default();
+                badge = configure_rank(&s, &rank)?;
+            }
+        }
         let other = s.other_game();
         let live = if other {
             None
@@ -702,6 +918,14 @@ fn capture(
             live.as_ref()
                 .and_then(|v| tracker.update(v, &s, now, || league::queue(&http, &s).ok()))
         };
+        if !other && last_seen.is_some() && feed_missing != champ.is_none() {
+            feed_missing = champ.is_none();
+            let _=ui.send(Update::Notice(if feed_missing {
+                "League data interrupted. Retrying for 15 seconds. Check the client version if this persists."
+            }else{"League data restored."}.into()));
+        } else if other || last_seen.is_none() {
+            feed_missing = false;
+        }
         if champ.is_none()
             && let Some(request) = &mut test
             && request.folder.is_none()
@@ -716,14 +940,9 @@ fn capture(
                 request.folder = Some(tracker.folder().to_owned());
             }
         }
-        if test.as_ref().is_some_and(|t| now >= t.deadline) {
-            test = None;
-            let _ = ui.send(Update::Notice(
-                "Test timed out. Check capture settings.".into(),
-            ));
-        }
         let playing = last_seen.is_some_and(|t| now.duration_since(t) < Duration::from_secs(15));
         if !playing && test.is_none() && tracker.pending.is_empty() {
+            last_seen = None;
             finish(&mut tracker, &s);
             tracker = Tracker::default();
         }
@@ -862,6 +1081,8 @@ fn capture(
             launched = false;
             if tracker.tft.other_mode() {
                 "Waiting for TFT. A different League mode is running.".into()
+            } else if s.detecting() && !s.events_enabled() && !s.record_match() {
+                format!("{} detected / Capture disabled", s.game.label())
             } else if other && (s.events_enabled() || s.record_match()) {
                 format!("Waiting for {}", s.game.label())
             } else if s.events_enabled() || s.record_match() {

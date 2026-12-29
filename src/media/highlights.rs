@@ -17,6 +17,7 @@ fn weight(kind: usize) -> u32 {
         Some("Quadra kill" | "Clutch" | "Dragon steal") => 75,
         Some("Triple kill" | "Flawless") => 55,
         Some("Double kill" | "Shutdown" | "First blood") => 35,
+        Some("Fight" | "Comeback" | "Close escape") => 25,
         Some("Death" | "Assist") => 5,
         Some("Kill") => 15,
         Some(_) => 10,
@@ -33,13 +34,15 @@ pub fn moments(events: &[(f64, usize)], duration: f64) -> Vec<Moment> {
         }
         let start = (at - 8.).max(0.);
         let end = (at + 5.).min(duration);
-        let hit = matches!(kind, 0..=6 | 9 | 10 | 18..=20);
+        let fight = crate::events::marker_label(kind) == Some("Fight");
+        let hit = fight || matches!(kind, 0..=6 | 9 | 10 | 18..=20);
         // Keep neighbouring plays together, but bound a prolonged fight.
         if let Some(m) = result.last_mut()
             && start <= m.end
             && end - m.start <= 35.
         {
             m.end = end;
+            m.fight |= fight;
             m.score += weight(kind);
             if weight(kind) > weight(m.peak) {
                 m.peak = kind;
@@ -61,7 +64,7 @@ pub fn moments(events: &[(f64, usize)], duration: f64) -> Vec<Moment> {
                 end,
                 score: weight(kind),
                 peak: kind,
-                fight: false,
+                fight,
             });
         }
     }

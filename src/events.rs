@@ -7,7 +7,12 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub const EVENTS: [&str; 16] = [
+mod escape;
+
+const FIGHT: usize = 16;
+const COMEBACK: usize = 17;
+const ESCAPE: usize = 18;
+pub const EVENTS: [&str; 19] = [
     "Kill",
     "Double kill",
     "Triple kill",
@@ -24,8 +29,20 @@ pub const EVENTS: [&str; 16] = [
     "Herald kill",
     "Turret kill",
     "Inhibitor kill",
+    "Fight",
+    "Comeback",
+    "Close escape",
 ];
-// Marker IDs are persisted. Keep League rule IDs stable and append banner IDs separately.
+// Existing recordings store League markers 0..16 and game banners 16..30.
+const BANNER_START: usize = 16;
+const EXTRA_START: usize = 30;
+fn marker_id(rule: usize) -> usize {
+    if rule < BANNER_START {
+        rule
+    } else {
+        EXTRA_START + (rule - BANNER_START)
+    }
+}
 const BANNERS: &[&str] = &[
     "Augment selection",
     "Portal selection",
@@ -43,10 +60,12 @@ const BANNERS: &[&str] = &[
     "TFT match end",
 ];
 pub fn marker_label(kind: usize) -> Option<&'static str> {
-    if kind < EVENTS.len() {
-        return Some(EVENTS[kind]);
+    match kind {
+        0..BANNER_START => EVENTS.get(kind),
+        BANNER_START..EXTRA_START => BANNERS.get(kind - BANNER_START),
+        _ => EVENTS.get(kind - EXTRA_START + BANNER_START),
     }
-    BANNERS.get(kind - EVENTS.len()).copied()
+    .copied()
 }
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
@@ -75,6 +94,9 @@ pub fn defaults() -> BTreeMap<String, Rule> {
             (25, 10),
             (20, 10),
             (20, 10),
+            (25, 10),
+            (30, 10),
+            (20, 5),
         ])
         .enumerate()
         .map(|(index, (name, (before, after)))| {
@@ -133,6 +155,62 @@ fn player(v: &Value) -> Option<(String, HashSet<String>)> {
     }
     None
 }
+fn unique_player<'a>(v: &'a Value, ids: &HashSet<String>) -> Option<&'a Value> {
+    let mut players = v["allPlayers"]
+        .as_array()?
+        .iter()
+        .filter(|p| !aliases(p).is_disjoint(ids));
+    let player = players.next()?;
+    players.next().is_none().then_some(player)
+}
+
+// Use the score before this play, even when several kills arrive in one poll.
+fn kill_deficit(v: &Value, ids: &HashSet<String>, history: &[Value]) -> Option<i64> {
+    let me = unique_player(v, ids)?;
+    let team = me["team"].as_str()?;
+    let mut sides = BTreeMap::new();
+    let mut opponents = false;
+    for p in v["allPlayers"].as_array()? {
+        if !matches!(p["team"].as_str()?, "ORDER" | "CHAOS") {
+            return None;
+        }
+        let ally = p["team"] == team;
+        opponents |= !ally;
+        for alias in aliases(p) {
+            sides
+                .entry(alias)
+                .and_modify(|side| *side = 0)
+                .or_insert(if ally { -1 } else { 1 });
+        }
+    }
+    opponents.then(|| {
+        history
+            .iter()
+            .filter(|e| e["EventName"] == "ChampionKill")
+            .filter_map(|e| sides.get(&name(&e["KillerName"])))
+            .sum()
+    })
+}
+
+fn allied_objective(v: &Value, e: &Value, ids: &HashSet<String>) -> Option<usize> {
+    let kind = match e["EventName"].as_str()? {
+        "DragonKill" => 11,
+        "BaronKill" => 12,
+        "HeraldKill" => 13,
+        "TurretKilled" => 14,
+        "InhibKilled" => 15,
+        _ => return None,
+    };
+    let killer = name(&e["KillerName"]);
+    if killer.is_empty() || ids.contains(&killer) {
+        return None;
+    }
+    let me = unique_player(v, ids)?;
+    let ally = unique_player(v, &HashSet::from([killer]))?;
+    let team = me["team"].as_str()?;
+    (matches!(team, "ORDER" | "CHAOS") && ally["team"] == team && ally != me).then_some(kind)
+}
+
 fn classify(e: &Value, ids: &HashSet<String>) -> Option<usize> {
     let mine = ids.contains(&name(&e["KillerName"]));
     match e["EventName"].as_str()? {
@@ -173,18 +251,32 @@ fn classify(e: &Value, ids: &HashSet<String>) -> Option<usize> {
 }
 
 // Live Client Data doesn't expose gold bounties. Detect a broken killing spree.
-fn shutdown(history: &[Value], victim: &Value) -> bool {
-    let victim = name(victim);
-    !victim.is_empty()
-        && history
-            .iter()
-            .rev()
-            .filter(|e| e["EventName"] == "ChampionKill")
-            .take_while(|e| name(&e["VictimName"]) != victim)
-            .filter(|e| name(&e["KillerName"]) == victim)
-            .take(3)
-            .count()
-            == 3
+fn shutdown(history: &[Value], victim: &Value, v: &Value) -> bool {
+    let Some(enemy) = unique_player(v, &HashSet::from([name(victim)])) else {
+        return false;
+    };
+    let names = aliases(enemy);
+    let mut unique = names.clone();
+    for other in v["allPlayers"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|p| *p != enemy)
+    {
+        for alias in aliases(other) {
+            unique.remove(&alias);
+        }
+    }
+    // An ambiguous death may have ended the streak. Never credit an ambiguous kill.
+    history
+        .iter()
+        .rev()
+        .filter(|e| e["EventName"] == "ChampionKill")
+        .take_while(|e| !names.contains(&name(&e["VictimName"])))
+        .filter(|e| unique.contains(&name(&e["KillerName"])))
+        .take(3)
+        .count()
+        == 3
 }
 
 pub const TEST_SECONDS: u64 = 8;
@@ -219,6 +311,9 @@ pub struct Tracker {
     pub markers: Vec<(Instant, usize)>,
     recent: Vec<(Instant, usize)>,
     last: Option<u64>,
+    last_combat: Option<(f64, String)>,
+    rally: Option<(f64, i64)>,
+    escape: escape::Escape,
     game: f64,
     folder: String,
     pub pending: Vec<Job>,
@@ -230,6 +325,7 @@ pub struct Summary {
     kills: u16,
     deaths: u16,
     assists: u16,
+    cs: Option<u16>,
     seconds: u32,
     win: Option<bool>,
 }
@@ -272,6 +368,7 @@ fn session_counts_only_finished_games() {
         kills: 1,
         deaths: 2,
         assists: 3,
+        cs: None,
         seconds: 90,
     };
     assert!(session.add(sample).is_none());
@@ -281,6 +378,9 @@ fn session_counts_only_finished_games() {
     assert_eq!(session.add(sample).unwrap(), "1W 1L   2/4/6 K/D/A   3m");
 }
 impl Summary {
+    pub fn outcome(self) -> Option<bool> {
+        self.win
+    }
     fn sample(v: &Value, ids: &HashSet<String>, game: f64, events: &[Value]) -> Option<Self> {
         let mut players = v["allPlayers"]
             .as_array()?
@@ -301,6 +401,7 @@ impl Summary {
             kills: stat("kills")?,
             deaths: stat("deaths")?,
             assists: stat("assists")?,
+            cs: stat("creepScore"),
             seconds: game as u32,
             win,
         })
@@ -311,8 +412,12 @@ impl Summary {
             Some(false) => "Defeat",
             None => "Last seen",
         };
+        let cs = self
+            .cs
+            .map(|n| format!("    ·    {n} CS"))
+            .unwrap_or_default();
         format!(
-            "{result}   {}:{:02}    ·    {}/{}/{} K/D/A",
+            "{result}   {}:{:02}    ·    {}/{}/{} K/D/A{cs}",
             self.seconds / 60,
             self.seconds % 60,
             self.kills,
@@ -348,6 +453,17 @@ fn match_summary_uses_only_own_scores_and_known_results() {
     let end = serde_json::json!({"EventName":"GameEnd","Result":"Win"});
     let sample = Summary::sample(&v, &ids, 749., &[end]).unwrap();
     assert_eq!(sample.label(), "Victory   12:29    ·    7/2/3 K/D/A");
+    let legacy: Summary =
+        serde_json::from_str(r#"{"kills":7,"deaths":2,"assists":3,"seconds":749,"win":true}"#)
+            .unwrap();
+    assert_eq!(legacy.label(), sample.label());
+    let mut scored = v.clone();
+    for cs in [0, 154, 70000] {
+        scored["allPlayers"][1]["scores"]["creepScore"] = cs.into();
+        let summary = Summary::sample(&scored, &ids, 749., &[]).unwrap();
+        assert_eq!(summary.cs, u16::try_from(cs).ok());
+        assert_eq!(summary.label().ends_with(&format!("{cs} CS")), cs < 70000);
+    }
     assert_eq!(Summary::sample(&v, &ids, 10., &[]).unwrap().win, None);
     assert!(Summary::sample(&v, &HashSet::new(), 10., &[]).is_none());
 }
@@ -385,7 +501,85 @@ pub fn test_folder(
     match_folder(&Zoned::now(), game_time(v)?, &player(v)?.0, v, s, lookup)
 }
 
+// Merge only overlapping, still buffered player combat. Never shorten either clip.
+fn merge_fight(previous: &mut Job, next: &Job, capacity: u64) -> bool {
+    let combat = |k| matches!(k, 0..=6 | 9 | 10 | FIGHT | COMEBACK | ESCAPE);
+    if !combat(previous.kind)
+        || !combat(next.kind)
+        || previous.folder != next.folder
+        || next.at > previous.due
+        || next.at.duration_since(previous.at) > Duration::from_secs(12)
+    {
+        return false;
+    }
+    let end = previous.due.max(next.due);
+    let extend = |job: &Job| {
+        job.length
+            + end
+                .duration_since(job.due)
+                .as_nanos()
+                .div_ceil(1_000_000_000) as u64
+    };
+    let length = extend(previous).max(extend(next));
+    if length > capacity {
+        return false;
+    }
+    let score = |k| match k {
+        1..=4 => 10 + k,
+        9 | 10 => 5,
+        COMEBACK => 6,
+        ESCAPE => 4,
+        FIGHT => 3,
+        0 => 4,
+        5 => 2,
+        _ => 1,
+    };
+    if score(next.kind) > score(previous.kind) {
+        previous.title.clone_from(&next.title);
+        previous.kind = next.kind;
+    }
+    previous.length = length;
+    previous.due = end;
+    previous.at = next.at;
+    true
+}
+
+#[test]
+fn fight_windows_preserve_both_edges_and_respect_buffer() {
+    let mut first = Job::test(None, "game");
+    first.kind = 0;
+    first.length = 30;
+    first.due = first.at + Duration::from_secs(10);
+    let mut next = Job::test(None, "game");
+    next.folder.clone_from(&first.folder);
+    next.kind = 5;
+    next.length = 25;
+    next.at = first.at + Duration::from_millis(6500);
+    next.due = next.at + Duration::from_secs(5);
+    assert!(!merge_fight(&mut first, &next, 31));
+    assert!(merge_fight(&mut first, &next, 32));
+    assert_eq!(first.length, 32);
+    next.kind = 7;
+    assert!(!merge_fight(&mut first, &next, 90));
+    next.kind = 0;
+    next.at += Duration::from_secs(14);
+    assert!(!merge_fight(&mut first, &next, 90));
+}
+
 impl Tracker {
+    // Keep both clips when a higher-priority event cannot cover the earlier
+    // play. Only remove a pending job after its entire interval fits.
+    fn enqueue(&mut self, mut next: Job, capacity: u64) {
+        for i in (0..self.pending.len()).rev() {
+            if merge_fight(&mut self.pending[i], &next, capacity) {
+                next = self.pending.remove(i);
+            }
+        }
+        if self.pending.len() < 64 {
+            self.pending.push(next);
+        }
+    }
+
     pub fn window(&mut self, label: &str) -> String {
         if self.folder.is_empty() {
             self.folder = format!("{} - {label}", Zoned::now().strftime("%Y/%m/%d/%H-%M-%S"));
@@ -417,7 +611,7 @@ impl Tracker {
         let kind = BANNERS
             .iter()
             .position(|&name| name == event)
-            .map_or(usize::MAX, |i| i + EVENTS.len());
+            .map_or(usize::MAX, |i| i + BANNER_START);
         if let Some(at) = at
             && kind != usize::MAX
         {
@@ -439,6 +633,81 @@ impl Tracker {
     }
     pub fn folder(&self) -> &str {
         &self.folder
+    }
+
+    fn comeback(&mut self, time: f64, deficit: i64) -> bool {
+        if let Some((start, behind)) = self.rally.take()
+            && (0.0..=20.).contains(&(time - start))
+            && deficit < behind
+        {
+            return true;
+        }
+        self.rally = (deficit >= 5).then_some((time, deficit));
+        false
+    }
+
+    fn fight(&mut self, e: &Value, game: f64) -> bool {
+        let Some(time) = e["EventTime"].as_f64().filter(|t| (0.0..=game).contains(t)) else {
+            return false;
+        };
+        let victim = name(&e["VictimName"]);
+        if victim.is_empty() {
+            return false;
+        }
+        let hit = self.last_combat.as_ref().is_some_and(|(previous, other)| {
+            other != &victim && (0.0..=12.).contains(&(time - previous))
+        });
+        self.last_combat = Some((time, victim));
+        hit
+    }
+
+    fn combat_window(&self, rule: &Rule, at: Instant, now: Instant) -> (u64, u64) {
+        let mut start = at;
+        // Walk back through the same exchange, including plays whose own
+        // clip rule is disabled. Never extend across a break in combat.
+        for &(time, marker) in self.recent.iter().rev() {
+            if !matches!(marker, 0..=6 | 9 | 10) || time > start {
+                continue;
+            }
+            if start.duration_since(time) > Duration::from_secs(12) {
+                break;
+            }
+            start = time;
+        }
+        let after = rule.after.max(5);
+        let elapsed = now.duration_since(start).as_nanos().div_ceil(1_000_000_000) as u64;
+        ((rule.before + after + elapsed).min(90), after)
+    }
+
+    fn trigger(&mut self, s: &Settings, champ: &str, kind: usize, at: Instant, now: Instant) {
+        self.note(at, marker_id(kind), now, s.record_match());
+        // Preserve the shutdown marker even when only ordinary kills are saved.
+        let kind = if kind == 10 && !s.rules["Shutdown"].enabled {
+            0
+        } else {
+            kind
+        };
+        let label = EVENTS[kind];
+        let rule = &s.rules[label];
+        if !rule.enabled || (s.record_match() && !s.match_clips) {
+            return;
+        }
+        let (length, after) =
+            if s.dynamic_clips && matches!(kind, 0..=6 | 9 | 10 | FIGHT | COMEBACK | ESCAPE) {
+                self.combat_window(rule, at, now)
+            } else {
+                (rule.before + rule.after, rule.after)
+            };
+        let next = Job {
+            folder: self.folder.clone(),
+            title: format!("{} - {champ} - {label}", Zoned::now().strftime("%H-%M-%S")),
+            length,
+            due: now + Duration::from_secs(after),
+            events: vec![],
+            at: now,
+            kind,
+        };
+        self.enqueue(next, s.clip_capacity());
     }
 
     pub fn update(
@@ -475,62 +744,45 @@ impl Tracker {
                 continue;
             }
             self.last = Some(id);
-            let Some(kind) = classify(e, &ids) else {
+            let Some(kind) = classify(e, &ids).or_else(|| {
+                if s.allied_objectives {
+                    allied_objective(v, e, &ids)
+                } else {
+                    None
+                }
+            }) else {
                 continue;
             };
             let kind = match kind {
-                0 if s.rules["Shutdown"].enabled
-                    && shutdown(&events[..position], &e["VictimName"]) =>
-                {
-                    10
-                }
+                0 if shutdown(&events[..position], &e["VictimName"], v) => 10,
                 7 | 8 if !s.rules[EVENTS[kind]].enabled && s.rules[EVENTS[kind + 4]].enabled => {
                     kind + 4
                 }
                 _ => kind,
             };
-            {
-                let delay = e["EventTime"]
-                    .as_f64()
-                    .map_or(0., |t| (game - t).clamp(0., 86400.));
-                if let Some(at) = now.checked_sub(Duration::from_secs_f64(delay)) {
-                    self.note(at, kind, now, s.record_match());
-                }
-            }
-            let label = EVENTS[kind];
-            let rule = &s.rules[label];
-            if !rule.enabled || (s.record_match() && !s.match_clips) {
+            let delay = e["EventTime"]
+                .as_f64()
+                .map_or(0., |t| (game - t).clamp(0., 86400.));
+            let Some(at) = now.checked_sub(Duration::from_secs_f64(delay)) else {
                 continue;
-            }
-            if kind == 9
-                && let Some(i) = self
-                    .pending
-                    .iter()
-                    .rposition(|j| j.kind == 0 && now.duration_since(j.at).as_secs() <= 2)
+            };
+            self.trigger(s, &champ, kind, at, now);
+            if kind == 5 {
+                self.rally = None;
+                self.escape = escape::Escape::default();
+            } else if matches!(kind, 0 | 6 | 10)
+                && let Some(time) = e["EventTime"].as_f64().filter(|t| (0.0..=game).contains(t))
+                && let Some(deficit) = kill_deficit(v, &ids, &events[..position])
+                && self.comeback(time, deficit)
             {
-                self.pending.remove(i);
+                self.trigger(s, &champ, COMEBACK, at, now);
             }
-            if (1..=4).contains(&kind) {
-                let mut remaining = kind + 1;
-                for i in (0..self.pending.len()).rev() {
-                    let j = &self.pending[i];
-                    if remaining > 0 && j.kind <= 4 && now.duration_since(j.at).as_secs() <= 30 {
-                        remaining = remaining.saturating_sub(j.kind + 1);
-                        self.pending.remove(i);
-                    }
-                }
+            if matches!(kind, 0 | 5 | 6 | 10) && self.fight(e, game) {
+                self.trigger(s, &champ, FIGHT, at, now);
             }
-            if self.pending.len() < 64 {
-                self.pending.push(Job {
-                    folder: self.folder.clone(),
-                    title: format!("{} - {champ} - {label}", stamp.strftime("%H-%M-%S")),
-                    length: rule.before + rule.after,
-                    due: now + Duration::from_secs(rule.after),
-                    events: vec![],
-                    at: now,
-                    kind,
-                });
-            }
+        }
+        if self.escape.sample(v, &ids, game) {
+            self.trigger(s, &champ, ESCAPE, now, now);
         }
         Some(champ)
     }
@@ -567,9 +819,27 @@ mod tests {
             Some(9)
         );
         let mut history = vec![json!({"EventName":"ChampionKill","KillerName":"enemy"}); 3];
-        assert!(shutdown(&history, &json!("Enemy")));
+        let v = json!({"allPlayers":[{"riotId":"enemy#1","summonerName":"enemy"}]});
+        assert!(shutdown(&history, &json!("Enemy#1"), &v));
+        let mut ambiguous = v.clone();
+        ambiguous["allPlayers"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"riotId":"enemy#2","summonerName":"enemy"}));
+        assert!(!shutdown(&history, &json!("Enemy#1"), &ambiguous));
         history.push(json!({"EventName":"ChampionKill","VictimName":"enemy"}));
-        assert!(!shutdown(&history, &json!("enemy")));
+        assert!(!shutdown(&history, &json!("enemy#1"), &v));
+    }
+
+    #[test]
+    fn shutdown_marker_preserves_kill_capture() {
+        let mut tracker = Tracker::default();
+        let now = Instant::now();
+        let mut s = Settings::default();
+        s.rules.get_mut("Shutdown").unwrap().enabled = false;
+        tracker.trigger(&s, "Jinx", 10, now, now);
+        assert_eq!(tracker.pending[0].kind, 0);
+        assert_eq!(tracker.recent.last().unwrap().1, 10);
     }
     #[test]
     fn merge_and_deduplicate() {
@@ -604,6 +874,145 @@ mod tests {
         assert_eq!(job.events[1], (job.at, 1));
         assert!(job.title.ends_with("Double kill"));
     }
+    #[test]
+    fn multikill_never_discards_uncovered_footage() {
+        let mut t = Tracker::default();
+        let start = Instant::now();
+        for (kind, offset, length) in [(0, 0, 30), (1, 7, 20)] {
+            let mut j = Job::test(Some("game".into()), "");
+            j.kind = kind;
+            j.length = length;
+            j.at = start + Duration::from_secs(offset);
+            j.due = j.at + Duration::from_secs(10);
+            t.enqueue(j, 30);
+        }
+        assert_eq!(t.pending.len(), 2);
+        let mut last = t.pending.pop().unwrap();
+        last.kind = 2;
+        t.enqueue(last, 37);
+        assert_eq!(t.pending.len(), 1);
+        assert_eq!((t.pending[0].kind, t.pending[0].length), (2, 37));
+    }
+
+    #[test]
+    fn local_fights_use_distinct_victims_and_stable_marker_ids() {
+        assert_eq!(marker_label(16), Some("Augment selection"));
+        assert_eq!(marker_label(29), Some("TFT match end"));
+        assert_eq!(marker_label(marker_id(FIGHT)), Some("Fight"));
+        assert_eq!(marker_label(usize::MAX), None);
+        let mut s = Settings::default();
+        for (label, r) in &mut s.rules {
+            r.enabled = label == "Fight";
+        }
+        let mut t = Tracker::default();
+        let mut v = json!({"activePlayer":{"riotId":"me"},"allPlayers":[{"riotId":"me","championName":"Jinx"}],"gameData":{"gameTime":40},"events":{"Events":[]}});
+        for (i, (time, victim, assister)) in [
+            (40, "a", "me"),
+            (41, "a", "me"),
+            (42, "b", "other"),
+            (55, "c", "me"),
+            (62, "d", "me"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            v["gameData"]["gameTime"] = json!(time);
+            v["events"]["Events"].as_array_mut().unwrap().push(json!({"EventID":i,"EventName":"ChampionKill","EventTime":time,"VictimName":victim,"Assisters":[assister]}));
+            t.update(&v, &s, Instant::now(), || None).unwrap();
+            assert_eq!(t.pending.len(), usize::from(i == 4));
+        }
+        assert!(t.pending[0].title.ends_with("Fight"));
+    }
+
+    #[test]
+    fn dynamic_length_tracks_unclipped_assists_and_stops_at_a_gap() {
+        let mut t = Tracker::default();
+        let mut s = Settings {
+            dynamic_clips: true,
+            ..Default::default()
+        };
+        let now = Instant::now();
+        for seconds in [34, 16, 8] {
+            t.trigger(&s, "Jinx", 6, now - Duration::from_secs(seconds), now);
+        }
+        t.trigger(&s, "Jinx", 0, now, now);
+        assert_eq!(t.pending.len(), 1);
+        assert_eq!(t.pending[0].length, 46);
+        let r = s.rules.get_mut("Kill").unwrap();
+        r.before = 75;
+        r.after = 15;
+        assert_eq!(t.combat_window(r, now, now), (90, 15));
+        r.before = 1;
+        r.after = 0;
+        assert_eq!(t.combat_window(r, now, now), (22, 5));
+    }
+    #[test]
+    fn allied_captures_require_an_unambiguous_teammate() {
+        let mut v = json!({"activePlayer":{"riotId":"me"},"allPlayers":[{"riotId":"me","championName":"Jinx","team":"ORDER"},{"riotId":"ally","team":"ORDER"},{"riotId":"enemy","team":"CHAOS"}],"gameData":{"gameTime":40},"events":{"Events":[{"EventID":1,"EventName":"DragonKill","EventTime":40,"KillerName":"ally","Stolen":true}]}});
+        let mut s = Settings::default();
+        s.rules.get_mut("Dragon kill").unwrap().enabled = true;
+        let check = |v: &Value, s: &Settings| {
+            let mut t = Tracker::default();
+            t.update(v, s, Instant::now(), || None).unwrap();
+            t.pending.into_iter().map(|j| j.kind).collect::<Vec<_>>()
+        };
+        assert!(check(&v, &s).is_empty());
+        s.allied_objectives = true;
+        assert_eq!(check(&v, &s), [11]);
+        v["events"]["Events"][0]["KillerName"] = json!("enemy");
+        assert!(check(&v, &s).is_empty());
+        v["allPlayers"][1]["summonerName"] = json!("enemy");
+        assert!(check(&v, &s).is_empty());
+    }
+    #[test]
+    fn comeback_counts_history_and_batched_assists() {
+        let mut t = Tracker::default();
+        let mut s = Settings::default();
+        for (label, r) in &mut s.rules {
+            r.enabled = label == "Comeback";
+        }
+        let mut events: Vec<_> = (0..5).map(|i| json!({"EventID":i,"EventTime":i,"EventName":"ChampionKill","KillerName":"enemy"})).collect();
+        events.push(json!({"EventID":5,"EventTime":39,"EventName":"ChampionKill","KillerName":"me","VictimName":"a"}));
+        events.push(json!({"EventID":6,"EventTime":40,"EventName":"ChampionKill","KillerName":"ally","Assisters":["me"],"VictimName":"b"}));
+        let v = json!({"activePlayer":{"riotId":"me"},"allPlayers":[{"riotId":"me","championName":"Jinx","team":"ORDER"},{"riotId":"ally","team":"ORDER"},{"riotId":"enemy","team":"CHAOS"}],"gameData":{"gameTime":40},"events":{"Events":events}});
+        for _ in 0..2 {
+            t.update(&v, &s, Instant::now(), || None).unwrap();
+        }
+        assert_eq!(t.pending.len(), 1);
+        assert_eq!(t.pending[0].kind, COMEBACK);
+        assert_eq!(marker_label(marker_id(COMEBACK)), Some("Comeback"));
+        assert!(!t.comeback(50., 4));
+        assert!(!t.comeback(51., 5));
+        assert!(!t.comeback(72., 4));
+        assert!(!t.comeback(73., 5));
+        assert!(!t.comeback(74., 5));
+    }
+
+    #[test]
+    fn close_escape_marks_only_confirmed_survival() {
+        let mut t = Tracker::default();
+        let mut s = Settings::default();
+        s.rules.get_mut("Close escape").unwrap().enabled = true;
+        let mut v = json!({"activePlayer":{"riotId":"me","championStats":{"maxHealth":1000}},"allPlayers":[{"riotId":"me","championName":"Jinx","isDead":false}],"gameData":{},"events":{"Events":[]}});
+        for (time, hp) in [
+            (10, 300),
+            (11, 150),
+            (12, 80),
+            (14, 60),
+            (16, 65),
+            (18, 70),
+            (19, 75),
+            (21, 80),
+        ] {
+            v["gameData"]["gameTime"] = json!(time);
+            v["activePlayer"]["championStats"]["currentHealth"] = json!(hp);
+            t.update(&v, &s, Instant::now(), || None).unwrap();
+            assert_eq!(t.pending.len(), usize::from(time >= 19));
+        }
+        assert_eq!(t.pending[0].kind, ESCAPE);
+        assert_eq!(marker_label(marker_id(ESCAPE)), Some("Close escape"));
+    }
+
     #[test]
     fn queue_lookup_is_opt_in_and_once_per_match() {
         let v = json!({"activePlayer":{"riotId":"a"},"allPlayers":[{"riotId":"a","championName":"MonkeyKing"}],"gameData":{"gameTime":40,"gameMode":"CLASSIC"},"events":{"Events":[]}});

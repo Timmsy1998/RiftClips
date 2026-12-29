@@ -18,25 +18,45 @@ pub enum Engine {
     #[serde(alias = "Amd", alias = "Nvidia")]
     Lightweight,
 }
+#[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Cadence {
+    #[default]
+    Off,
+    Weekly,
+    Monthly,
+}
+
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
     pub library: PathBuf,
     pub ffmpeg: PathBuf,
     pub obs: PathBuf,
+    pub rpc: bool,
+    pub rpc_updates: bool,
     pub league: PathBuf,
     pub port: u16,
     pub quality: Quality,
+    #[serde(default)]
+    pub hevc: bool,
+    #[serde(default)]
+    pub quick_sync: bool,
     pub resolution: Resolution,
     pub frame_rate: FrameRate,
     pub game: crate::banners::Game,
+    pub auto_detect: bool,
     pub banners: bool,
     pub ocr_fallback: bool,
     pub force_hdr: bool,
     pub full_match: bool,
     pub match_clips: bool,
+    pub dynamic_clips: bool,
+    pub allied_objectives: bool,
+    pub start_with_windows: bool,
+    pub close_to_tray: bool,
     pub check_updates: bool,
     pub high_contrast: bool,
+    pub recaps: Cadence,
     pub rank: bool,
     pub rank_avg: bool,
     pub track_lp: bool,
@@ -46,6 +66,7 @@ pub struct Settings {
     pub limit_gb: u32,
     pub auto_clean: bool,
     pub cap: u32,
+    pub watermark: String,
     pub separate_audio: bool,
     pub audio_sources: Vec<crate::audio::Source>,
     pub rules: std::collections::BTreeMap<String, Rule>,
@@ -86,19 +107,29 @@ impl Default for Settings {
             ),
             ffmpeg,
             obs: r"C:\Program Files\obs-studio\bin\64bit\obs64.exe".into(),
+            rpc: !cfg!(debug_assertions),
+            rpc_updates: !cfg!(debug_assertions),
             league: r"C:\Riot Games\League of Legends".into(),
             port: 4455,
             quality: Quality::default(),
+            hevc: false,
+            quick_sync: false,
             resolution: Resolution::default(),
             frame_rate: FrameRate::default(),
             game: Default::default(),
+            auto_detect: false,
             banners: true,
             ocr_fallback: false,
             force_hdr: false,
             full_match: false,
             match_clips: true,
+            dynamic_clips: false,
+            allied_objectives: false,
+            start_with_windows: !cfg!(debug_assertions),
+            close_to_tray: true,
             check_updates: !cfg!(debug_assertions),
             high_contrast: false,
+            recaps: Cadence::Off,
             rank: false,
             rank_avg: false,
             track_lp: false,
@@ -108,6 +139,7 @@ impl Default for Settings {
             limit_gb: 0,
             auto_clean: false,
             cap: 10,
+            watermark: String::new(),
             separate_audio: false,
             audio_sources: vec![],
             rules: defaults(),
@@ -280,6 +312,7 @@ impl Settings {
         #[derive(Deserialize)]
         struct Legacy {
             automatic: Option<bool>,
+            rpc_updates: Option<bool>,
         }
         let mut s: Self = serde_json::from_slice(bytes)?;
         if (s.ffmpeg.as_os_str().is_empty() || (local(&s.ffmpeg) && !s.ffmpeg.is_file()))
@@ -290,7 +323,9 @@ impl Settings {
         for (k, r) in defaults() {
             s.rules.entry(k).or_insert(r);
         }
-        if serde_json::from_slice::<Legacy>(bytes)?.automatic == Some(false) {
+        let legacy = serde_json::from_slice::<Legacy>(bytes)?;
+        s.rpc_updates = legacy.rpc_updates.unwrap_or(s.check_updates);
+        if legacy.automatic == Some(false) {
             for rule in s.rules.values_mut() {
                 rule.enabled = false;
             }
@@ -298,7 +333,19 @@ impl Settings {
         s.validate()?;
         Ok(s)
     }
+    pub fn brand(&self) -> Result<&str> {
+        ensure!(
+            self.watermark.len() <= 32
+                && self
+                    .watermark
+                    .bytes()
+                    .all(|ch| ch.is_ascii_alphanumeric() || b" _-".contains(&ch)),
+            "Use up to 32 letters A-Z, digits, spaces, underscores or hyphens for the watermark"
+        );
+        Ok(self.watermark.trim())
+    }
     fn validate(&self) -> Result<()> {
+        self.brand()?;
         ensure!(
             local(&self.library) && self.library.parent().is_some(),
             "Choose a local library folder"
@@ -315,7 +362,11 @@ impl Settings {
             );
         }
         ensure!(
-            !(self.rank || self.exact_queue || self.tft_events()) || local(&self.league),
+            !(self.rank
+                || self.exact_queue
+                || self.tft_events()
+                || (self.detecting() && self.banners))
+                || local(&self.league),
             "Check League folder"
         );
         ensure!(
@@ -325,6 +376,26 @@ impl Settings {
             "Each clip must last 1 to 90 seconds"
         );
         Ok(())
+    }
+    pub fn clip_capacity(&self) -> u64 {
+        if self.dynamic_clips {
+            90
+        } else {
+            self.rules
+                .values()
+                .filter(|r| r.enabled)
+                .map(|r| r.before + r.after)
+                .max()
+                .unwrap_or_default()
+        }
+    }
+    pub fn detecting(&self) -> bool {
+        self.engine != Engine::Obs && self.auto_detect
+    }
+    pub fn capture_enabled(&self) -> bool {
+        self.record_match()
+            || self.events_enabled()
+            || (self.detecting() && (self.banners || self.rules.values().any(|r| r.enabled)))
     }
     pub fn other_game(&self) -> bool {
         self.engine != Engine::Obs && self.game != crate::banners::Game::League
@@ -343,9 +414,25 @@ impl Settings {
                 self.rules.values().any(|r| r.enabled)
             }
     }
+    pub fn only_window_changes(&self, saved: &Self) -> bool {
+        let mut previous = saved.clone();
+        previous.start_with_windows = self.start_with_windows;
+        previous.close_to_tray = self.close_to_tray;
+        self == &previous
+    }
+
+    pub fn save_window_preferences(&self, saved: &Self) -> Result<()> {
+        ensure!(self.only_window_changes(saved));
+        self.persist()
+    }
+
+    fn persist(&self) -> Result<()> {
+        write("settings.json", &serde_json::to_vec_pretty(self)?)
+    }
+
     pub fn save(&self, password: &str) -> Result<()> {
         self.validate()?;
-        if self.record_match() || self.events_enabled() {
+        if self.capture_enabled() {
             ensure!(self.ffmpeg.is_file(), "Set the FFmpeg executable first");
             if self.engine == Engine::Obs && password.is_empty() {
                 credential()?
@@ -358,13 +445,28 @@ impl Settings {
                 .set_password(password)
                 .context("Cannot save OBS credential")?;
         }
-        write("settings.json", &serde_json::to_vec_pretty(self)?)
+        self.persist()
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn window_preferences_default_on_and_preserve_opt_out() {
+        let saved = Settings::decode(b"{}").unwrap();
+        assert_eq!(saved.start_with_windows, !cfg!(debug_assertions));
+        assert!(saved.close_to_tray);
+        let mut draft = saved.clone();
+        draft.start_with_windows = false;
+        draft.close_to_tray = false;
+        assert!(draft.only_window_changes(&saved));
+        let loaded = Settings::decode(&serde_json::to_vec(&draft).unwrap()).unwrap();
+        assert!(!loaded.start_with_windows && !loaded.close_to_tray);
+        draft.port += 1;
+        assert!(!draft.only_window_changes(&saved));
+    }
 
     #[test]
     fn ffmpeg_launch_requires_a_local_executable() -> Result<()> {
@@ -424,6 +526,16 @@ mod tests {
         assert!(s.tft_events());
         s.banners = false;
         assert!(!s.tft_events());
+    }
+
+    #[test]
+    fn independent_rpc_preferences() {
+        let upgraded = Settings::decode(br#"{"check_updates":false}"#).unwrap();
+        assert_eq!(upgraded.rpc, !cfg!(debug_assertions));
+        assert!(!upgraded.rpc_updates);
+        let chosen =
+            Settings::decode(br#"{"rpc":false,"rpc_updates":true,"check_updates":false}"#).unwrap();
+        assert!(!chosen.rpc && chosen.rpc_updates && !chosen.check_updates);
     }
 
     #[test]

@@ -30,12 +30,7 @@ fn history(s: &Settings) -> Duration {
     } else if s.other_game() {
         BANNER_SECONDS
     } else {
-        s.rules
-            .values()
-            .filter(|r| r.enabled)
-            .map(|r| r.before + r.after)
-            .max()
-            .unwrap_or_default()
+        s.clip_capacity()
     };
     // Retain the preceding keyframe and allow for worker polling jitter.
     Duration::from_secs(longest.max(TEST_SECONDS) + 4)
@@ -86,6 +81,13 @@ impl Ring {
 
     fn push(&mut self, p: &[u8; PACKET], now: Instant) {
         if p[1] & 0x5f == 0x40 && p[2] == 0 {
+            // Finished groups stay buffered for the full history and can outlive
+            // it in snapshots. Release spare growth capacity once per keyframe.
+            if let Some(group) = self.groups.back_mut()
+                && let Some(bytes) = Arc::get_mut(&mut group.bytes)
+            {
+                bytes.shrink_to_fit();
+            }
             self.groups.push_back(Group {
                 start: now,
                 bytes: Arc::default(),
@@ -151,6 +153,9 @@ impl Default for Snapshot {
     }
 }
 impl Snapshot {
+    pub fn bytes(&self) -> u64 {
+        self.chunks.iter().map(|c| c.len() as u64).sum()
+    }
     pub fn write(&self, mut file: impl Write) -> Result<()> {
         for bytes in self.chunks.iter() {
             file.write_all(bytes)?;
@@ -162,6 +167,8 @@ impl Snapshot {
 // Disk failures must not take down the independent in-memory replay buffer.
 struct MatchWriter {
     out: BufWriter<std::fs::File>,
+    dir: std::path::PathBuf,
+    checked: Instant,
     job: Work,
     work: SyncSender<Work>,
     ui: Sender<Update>,
@@ -175,13 +182,16 @@ impl MatchWriter {
     ) -> Result<Self> {
         let dir = s.library.join(folder);
         std::fs::create_dir_all(&dir)?;
+        crate::media::space::check(&dir, 0)?;
         let (file, raw) = tempfile::Builder::new()
             .prefix("Match-")
             .suffix(".ts")
-            .tempfile_in(dir)?
+            .tempfile_in(&dir)?
             .keep()?;
         let title = format!("{} - Full match", jiff::Zoned::now().strftime("%H-%M-%S"));
         Ok(Self {
+            dir,
+            checked: Instant::now(),
             out: BufWriter::with_capacity(256 * 1024, file),
             job: Work::Match {
                 raw,
@@ -193,6 +203,14 @@ impl MatchWriter {
             work: work.clone(),
             ui: ui.clone(),
         })
+    }
+    fn room_for_match(&mut self) -> Result<()> {
+        if self.checked.elapsed() >= Duration::from_secs(1) {
+            self.checked = Instant::now();
+            // Leave room for the second copy during finalisation.
+            crate::media::space::check(&self.dir, self.out.get_ref().metadata()?.len())?;
+        }
+        Ok(())
     }
     fn finish(mut self) {
         if self.out.flush().is_err() {
@@ -242,6 +260,16 @@ fn receive(input: impl Read, ring: &Mutex<Ring>, mut recording: Option<MatchWrit
             * PACKET;
         if count > 0 {
             let bytes = &buf[..count];
+            if let Some(writer) = &mut recording
+                && writer.room_for_match().is_err()
+                && let Some(writer) = recording.take()
+            {
+                let _ = writer.ui.send(Update::Notice(
+                    "Full match stopped early. Check free space. Replay buffering continues."
+                        .into(),
+                ));
+                writer.finish();
+            }
             if let Some(writer) = &mut recording
                 && writer.out.write_all(bytes).is_err()
             {
@@ -308,6 +336,73 @@ fn video_filter(
     source
 }
 
+fn capture_encoder(cmd: &mut Command, s: &Settings, encoder: [&str; 5]) {
+    let fps = s.frame_rate.fps();
+    let (target, peak) = s.quality.rates();
+    cmd.arg("-c:v")
+        .args(encoder)
+        .args([
+            "-colorspace",
+            "bt709",
+            "-color_primaries",
+            "bt709",
+            "-color_trc",
+            "bt709",
+            "-color_range",
+            "tv",
+        ])
+        .args([
+            "-b:v",
+            target,
+            "-maxrate",
+            peak,
+            "-bufsize",
+            peak,
+            "-g",
+            &(fps * 2).to_string(),
+            "-force_key_frames",
+            "expr:gte(t,n_forced*2)",
+            if encoder[0].ends_with("_nvenc") {
+                "-forced-idr"
+            } else {
+                "-forced_idr"
+            },
+            "1",
+            "-bf",
+            "0",
+            "-r",
+            &fps.to_string(),
+        ]);
+}
+
+fn candidates(s: &Settings) -> impl Iterator<Item = [&'static str; 5]> {
+    [
+        [
+            if s.hevc { "hevc_nvenc" } else { "h264_nvenc" },
+            "-preset",
+            "p1",
+            "-tune",
+            "ll",
+        ],
+        [
+            if s.hevc { "hevc_amf" } else { "h264_amf" },
+            "-quality",
+            "speed",
+            "-usage",
+            "lowlatency",
+        ],
+        [
+            if s.hevc { "hevc_qsv" } else { "h264_qsv" },
+            "-preset",
+            "veryfast",
+            "-async_depth",
+            "1",
+        ],
+    ]
+    .into_iter()
+    .filter(move |e| !s.quick_sync || e[0].ends_with("_qsv"))
+}
+
 // Try a real frame. An encoder listed by FFmpeg may lack compatible hardware or drivers.
 fn detect(s: &Settings) -> Result<[&'static str; 5]> {
     ensure!(
@@ -320,25 +415,21 @@ fn detect(s: &Settings) -> Result<[&'static str; 5]> {
         "color=size={width}x{height}:rate={},format=nv12",
         s.frame_rate.fps()
     );
-    for encoder in [
-        ["h264_nvenc", "-preset", "p1", "-tune", "ll"],
-        ["h264_amf", "-quality", "speed", "-usage", "lowlatency"],
-    ] {
-        let mut probe = Command::new(executable)
-            .creation_flags(0x08000000)
-            .args([
-                "-nostdin",
-                "-v",
-                "error",
-                "-f",
-                "lavfi",
-                "-i",
-                &probe_input,
-                "-frames:v",
-                "1",
-                "-c:v",
-            ])
-            .args(encoder)
+    for encoder in candidates(s) {
+        let mut cmd = Command::new(executable);
+        cmd.creation_flags(0x08000000).args([
+            "-nostdin",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            &probe_input,
+            "-frames:v",
+            "1",
+        ]);
+        capture_encoder(&mut cmd, s, encoder);
+        let mut probe = cmd
             .args(["-f", "null", "-"])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -361,7 +452,10 @@ fn detect(s: &Settings) -> Result<[&'static str; 5]> {
             thread::sleep(Duration::from_millis(25));
         }
     }
-    anyhow::bail!("No working NVIDIA or AMD H.264 encoder. Check drivers or use OBS.")
+    anyhow::bail!(
+        "No working hardware encoder for {}. Check drivers or use OBS.",
+        if s.hevc { "HEVC" } else { "H.264" }
+    )
 }
 
 fn audio_maps(filter: &mut String, tracks: usize) -> Vec<String> {
@@ -458,10 +552,9 @@ impl Recorder {
         let (warning, audio_warnings) = std::sync::mpsc::channel();
         let game = crate::audio::Game::find(s.game, &s.audio_sources, warning)?;
         let encoder = detect(s)?;
-        let amd = encoder[0] == "h264_amf";
         let _ = ui.send(Update::Notice(format!(
             "Lightweight Recorder selected {}.",
-            if amd { "AMD" } else { "NVIDIA" }
+            encoder[0]
         )));
         let source = capture_source(s, game.hwnd);
         let tracks = if s.separate_audio && !s.audio_sources.is_empty() {
@@ -469,7 +562,6 @@ impl Recorder {
         } else {
             1
         };
-        let fps = s.frame_rate.fps();
         let mut cmd = Command::new(s.ffmpeg_executable()?);
         cmd.creation_flags(0x08000000).args([
             "-nostdin",
@@ -497,48 +589,19 @@ impl Recorder {
             let input = format!("{source},hwdownload,format=bgra");
             (video_filter(&mut cmd, input, 1, badge), None)
         };
-        let (target, peak) = s.quality.rates();
         let maps = audio_maps(&mut filter, tracks);
+        cmd.args([
+            "-filter_complex_threads",
+            "1",
+            "-filter_complex",
+            &filter,
+            "-map",
+            "[out]",
+        ])
+        .args(maps)
+        .args(["-c:a", "aac", "-b:a", "128k"]);
+        capture_encoder(&mut cmd, s, encoder);
         let mut child = cmd
-            .args([
-                "-filter_complex_threads",
-                "1",
-                "-filter_complex",
-                &filter,
-                "-map",
-                "[out]",
-            ])
-            .args(maps)
-            .args(["-c:a", "aac", "-b:a", "128k", "-c:v"])
-            .args(encoder)
-            .args([
-                "-colorspace",
-                "bt709",
-                "-color_primaries",
-                "bt709",
-                "-color_trc",
-                "bt709",
-                "-color_range",
-                "tv",
-            ])
-            .args([
-                "-b:v",
-                target,
-                "-maxrate",
-                peak,
-                "-bufsize",
-                peak,
-                "-g",
-                &(fps * 2).to_string(),
-                "-force_key_frames",
-                "expr:gte(t,n_forced*2)",
-                if amd { "-forced_idr" } else { "-forced-idr" },
-                "1",
-                "-bf",
-                "0",
-                "-r",
-                &fps.to_string(),
-            ])
             .args(MUX)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -664,6 +727,62 @@ impl Drop for Recorder {
 mod tests {
     use super::*;
     #[test]
+    #[ignore = "requires FFmpeg and optional HEVC hardware"]
+    fn hevc_transport() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let s = Settings {
+            engine: Engine::Lightweight,
+            hevc: true,
+            library: dir.path().into(),
+            frame_rate: crate::config::FrameRate::Fps30,
+            ..Default::default()
+        };
+        let Ok(encoder) = detect(&s) else {
+            eprintln!("No hardware HEVC encoder available");
+            return Ok(());
+        };
+        eprintln!("Testing {}", encoder[0]);
+        let mut cmd = Command::new(s.ffmpeg_executable()?);
+        cmd.creation_flags(0x08000000).args([
+            "-nostdin",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=1280x720:rate=30,format=nv12",
+            "-frames:v",
+            "90",
+        ]);
+        capture_encoder(&mut cmd, &s, encoder);
+        let input = cmd.args(MUX).output()?;
+        assert!(
+            input.status.success(),
+            "{}",
+            String::from_utf8_lossy(&input.stderr)
+        );
+        let ring = Mutex::new(Ring::new(Duration::from_secs(30)));
+        receive(input.stdout.as_slice(), &ring, None);
+        let snap = ring.lock().unwrap().snapshot(3)?;
+        let clip = crate::media::save_replay(&s, snap, &crate::events::Job::test(None, "HEVC"))?;
+        crate::media::thumbnail(&s, &clip)?;
+        Ok(())
+    }
+
+    #[test]
+    fn quick_sync_selection() {
+        let mut s = Settings::default();
+        assert_eq!(
+            candidates(&s).map(|e| e[0]).collect::<Vec<_>>(),
+            ["h264_nvenc", "h264_amf", "h264_qsv"]
+        );
+        s.quick_sync = true;
+        for (hevc, codec) in [(false, "h264_qsv"), (true, "hevc_qsv")] {
+            s.hevc = hevc;
+            assert_eq!(candidates(&s).map(|e| e[0]).collect::<Vec<_>>(), [codec]);
+        }
+    }
+    #[test]
     fn capture_uses_selected_video_format() {
         let s = Settings {
             resolution: crate::config::Resolution::P1080,
@@ -702,6 +821,8 @@ mod tests {
         assert_eq!(history(&s).as_secs(), 94);
         s.rules.get_mut("Kill").unwrap().before = 15;
         assert_eq!(history(&s).as_secs(), 34);
+        s.dynamic_clips = true;
+        assert_eq!(history(&s).as_secs(), 94);
         s.game = crate::banners::Game::Tft;
         assert_eq!(history(&s).as_secs(), 29);
         s.game = crate::banners::Game::Siege;
@@ -726,6 +847,28 @@ mod tests {
         }
         assert_eq!(ring.size, 13 * 3 * PACKET);
         assert_eq!(ring.snapshot(8).unwrap().chunks.len(), 9);
+    }
+
+    #[test]
+    fn finished_groups_release_spare_capacity_and_preserve_video() {
+        let mut ring = Ring::new(Duration::from_secs(94));
+        let now = Instant::now();
+        let mut pat = [0; PACKET];
+        pat[1] = 0x40;
+        let mut video = [0; PACKET];
+        video[1] = 0x41;
+        ring.push(&pat, now);
+        for _ in 0..2600 {
+            ring.push(&video, now);
+        }
+        let before = ring.snapshot(8).unwrap();
+        ring.push(&pat, now + Duration::from_secs(1));
+        let after = ring.snapshot(8).unwrap();
+        let finished = &after.chunks[0];
+        assert_eq!(finished.len(), 2601 * PACKET);
+        assert!(finished.capacity() <= finished.len() + PACKET);
+        assert_eq!(before.chunks[0].as_slice(), &finished[..2600 * PACKET]);
+        assert_eq!(&finished[2600 * PACKET..], &video);
     }
 
     #[test]
@@ -795,6 +938,84 @@ mod tests {
             assert!(frame[630 * 1280 + 14] < 100);
             assert!(frame[630 * 1280 + 10] > 220);
             assert!(frame[710 * 1280 + 14] > 220);
+        }
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires FFmpeg"]
+    fn capture_to_discord_preserves_cadence() -> Result<()> {
+        for rate in crate::config::FrameRate::ALL {
+            let dir = tempfile::tempdir()?;
+            let s = Settings {
+                library: dir.path().into(),
+                frame_rate: rate,
+                ..Default::default()
+            };
+            let fps = rate.fps();
+            let input = Command::new(s.ffmpeg_executable()?)
+                .args([
+                    "-v",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    &format!("testsrc2=size=320x180:rate={fps}"),
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "sine=sample_rate=48000",
+                    "-t",
+                    "2",
+                    "-c:a",
+                    "aac",
+                    "-c:v",
+                    "libx264",
+                    "-bf",
+                    "0",
+                    "-g",
+                    &fps.to_string(),
+                ])
+                .args(MUX)
+                .output()?;
+            assert!(input.status.success());
+            let ring = Mutex::new(Ring::new(Duration::from_secs(30)));
+            let (work, jobs) = std::sync::mpsc::sync_channel(1);
+            let (ui, _) = std::sync::mpsc::channel();
+            receive(
+                input.stdout.as_slice(),
+                &ring,
+                Some(MatchWriter::open(&s, "match", &work, &ui)?),
+            );
+            let Work::Match {
+                raw, folder, title, ..
+            } = jobs.try_recv()?
+            else {
+                panic!("missing recording")
+            };
+            let full = crate::media::finish_match(&s, &raw, &folder, &title)?;
+            let mp4 = crate::media::export(&s, &full)?;
+            assert_eq!(crate::media::tracks(&s, &mp4)?, 1);
+            assert!(mp4.metadata()?.len() <= 10_000_000);
+            let decoded = Command::new(s.ffmpeg_executable()?)
+                .args(["-v", "error", "-xerror", "-i"])
+                .arg(mp4)
+                .args([
+                    "-map",
+                    "0:v",
+                    "-fps_mode",
+                    "passthrough",
+                    "-f",
+                    "framecrc",
+                    "-",
+                ])
+                .output()?;
+            assert!(decoded.status.success());
+            let frames = std::str::from_utf8(&decoded.stdout)?
+                .lines()
+                .filter(|l| !l.starts_with('#'))
+                .count();
+            assert_eq!(frames, 2 * fps as usize);
         }
         Ok(())
     }

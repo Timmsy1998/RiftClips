@@ -1,4 +1,5 @@
 use super::*;
+mod review;
 mod timeline;
 
 pub(super) struct Source {
@@ -13,6 +14,7 @@ use mixer::Mixer;
 use studio::Studio;
 
 pub(super) struct Editor {
+    review: review::Review,
     mixer: Mixer,
     studio: Studio,
     source: Arc<Source>,
@@ -27,6 +29,7 @@ pub(super) struct Editor {
 impl Editor {
     pub fn new(source: Arc<Source>) -> Self {
         Self {
+            review: Default::default(),
             mixer: Mixer::default(),
             studio: Studio::default(),
             events: None,
@@ -179,7 +182,7 @@ impl Editor {
             let studio = &mut self.studio;
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 22.;
-                for (i, label) in ["Trim", "Playback", "Audio", "Highlights"]
+                for (i, label) in ["Trim", "Playback", "Audio", "Highlights", "Review"]
                     .iter()
                     .enumerate()
                 {
@@ -197,11 +200,21 @@ impl Editor {
                     match studio.tab {
                         0 => studio.trim(ui, c, &mut self.start, &mut self.end),
                         1 => studio.playback(ui, c),
+                        4 => {
+                            if self.review.draw(ui, &self.source.file, c) {
+                                self.preview = false;
+                            }
+                        }
                         2 => self.mixer.draw(ui, &self.source, c),
                         _ => {
-                            if let Some(m) =
-                                studio.highlights(ui, c, events, &self.source, &mut self.notice)
-                            {
+                            if let Some(m) = studio.highlights(
+                                ui,
+                                c,
+                                events,
+                                &self.source,
+                                &mut self.notice,
+                                (self.start, self.end.unwrap_or(c.duration)),
+                            ) {
                                 self.start = m.start;
                                 self.end = Some(m.end);
                                 c.position = m.start;

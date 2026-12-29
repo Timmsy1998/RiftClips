@@ -115,9 +115,16 @@ struct Window {
 impl Window {
     fn current(&self) -> bool {
         let mut pid = 0;
-        // The OS validates the opaque window handle on each query.
+        // SAFETY: Windows validates the opaque HWND and pid is writable for this call.
         unsafe { GetWindowThreadProcessId(self.hwnd as HWND, &mut pid) };
-        pid == self.pid
+        pid != 0 && pid == self.pid
+    }
+
+    fn visible(&self) -> bool {
+        let hwnd = self.hwnd as HWND;
+        // SAFETY: Windows owns and validates the EnumWindows handle on each query.
+        // Recheck the owner last since a window can close or be reused between calls.
+        (unsafe { IsWindowVisible(hwnd) != 0 && IsIconic(hwnd) == 0 }) && self.current()
     }
 }
 fn windows() -> Vec<Window> {
@@ -177,11 +184,63 @@ pub struct Game {
     warning: Sender<usize>,
 }
 fn target(game: crate::banners::Game) -> Option<Window> {
-    windows().into_iter().find(|w| {
-        w.path.file_name().is_some_and(|n| game.accepts(n))
-            && unsafe { IsIconic(w.hwnd as HWND) } == 0
-    })
+    windows()
+        .into_iter()
+        .find(|w| w.path.file_name().is_some_and(|n| game.accepts(n)) && w.visible())
 }
+// League and TFT share an executable. Resolve their mode separately, only
+// when that is the sole visible supported game.
+fn unique_game<'a>(
+    names: impl Iterator<Item = &'a std::ffi::OsStr>,
+) -> Option<crate::banners::Game> {
+    use crate::banners::Game::*;
+    let mut candidate = None;
+    for name in names {
+        if let Some(game) = [League, Valorant, Siege]
+            .into_iter()
+            .find(|g| g.accepts(name))
+        {
+            if candidate.is_some_and(|previous| previous != game) {
+                return None;
+            }
+            candidate = Some(game);
+        }
+    }
+    candidate
+}
+
+pub fn detect_game() -> Option<crate::banners::Game> {
+    let visible = windows();
+    unique_game(
+        visible
+            .iter()
+            .filter(|w| w.visible())
+            .filter_map(|w| w.path.file_name()),
+    )
+}
+
+#[test]
+fn expired_window_cannot_be_selected() {
+    let expired = Window {
+        hwnd: 0,
+        pid: std::process::id(),
+        path: PathBuf::new(),
+    };
+    assert!(!expired.current());
+    assert!(!expired.visible());
+}
+
+#[test]
+fn detection_requires_one_supported_title() {
+    use crate::banners::Game::*;
+    let detect = |names: &[&str]| unique_game(names.iter().map(std::ffi::OsStr::new));
+    assert!(detect(&["LeagueClient.exe", "RainbowSix.exe.bak"]).is_none());
+    assert!(detect(&["league of legends.exe"]) == Some(League));
+    assert!(detect(&["RainbowSix.exe", "RainbowSix_DX12.exe"]) == Some(Siege));
+    assert!(detect(&["VALORANT-Win64-Shipping.exe"]) == Some(Valorant));
+    assert!(detect(&["RainbowSix.exe", "League of Legends.exe"]).is_none());
+}
+
 // This cache is only a presence hint. Game::find still resolves the
 // executable and process independently before every capture.
 #[derive(Default)]
@@ -191,10 +250,7 @@ impl Presence {
     pub fn available(&mut self, game: crate::banners::Game) -> bool {
         if let Some((cached, window)) = &self.0
             && *cached == game
-            && window.current()
-            && unsafe {
-                IsWindowVisible(window.hwnd as HWND) != 0 && IsIconic(window.hwnd as HWND) == 0
-            }
+            && window.visible()
         {
             return true;
         }

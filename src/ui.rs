@@ -1,7 +1,11 @@
+mod about;
 mod chrome;
+mod dashboard;
 mod editor;
 mod icons;
 use icons::Icon;
+mod extensions;
+mod logon;
 mod native;
 mod player;
 mod preferences;
@@ -41,6 +45,7 @@ enum Page {
     Matches,
     Events,
     Settings,
+    About,
 }
 impl Page {
     fn title(self) -> &'static str {
@@ -49,6 +54,7 @@ impl Page {
             Self::Matches => "Full matches",
             Self::Events => "Capture events",
             Self::Settings => "Settings",
+            Self::About => "About",
         }
     }
 }
@@ -70,7 +76,16 @@ fn muted(ui: &mut Ui, t: impl Into<String>) {
     ui.label(RichText::new(t).color(SOFT));
 }
 
-fn session_summary(ui: &mut Ui, session: &str, points: &str) {
+fn session_summary(ui: &mut Ui, session: &str, points: &str, recap: &mut String) {
+    if !recap.is_empty() {
+        ui.horizontal_wrapped(|ui| {
+            ui.strong("Last match");
+            ui.add(Label::new(recap.as_str()).wrap());
+            if ui.small_button("Dismiss").clicked() {
+                recap.clear();
+            }
+        });
+    }
     if session.is_empty() && points.is_empty() {
         return;
     }
@@ -109,11 +124,15 @@ fn session_text_stays_above_library_controls() {
                 },
                 |ctx| {
                     CentralPanel::default().show(ctx, |ui| {
-                        session_summary(ui, session, points);
+                        let mut recap = String::from("Ahri    Ranked Solo/Duo    Victory   32:15    ·    10/2/8 K/D/A    ·    256 CS");
+                        session_summary(ui, session, points, &mut recap);
                         controls = ui.button("Favourites").rect.top();
                     });
                 },
             );
+            assert!(output.shapes.iter().any(|shape| matches!(&shape.shape, Shape::Text(text)
+                if text.galley.text().contains("256 CS") && text.visual_bounding_rect().bottom() < controls
+                && text.visual_bounding_rect().right() <= width)));
             assert!(output.shapes.iter().any(|shape| {
                 let Shape::Text(text) = &shape.shape else {
                     return false;
@@ -196,16 +215,23 @@ fn group_header(
 ) -> bool {
     let d = &clip.details;
     let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), 64.), Sense::click());
-    let count = format!("{count} {}", if count == 1 { "clip" } else { "clips" });
-    let summary = clip.summary.map(|s| s.label()).unwrap_or_default();
-    let details = [d.started.as_str(), d.queue.as_str(), summary.as_str()]
-        .into_iter()
-        .filter(|s| !s.is_empty() && *s != "Queue unavailable")
-        .collect::<Vec<_>>()
-        .join("    ");
-    let label = format!("{}    {details}    {count}", d.match_name);
-    r.widget_info(|| WidgetInfo::selected(WidgetType::CollapsingHeader, true, expanded, &label));
+    let labels = std::cell::LazyCell::new(|| {
+        let count = format!("{count} {}", if count == 1 { "clip" } else { "clips" });
+        let summary = clip.summary.map(|s| s.label()).unwrap_or_default();
+        let details = [d.started.as_str(), d.queue.as_str(), summary.as_str()]
+            .into_iter()
+            .filter(|s| !s.is_empty() && *s != "Queue unavailable")
+            .collect::<Vec<_>>()
+            .join("    ");
+        (count, details)
+    });
+    let label = || {
+        let (count, details) = &*labels;
+        format!("{}    {details}    {count}", d.match_name)
+    };
+    r.widget_info(|| WidgetInfo::selected(WidgetType::CollapsingHeader, true, expanded, label()));
     if ui.is_rect_visible(rect) {
+        let (count, details) = &*labels;
         let p = ui.painter();
         p.rect_filled(
             rect,
@@ -253,16 +279,17 @@ fn group_header(
                         Label::new(RichText::new(&d.match_name).size(17.).color(WHITE)).truncate(),
                     );
                     if !details.is_empty() {
-                        ui.add(
-                            Label::new(RichText::new(&details).size(14.).color(SOFT)).truncate(),
-                        );
+                        ui.add(Label::new(RichText::new(details).size(14.).color(SOFT)).truncate());
                     }
                 });
             },
         );
     }
     r.on_hover_cursor(CursorIcon::PointingHand)
-        .on_hover_text(label)
+        .on_hover_ui(|ui| {
+            ui.set_max_width(ui.spacing().tooltip_width);
+            ui.label(label());
+        })
         .clicked()
 }
 fn tray(ctx: &Context, icon: &IconData) -> anyhow::Result<TrayIcon> {
@@ -389,13 +416,72 @@ fn queue_media(queue: Option<&mpsc::SyncSender<Work>>, job: Work) -> Result<(), 
         })
 }
 
+#[derive(Default, Clone, Copy, PartialEq)]
+struct Archive {
+    days: u32,
+    result: Option<bool>,
+    notes: bool,
+}
+impl Archive {
+    fn show(&mut self, ui: &mut Ui) {
+        ui.horizontal_wrapped(|ui| {
+            ComboBox::from_id_salt("age")
+                .selected_text(if self.days == 0 {
+                    "All dates".into()
+                } else {
+                    format!("Last {} days", self.days)
+                })
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut self.days, 0, "All dates");
+                    for days in [7, 30, 90, 365] {
+                        ui.selectable_value(&mut self.days, days, format!("Last {days} days"));
+                    }
+                });
+            for (value, label) in [
+                (None, "Any result"),
+                (Some(true), "Wins"),
+                (Some(false), "Losses"),
+            ] {
+                ui.selectable_value(&mut self.result, value, label);
+            }
+            ui.checkbox(&mut self.notes, "With notes");
+        });
+    }
+    fn accepts(self, clip: &crate::media::Clip) -> bool {
+        clip.recent(self.days)
+            && (self.result.is_none() || self.result == clip.summary.and_then(|s| s.outcome()))
+            && (!self.notes
+                || clip
+                    .note
+                    .as_ref()
+                    .is_some_and(|(_, s)| !s.trim().is_empty()))
+    }
+}
+#[test]
+fn archive_filters_exclude_missing_information() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::write(root.path().join("play.mkv"), [0; 512]).unwrap();
+    let clips = crate::media::scan(root.path()).unwrap();
+    let mut filter = Archive {
+        days: 7,
+        ..Default::default()
+    };
+    assert!(filter.accepts(&clips[0]));
+    filter.notes = true;
+    assert!(!filter.accepts(&clips[0]));
+    filter.notes = false;
+    filter.result = Some(false);
+    assert!(!filter.accepts(&clips[0]));
+}
 pub struct App {
+    rpc: crate::rpc::Service,
     setup: Option<setup::Wizard>,
     updater: Updater,
     development: crate::development::Launcher,
     workers: Option<Workers>,
     section: usize,
     page: Page,
+    about: about::Section,
     settings: Settings,
     draft: Settings,
     password: String,
@@ -403,19 +489,23 @@ pub struct App {
     state: String,
     notice: String,
     session: String,
+    recap: String,
     points: String,
     rank: String,
     overlay_ready: bool,
     logo: TextureHandle,
     sheets: HashMap<usize, TextureHandle>,
     tray: Option<TrayIcon>,
+    logon_failed: bool,
     clips: Vec<Clip>,
+    views: extensions::Views,
     source_picker_open: bool,
     device_scan: Option<std::thread::JoinHandle<(Vec<crate::audio::Source>, bool)>>,
     applications: Vec<crate::audio::Source>,
     search: [String; 2],
     groups: GroupState,
     filter: usize,
+    archive: Archive,
     reverse: bool,
     player: Option<player::Player>,
     favourites: bool,
@@ -424,6 +514,8 @@ pub struct App {
     thumbs: Thumbs,
     loading: bool,
     startup: Option<startup::Splash>,
+    benchmark: Option<mpsc::Receiver<String>>,
+    benchmark_result: String,
     editor: Option<editor::Editor>,
 }
 impl App {
@@ -469,13 +561,18 @@ impl App {
         );
         let workers = Workers::start(settings.clone());
         let tray = tray(ctx, &icon).ok();
+        let setup = setup::Wizard::first_run();
+        let rpc = crate::rpc::Service::new(setup.is_none().then_some(&settings));
         let mut app = Self {
-            setup: setup::Wizard::first_run(),
+            logon_failed: logon::sync(settings.start_with_windows).is_err(),
+            setup,
+            rpc,
             updater: Updater::default(),
             development: crate::development::Launcher::new(),
             workers: Some(workers),
             section: 0,
             page: Page::Clips,
+            about: about::Section::default(),
             draft: settings.clone(),
             settings,
             password: String::new(),
@@ -487,6 +584,7 @@ impl App {
                 String::new()
             },
             session: String::new(),
+            recap: String::new(),
             points: String::new(),
             rank: String::new(),
             overlay_ready: false,
@@ -494,12 +592,14 @@ impl App {
             sheets: HashMap::new(),
             tray,
             clips: vec![],
+            views: extensions::load(&crate::config::data().join("Extensions")),
             source_picker_open: false,
             device_scan: None,
             applications: vec![],
             search: Default::default(),
             groups: Default::default(),
             filter: 0,
+            archive: Default::default(),
             reverse: false,
             player: None,
             favourites: false,
@@ -508,6 +608,8 @@ impl App {
             thumbs: Thumbs::new(),
             loading: false,
             startup: Some(startup::Splash::new()),
+            benchmark: None,
+            benchmark_result: String::new(),
             editor: None,
         };
         app.refresh();
@@ -534,17 +636,35 @@ impl App {
         .into();
     }
     fn save(&mut self) {
-        if let Err(e) = self.draft.save(&self.password) {
+        let window_only = self.setup.is_none()
+            && self.password.is_empty()
+            && self.draft.only_window_changes(&self.settings);
+        let result = if window_only {
+            self.draft.save_window_preferences(&self.settings)
+        } else {
+            self.draft.save(&self.password)
+        };
+        if let Err(e) = result {
             self.notice = e.to_string();
             return;
         }
         self.setup = None;
         self.password = String::new();
+        if self.draft.start_with_windows != self.settings.start_with_windows || self.logon_failed {
+            self.logon_failed = logon::sync(self.draft.start_with_windows).is_err();
+        }
         self.settings = self.draft.clone();
-        self.command(
-            Task::Configure(Box::new(self.settings.clone())),
-            "Settings saved",
-        );
+        let message = if self.logon_failed {
+            "Preferences saved, but Windows startup could not be updated."
+        } else {
+            "Settings saved"
+        };
+        if window_only {
+            self.notice = message.into();
+            return;
+        }
+        self.rpc.configure(&self.settings);
+        self.command(Task::Configure(Box::new(self.settings.clone())), message);
         self.thumbs.cache.clear();
         self.refresh();
     }
@@ -555,6 +675,7 @@ impl App {
             (Page::Matches, Key::Num2),
             (Page::Events, Key::Num3),
             (Page::Settings, Key::Num4),
+            (Page::About, Key::Num5),
         ] {
             if page == Page::Events {
                 ui.add_space(8.);
@@ -615,6 +736,11 @@ impl App {
                     p.circle_stroke(c, 8., pen);
                     p.circle_filled(c, 3.5, color);
                 }
+                Page::About => {
+                    p.circle_stroke(c, 8., pen);
+                    p.circle_filled(c - vec2(0., 3.5), 1.1, color);
+                    p.line_segment([c - vec2(0., 0.5), c + vec2(0., 4.)], pen);
+                }
                 Page::Settings => {
                     for y in [-4., 4.] {
                         p.line_segment([c + vec2(-8., y), c + vec2(8., y)], pen);
@@ -641,50 +767,58 @@ impl App {
             }
             r.on_hover_text(format!("Ctrl+{}", key.name()));
         }
-        ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
-            if ui.button("Quit RiftClips").clicked() {
-                ui.ctx().data_mut(|d| d.insert_temp(Id::new("quit"), true));
-                ui.ctx().send_viewport_cmd(ViewportCommand::Close);
-            }
-            if matches!(self.updater.status, Some(Status::Available(..)))
-                && primary(ui, "Update available")
+        if ui.available_height() < 260. {
+            ScrollArea::vertical()
+                .id_salt("sidebar-status")
+                .show(ui, |ui| self.sidebar_status(ui));
+        } else {
+            ui.with_layout(Layout::bottom_up(Align::Min), |ui| self.sidebar_status(ui));
+        }
+    }
+
+    fn sidebar_status(&mut self, ui: &mut Ui) {
+        if ui.button("Quit RiftClips").clicked() {
+            ui.ctx().data_mut(|d| d.insert_temp(Id::new("quit"), true));
+            ui.ctx().send_viewport_cmd(ViewportCommand::Close);
+        }
+        if matches!(self.updater.status, Some(Status::Available(..)))
+            && primary(ui, "Update available")
+        {
+            self.section = 4;
+            self.page = Page::Settings;
+        }
+        if cfg!(debug_assertions) {
+            if let Some(name) = &self.development.branch
+                && name != concat!("v", env!("CARGO_PKG_VERSION"))
             {
-                self.section = 4;
-                self.page = Page::Settings;
+                ui.add(Label::new(name).truncate()).on_hover_text(name);
             }
-            if cfg!(debug_assertions) {
-                if let Some(name) = &self.development.branch
-                    && name != concat!("v", env!("CARGO_PKG_VERSION"))
-                {
-                    ui.add(Label::new(name).truncate()).on_hover_text(name);
-                }
-                ui.label(RichText::new("Development").strong().color(GREEN));
-            }
-            ui.add_space(6.);
-            muted(
-                ui,
-                format!(
-                    "{:.2} GB in library",
-                    self.clips
-                        .iter()
-                        .filter(|c| !c.export)
-                        .map(|c| c.bytes)
-                        .sum::<u64>() as f64
-                        / 1e9
-                ),
-            );
-            if self.retrying && ui.button("Retry capture now").clicked() {
-                self.command(Task::Retry, "Retrying capture...");
-            }
-            ui.label(RichText::new(&self.state).color(if self.retrying {
-                Color32::LIGHT_RED
-            } else if self.state.ends_with("Buffer active") {
-                GREEN
-            } else {
-                SOFT
-            }));
-            ui.separator();
-        });
+            ui.label(RichText::new("Development").strong().color(GREEN));
+        }
+        ui.add_space(6.);
+        muted(
+            ui,
+            format!(
+                "{:.2} GB in library",
+                self.clips
+                    .iter()
+                    .filter(|c| !c.export)
+                    .map(|c| c.bytes)
+                    .sum::<u64>() as f64
+                    / 1e9
+            ),
+        );
+        if self.retrying && ui.button("Retry capture now").clicked() {
+            self.command(Task::Retry, "Retrying capture...");
+        }
+        ui.label(RichText::new(&self.state).color(if self.retrying {
+            Color32::LIGHT_RED
+        } else if self.state.ends_with("Buffer active") {
+            GREEN
+        } else {
+            SOFT
+        }));
+        ui.separator();
     }
     fn updates(&mut self, ui: &mut Ui) {
         // Surface a pending installer on the recording page before a game starts.
@@ -843,6 +977,7 @@ impl App {
             1 => self.audio_settings(ui),
             2 => self.sharing(ui, obs),
             3 => self.league(ui, obs),
+            6 => preferences::windows(ui, &mut self.draft, self.tray.is_some(), self.logon_failed),
             5 => {
                 if ui
                     .checkbox(&mut self.draft.high_contrast, "High contrast controls")
@@ -856,6 +991,7 @@ impl App {
                     for (keys, action) in [
                         ("Ctrl+1 / Ctrl+2", "Clips / Full matches"),
                         ("Ctrl+3 / Ctrl+4", "Capture events / Settings"),
+                        ("Ctrl+5", "About RiftClips"),
                         ("Ctrl+F", "Search the library"),
                         ("Escape", "Clear filters while searching"),
                         ("Ctrl+S", "Save pending settings"),
@@ -870,6 +1006,17 @@ impl App {
             _ => {
                 self.updates(ui);
                 self.development.show(ui);
+                ui.separator();
+                ui.label("Local report includes version, capture settings, audio input count and availability checks. Paths and logs are excluded.");
+                if ui.button("Export diagnostic report").clicked() {
+                    self.notice = match queue_media(
+                        self.workers.as_ref().map(|w| &w.media),
+                        Work::Diagnostics(self.settings.clone()),
+                    ) {
+                        Ok(()) => "Saving report…".into(),
+                        Err(e) => e.into(),
+                    };
+                }
             }
         }
     }
@@ -921,13 +1068,29 @@ impl App {
         let obs = self.draft.engine == Engine::Obs;
         if !obs {
             use crate::banners::Game;
+            ui.checkbox(&mut self.draft.auto_detect, "Automatically detect the game");
+            if self.draft.auto_detect {
+                muted(
+                    ui,
+                    "Captures one visible supported game at a time, including menus outside League. Full recording applies to all games. Choose a game below to edit event settings.",
+                );
+            }
             ui.horizontal_wrapped(|ui| {
-                ui.label("Game");
+                ui.label(if self.draft.auto_detect {
+                    "Edit settings for"
+                } else {
+                    "Game"
+                });
                 for game in [Game::League, Game::Tft, Game::Valorant, Game::Siege] {
                     ui.selectable_value(&mut self.draft.game, game, game.label());
                 }
             });
-            if self.draft.other_game() {
+            if self.draft.auto_detect {
+                muted(
+                    ui,
+                    "League and TFT require local game mode data. Valorant and Siege highlights require OCR.",
+                );
+            } else if self.draft.other_game() {
                 muted(
                     ui,
                     "Experimental · Captures the selected window including menus.",
@@ -941,7 +1104,7 @@ impl App {
             } else {
                 muted(
                     ui,
-                    "League game window only   ·   Game audio   ·   Automatic AMD or NVIDIA H.264",
+                    "League game window only   ·   Game audio   ·   Hardware video encoding",
                 );
             }
         }
@@ -972,6 +1135,43 @@ impl App {
         });
         if !obs {
             use crate::config::{FrameRate, Quality, Resolution};
+            ui.checkbox(&mut self.draft.quick_sync, "Require Intel Quick Sync")
+                .on_hover_text(
+                    "When off, automatically try NVIDIA, AMD and Intel hardware in order.",
+                );
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Recording codec");
+                ui.selectable_value(&mut self.draft.hevc, false, "H.264");
+                ui.selectable_value(&mut self.draft.hevc, true, "HEVC")
+                    .on_hover_text("Requires a hardware HEVC encoder and a compatible player.");
+            });
+            if let Some(rx) = &self.benchmark {
+                match rx.try_recv() {
+                    Err(mpsc::TryRecvError::Empty) => {}
+                    result => {
+                        self.benchmark_result =
+                            result.unwrap_or_else(|_| "Benchmark interrupted.".into());
+                        self.benchmark = None;
+                    }
+                }
+            }
+            let busy = self.benchmark.is_some();
+            if ui.add_enabled(!busy, Button::new(if busy { "Testing encoders…" } else { "Benchmark encoders" }))
+                .on_hover_text("Encode 120 synthetic frames per encoder at the selected settings using saved FFmpeg. Includes startup time. Run outside a match to avoid GPU contention.")
+                .clicked() {
+                let (tx, rx) = mpsc::channel();
+                let mut s = self.settings.clone();
+                s.resolution = self.draft.resolution;
+                s.frame_rate = self.draft.frame_rate;
+                s.quality = self.draft.quality;
+                match queue_media(self.workers.as_ref().map(|w| &w.editor), Work::Benchmark(s, tx)) {
+                    Ok(()) => { self.benchmark = Some(rx); self.benchmark_result.clear(); }
+                    Err(reason) => self.benchmark_result = reason.into(),
+                }
+            }
+            if !self.benchmark_result.is_empty() {
+                muted(ui, &self.benchmark_result);
+            }
             ui.horizontal_wrapped(|ui| {
                 ui.label("Resolution");
                 for resolution in Resolution::ALL {
@@ -1077,6 +1277,24 @@ impl App {
         if self.setup.is_none() {
             ui.add_space(14.);
             ui.strong("Storage");
+            if ui
+                .add_enabled(
+                    self.draft.library == self.settings.library,
+                    Button::new("Recover interrupted matches"),
+                )
+                .on_hover_text(
+                    "Try to rebuild unfinished full matches. Original .ts files are kept.",
+                )
+                .clicked()
+            {
+                self.notice = match queue_media(
+                    self.workers.as_ref().map(|w| &w.media),
+                    Work::Recover(self.settings.clone()),
+                ) {
+                    Ok(()) => "Checking unfinished matches…".into(),
+                    Err(e) => e.into(),
+                };
+            }
         }
         ui.horizontal_wrapped(|ui| {
             let bytes = self.clips.iter().map(|c| c.bytes).sum::<u64>();
@@ -1106,6 +1324,19 @@ impl App {
                 }
             }
         });
+        ui.horizontal_wrapped(|ui| {
+            use crate::config::Cadence::*;
+            ui.label("Automatic recaps");
+            ui.selectable_value(&mut self.draft.recaps, Off, "Off");
+            ui.selectable_value(&mut self.draft.recaps, Weekly, "Weekly");
+            ui.selectable_value(&mut self.draft.recaps, Monthly, "Monthly");
+        });
+        if self.draft.recaps != crate::config::Cadence::Off {
+            muted(
+                ui,
+                "Checks hourly while open. Saves stats and up to five clips with first-track audio from the previous calendar period in Compilations.",
+            );
+        }
         if self.draft.limit_gb > 0 {
             ui.checkbox(
                 &mut self.draft.auto_clean,
@@ -1120,15 +1351,15 @@ impl App {
     fn sharing(&mut self, ui: &mut Ui, obs: bool) {
         muted(
             ui,
-            "Choose a file size limit for Discord copies. Originals stay in your library.",
+            "Choose your Discord plan for exported copies. Originals stay in your library.",
         );
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.checkbox(
                 &mut self.draft.auto_export,
                 "Prepare Discord copies automatically",
             );
-            for cap in [10, 50, 500] {
-                ui.selectable_value(&mut self.draft.cap, cap, format!("{cap} MB"));
+            for (cap, plan) in [(10, "Free"), (50, "Nitro Classic"), (500, "Nitro")] {
+                ui.selectable_value(&mut self.draft.cap, cap, plan);
             }
         });
         if obs {
@@ -1137,6 +1368,20 @@ impl App {
                 "Exports include the first audio track, which may contain voice chat.",
             );
         }
+        ui.horizontal_wrapped(|ui| {
+            let name = ui.label("Discord watermark");
+            ui.add(
+                TextEdit::singleline(&mut self.draft.watermark)
+                    .char_limit(32)
+                    .hint_text("Optional channel name"),
+            )
+            .labelled_by(name.id);
+        });
+        if let Err(e) = self.draft.brand() {
+            ui.colored_label(ui.visuals().error_fg_color, e.to_string());
+        }
+        ui.separator();
+        self.rpc.settings(ui, &mut self.draft);
     }
     fn league(&mut self, ui: &mut Ui, obs: bool) {
         ui.checkbox(
@@ -1224,6 +1469,7 @@ impl App {
                 "League & rank",
                 "Updates",
                 "Accessibility",
+                "Windows",
             ]
             .iter()
             .enumerate()
@@ -1319,8 +1565,9 @@ impl App {
         }
     }
     fn gallery(&mut self, ui: &mut Ui) {
-        session_summary(ui, &self.session, &self.points);
+        session_summary(ui, &self.session, &self.points, &mut self.recap);
         let matches = self.page == Page::Matches;
+        dashboard::show(ui, &self.clips, &mut self.player);
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().interact_size.y = 34.;
 
@@ -1341,12 +1588,14 @@ impl App {
             if shortcut(ui.ctx(), Key::F) {
                 search.request_focus();
             }
-            if (self.favourites
+            if (self.archive != Archive::default()
+                || self.favourites
                 || !self.search[usize::from(matches)].is_empty()
                 || (!matches && self.filter != 0))
                 && (Icon::Close.button(ui, "Clear filters").clicked()
                     || (search.lost_focus() && ui.input(|i| i.key_pressed(Key::Escape))))
             {
+                self.archive = Archive::default();
                 self.favourites = false;
                 self.search[usize::from(matches)].clear();
                 if !matches {
@@ -1369,6 +1618,23 @@ impl App {
                     });
                 filter.response.on_hover_text("Filter by event");
             }
+            if !self.views.items.is_empty() || self.views.invalid {
+                ui.menu_button("Views", |ui| {
+                    for view in &self.views.items {
+                        if ui.button(&view.name).clicked() {
+                            self.search[usize::from(matches)].clone_from(&view.query);
+                            self.favourites = view.favourites;
+                            if !matches {
+                                self.filter = 0;
+                            }
+                            ui.close();
+                        }
+                    }
+                    if self.views.invalid {
+                        ui.label("Some view extensions could not be loaded.");
+                    }
+                });
+            }
             Icon::Star.toggle(ui, "Favourites only", &mut self.favourites);
             if ui
                 .button(if self.reverse {
@@ -1381,6 +1647,7 @@ impl App {
                 self.reverse = !self.reverse;
             }
         });
+        self.archive.show(ui);
         let query = self.search[usize::from(matches)].trim().to_lowercase();
         let terms: Vec<_> = query.split_whitespace().collect();
         let event =
@@ -1393,11 +1660,22 @@ impl App {
                     && (!self.favourites || c.favourite())
                     && c.is_match() == matches
                     && event.as_ref().is_none_or(|name| c.title.contains(name))
+                    && self.archive.accepts(c)
                     && c.matches_terms(&terms)
             })
             .collect::<Vec<_>>();
         if self.reverse {
             rows.reverse();
+        }
+        if !rows.is_empty() {
+            muted(
+                ui,
+                format!(
+                    "{} recordings · {:.1} MB",
+                    rows.len(),
+                    rows.iter().map(|c| c.bytes as f64).sum::<f64>() / 1e6
+                ),
+            );
         }
         if rows.is_empty() {
             ui.add_space((ui.available_height() * 0.27).max(0.));
@@ -1406,9 +1684,14 @@ impl App {
                     ui.spinner();
                     return;
                 }
-                if self.favourites || !query.is_empty() || (!matches && self.filter != 0) {
+                if self.archive != Archive::default()
+                    || self.favourites
+                    || !query.is_empty()
+                    || (!matches && self.filter != 0)
+                {
                     ui.heading("No matches found");
                     if ui.button("Clear filters").clicked() {
+                        self.archive = Archive::default();
                         self.favourites = false;
                         self.search[usize::from(matches)].clear();
                         if !matches {
@@ -1453,11 +1736,20 @@ impl App {
         }
         let id = self.page.title();
         let mut scroll = ScrollArea::vertical().id_salt(id);
-        let filtered = !query.is_empty() || self.filter != 0 || self.favourites;
+        let filtered = self.archive != Archive::default()
+            || !query.is_empty()
+            || self.filter != 0
+            || self.favourites;
         let changed = ui.data_mut(|data| {
             let key = Id::new(("filters", id));
-            let current = (query, self.filter, self.reverse, self.favourites);
-            let old = data.get_temp::<(String, usize, bool, bool)>(key);
+            let current = (
+                query,
+                self.filter,
+                self.reverse,
+                self.favourites,
+                self.archive,
+            );
+            let old = data.get_temp::<(String, usize, bool, bool, Archive)>(key);
             let changed = old.as_ref() != Some(&current);
             if changed {
                 data.insert_temp(key, current);
@@ -1556,6 +1848,7 @@ impl App {
                             }
                             let mut play = false;
                             let mut share = false;
+                            let mut conversion = None;
                             let mut favourite = false;
                             let mut remove = false;
                             let mut folder = false;
@@ -1593,6 +1886,15 @@ impl App {
                                 );
                                 if ui.button("Open folder").clicked() {
                                     folder = true;
+                                    ui.close();
+                                }
+                                let action=if clip.file.extension().is_some_and(|e|e.eq_ignore_ascii_case("mkv")) {"Remux to MP4"}else{"Remux to MKV"};
+if ui.button(action).on_hover_text("Copy every stream to a new file without re-encoding. Keeps the original.").clicked(){
+conversion=Some(media::Conversion::Remux);
+ui.close();
+}
+if ui.button("Encode AV1 copy…").on_hover_text("Save an MKV at the selected recording bitrate with all audio tracks. Requires AV1 hardware.").clicked() {
+                                    conversion = Some(media::Conversion::Av1);
                                     ui.close();
                                 }
                                 if !matches && ui.button("Copy for Discord").clicked() {
@@ -1717,6 +2019,13 @@ impl App {
                             if folder && media::open_folder(&clip.file).is_err() {
                                 self.notice = "Cannot open folder".into();
                             }
+                            if let Some(mode) = conversion {
+                                let job = Work::Convert(clip.file.clone(), self.settings.clone(), mode);
+                                self.notice = match queue_media(self.workers.as_ref().map(|w| &w.media), job) {
+                                    Ok(()) => "Preparing video copy…".into(),
+                                    Err(reason) => reason.into(),
+                                };
+                            }
                             if copy || share {
                                 let job = Work::Export(clip.file.clone(), self.settings.clone());
                                 self.notice =
@@ -1734,28 +2043,65 @@ impl App {
     }
 }
 
+fn close_to_tray(ctx: &Context, enabled: bool, tray_available: bool) {
+    if enabled
+        && tray_available
+        && ctx.input(|i| i.viewport().close_requested())
+        && !ctx.data(|d| d.get_temp::<bool>(Id::new("quit")).unwrap_or_default())
+    {
+        ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+        ctx.send_viewport_cmd(ViewportCommand::Visible(false));
+    }
+}
+
+#[test]
+fn closing_only_hides_when_enabled_and_quit_was_not_requested() {
+    for (enabled, tray, quit, hide) in [
+        (true, true, false, true),
+        (false, true, false, false),
+        (true, false, false, false),
+        (true, true, true, false),
+    ] {
+        let mut input = RawInput::default();
+        input
+            .viewports
+            .get_mut(&ViewportId::ROOT)
+            .unwrap()
+            .events
+            .push(ViewportEvent::Close);
+        let output = Context::default().run(input, |ctx| {
+            ctx.data_mut(|d| d.insert_temp(Id::new("quit"), quit));
+            close_to_tray(ctx, enabled, tray);
+        });
+        let commands = &output.viewport_output[&ViewportId::ROOT].commands;
+        assert_eq!(commands.contains(&ViewportCommand::CancelClose), hide);
+        assert_eq!(commands.contains(&ViewportCommand::Visible(false)), hide);
+    }
+}
+
 impl eframe::App for App {
     fn update(&mut self, ctx: &Context, _: &mut eframe::Frame) {
-        if ctx.input(|i| i.viewport().close_requested())
-            && self.startup.is_none()
-            && self.tray.is_some()
-            && !ctx.data(|d| d.get_temp::<bool>(Id::new("quit")).unwrap_or_default())
-        {
-            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
-            ctx.send_viewport_cmd(ViewportCommand::Visible(false));
+        if self.startup.is_none() {
+            close_to_tray(ctx, self.settings.close_to_tray, self.tray.is_some());
         }
         ctx.request_repaint_after(Duration::from_millis(300));
         self.updater.poll(self.settings.check_updates);
+        self.rpc.poll();
+        let mut exported = false;
         for msg in self.workers.as_ref().unwrap().rx.try_iter() {
             match msg {
                 Update::Notice(n) => self.notice = n,
+                Update::Exported => exported = true,
                 Update::ScanFailed(n) => {
                     self.notice = n;
                     self.loading = false;
                 }
                 Update::Rank(r) => self.rank = r,
                 Update::Overlay(ready) => self.overlay_ready = ready,
-                Update::Session(s) => self.session = s,
+                Update::Session { totals, recap } => {
+                    self.session = totals;
+                    self.recap = recap;
+                }
                 Update::Points(s) => self.points = s,
                 Update::State(s, retrying) => {
                     if let Some(splash) = &mut self.startup {
@@ -1770,6 +2116,9 @@ impl eframe::App for App {
                 }
             }
         }
+        if exported {
+            self.refresh();
+        }
         if let Some(splash) = &self.startup {
             if let Some(status) = splash.status(self.loading) {
                 splash.show(ctx, &self.logo, status);
@@ -1782,7 +2131,7 @@ impl eframe::App for App {
                 ctx,
                 &self.logo,
                 &self.settings,
-                &self.workers.as_ref().unwrap().media,
+                &self.workers.as_ref().unwrap().editor,
             ) {
                 Ok(false) => {}
                 Ok(true) => self.player = None,
@@ -1816,13 +2165,26 @@ impl eframe::App for App {
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     ui.heading(RichText::new(self.page.title()).size(25.).strong());
+                    let pending = self
+                        .workers
+                        .as_ref()
+                        .unwrap()
+                        .pending
+                        .load(std::sync::atomic::Ordering::Relaxed);
+                    if pending > 0 {
+                        muted(ui, format!("MP4 exports · {pending}"));
+                    }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if matches!(self.page, Page::Clips | Page::Matches) {
                             if Icon::Refresh.button(ui, "Refresh library").clicked() {
                                 self.refresh();
                             }
+                        } else if self.page == Page::About {
+                            muted(ui, concat!("RiftClips v", env!("CARGO_PKG_VERSION")));
                         } else {
-                            let dirty = self.settings != self.draft || !self.password.is_empty();
+                            let dirty = self.settings != self.draft
+                                || !self.password.is_empty()
+                                || self.logon_failed;
                             let save = ui.add_enabled_ui(dirty, |ui| primary(ui, "Save settings"));
                             if save.inner || (dirty && shortcut(ctx, Key::S)) {
                                 self.save();
@@ -1850,6 +2212,7 @@ impl eframe::App for App {
                     Page::Settings => {
                         self.settings_page(ui);
                     }
+                    Page::About => about::show(ui, &mut self.about, &self.logo),
                     _ => self.gallery(ui),
                 }
             });
@@ -1857,8 +2220,41 @@ impl eframe::App for App {
         self.confirm_cleanup(ctx);
     }
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
+        drop(self.player.take());
         self.workers.take().unwrap().shutdown();
     }
+}
+
+#[test]
+fn library_headers_show_counts_only_inside_the_viewport() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("test.mkv"), [0; 512]).unwrap();
+    let clip = media::scan(dir.path()).unwrap().pop().unwrap();
+    let mut sheets = HashMap::new();
+    let output = Context::default().run(
+        RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(600., 120.))),
+            ..Default::default()
+        },
+        |ctx| {
+            CentralPanel::default().show(ctx, |ui| {
+                ScrollArea::vertical().show(ui, |ui| {
+                    for count in 1..=10 {
+                        group_header(ui, &mut sheets, &clip, count, false);
+                    }
+                });
+            });
+        },
+    );
+    let painted = |label| {
+        output
+            .shapes
+            .iter()
+            .any(|s| matches!(&s.shape, Shape::Text(text) if text.galley.text() == label))
+    };
+    assert!(painted("1 clip"));
+    assert!(painted("2 clips"));
+    assert!(!painted("10 clips"));
 }
 
 #[cfg(test)]

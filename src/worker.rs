@@ -57,6 +57,7 @@ pub enum Work {
     Trim(Source, Job, Settings),
     Export(PathBuf, Settings),
     Waveform(PathBuf, Settings, usize, f64, mpsc::Sender<Option<Vec<u8>>>),
+    Recover(Settings),
     Probe(PathBuf, Settings, mpsc::Sender<Option<usize>>),
     Reel(
         PathBuf,
@@ -196,6 +197,12 @@ fn process(job: Work, ui: &Ui) -> Result<()> {
         Work::Waveform(file, s, track, start, reply) => {
             let _ = reply.send(media::waveform(&s, &file, track, start).ok());
             return Ok(());
+        }
+        Work::Recover(s) => {
+            let report = media::recovery::recover(&s)
+                .context("Cannot scan the library for interrupted recordings")?;
+            let _ = ui.send(Update::Notice(report));
+            s.library
         }
         Work::Probe(file, s, reply) => {
             let _ = reply.send(media::tracks(&s, &file).ok());

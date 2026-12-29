@@ -48,6 +48,12 @@ impl Clip {
         terms.iter().all(|term| self.search.contains(term))
     }
     fn match_title(title: &str) -> bool {
+        if title
+            .strip_prefix("Recovered ")
+            .is_some_and(recovery::capture_name)
+        {
+            return true;
+        }
         let Some((stamp, label)) = title.split_once(" - ") else {
             return false;
         };
@@ -61,6 +67,7 @@ impl Clip {
     }
 }
 pub mod annotation;
+pub mod recovery;
 pub fn scan(root: &Path) -> Result<Vec<Clip>> {
     let mut clips = vec![];
     if !root.try_exists()? {

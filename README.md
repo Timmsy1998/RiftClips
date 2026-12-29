@@ -121,6 +121,12 @@ These signals use the local game feed. They can miss plays between samples. Enab
 
 ## Find and share clips
 
+RiftClips opens on **Dashboard** after setup. Check your session and LP changes, choose a saved match and play its highlights in order or open the full recording. Without match results, the dashboard shows recent recordings.
+
+Select **Last 10**, **Last 20** or **All saved** to track completed games with a known result. Choose running win rate, KDA or CS per minute. The oldest matches are on the left. Longer histories group matches into up to 20 bars. Streaks cover the selected range and missing CS readings are skipped. Deleting the last recording of a game removes it from the dashboard.
+
+Press **Ctrl+Home** to return, **Ctrl+F** to search clips from Dashboard, **Ctrl+1** for Clips or **Ctrl+2** for Full matches.
+
 - **Clips** groups recordings by local day and match start. Search by champion, queue or date. Champion portraits work offline. Dates and times are local.
 - Click a thumbnail to play in a separate RiftClips window. Playback loops by default. Use **Loop playback** under **Edit** > **Playback** to toggle looping for the video and selection previews. Drag the timeline to seek or use the left and right arrows to skip five seconds. Click the video or press **Space** to pause or resume. Adjust volume with the speaker slider, press **M** to mute or **F** for fullscreen. **Esc** leaves fullscreen or closes the player. If Windows cannot decode a recording, RiftClips automatically retries in the bundled FFplay window. Use **Space** to pause, arrow keys to seek, **F** for fullscreen and **Q** to close. No system codec installation is needed for this player.
 - Under **Edit** > **Audio**, adjust levels, mute or solo tracks and inspect waveforms. **Save clip** keeps separate tracks in order, including muted tracks as silence. Enable **Mix to one stereo track** to combine tracks instead. Each mode remembers its own mutes. Preview plays the original audio. Muting a source does not remove it from an existing full mix on track 1.

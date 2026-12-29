@@ -378,6 +378,14 @@ fn session_counts_only_finished_games() {
     assert_eq!(session.add(sample).unwrap(), "1W 1L   2/4/6 K/D/A   3m");
 }
 impl Summary {
+    pub fn kda(self) -> (u16, u16, u16) {
+        (self.kills, self.deaths, self.assists)
+    }
+    pub fn farm(self) -> Option<(u16, u32)> {
+        self.cs
+            .filter(|_| self.seconds > 0)
+            .map(|cs| (cs, self.seconds))
+    }
     pub fn outcome(self) -> Option<bool> {
         self.win
     }

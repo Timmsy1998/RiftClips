@@ -14,6 +14,7 @@ pub(super) struct Editor {
 impl Editor {
     pub(super) fn button(slot: &mut Option<Self>, ui: &mut Ui, clip: &Clip, field: Field) {
         let (label, data) = match field {
+            Field::Review => return,
             Field::Name => ("Rename", &clip.name),
             Field::Note => (
                 if clip.note.as_ref().is_some_and(|(_, s)| !s.is_empty()) {
@@ -71,6 +72,7 @@ impl App {
             ui.add_enabled_ui(editor.pending.is_none(), |ui| {
                 let field = editor.field;
                 let input = match field {
+ Field::Review => return,
  Field::Note=>{
  ui.heading("Recording note");
  ui.label("Saved on this PC, even after video deletion. Clear the note to remove it.");

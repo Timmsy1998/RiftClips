@@ -11,12 +11,14 @@ use std::{
 pub enum Field {
     Name,
     Note,
+    Review,
 }
 impl Field {
     pub fn limit(self) -> usize {
         match self {
             Self::Name => 80,
             Self::Note => 2000,
+            Self::Review => 32768,
         }
     }
     fn path(self, dir: &Path, file: &Path, meta: &fs::Metadata) -> Result<PathBuf> {
@@ -32,6 +34,7 @@ impl Field {
         let suffix = match self {
             Self::Name => "name",
             Self::Note => "note",
+            Self::Review => "review",
         };
         Ok(dir.join(format!(
             "{}-{suffix}.txt",

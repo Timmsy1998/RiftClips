@@ -36,6 +36,7 @@ pub struct Settings {
     pub force_hdr: bool,
     pub full_match: bool,
     pub match_clips: bool,
+    pub dynamic_clips: bool,
     pub check_updates: bool,
     pub high_contrast: bool,
     pub rank: bool,
@@ -100,6 +101,7 @@ impl Default for Settings {
             force_hdr: false,
             full_match: false,
             match_clips: true,
+            dynamic_clips: false,
             check_updates: !cfg!(debug_assertions),
             high_contrast: false,
             rank: false,
@@ -345,6 +347,18 @@ impl Settings {
             "Each clip must last 1 to 90 seconds"
         );
         Ok(())
+    }
+    pub fn clip_capacity(&self) -> u64 {
+        if self.dynamic_clips {
+            90
+        } else {
+            self.rules
+                .values()
+                .filter(|r| r.enabled)
+                .map(|r| r.before + r.after)
+                .max()
+                .unwrap_or_default()
+        }
     }
     pub fn detecting(&self) -> bool {
         self.engine != Engine::Obs && self.auto_detect

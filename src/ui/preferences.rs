@@ -76,6 +76,7 @@ pub(super) fn events(ui: &mut Ui, draft: &mut Settings) {
         ui,
         "Set the time before and after each event. Clips must be 1 to 90 seconds long.",
     );
+    ui.checkbox(&mut draft.dynamic_clips,"Dynamic clip length").on_hover_text("Include the lead-in to nearby combat and allow at least five seconds after a play. Up to 90 seconds, subject to available replay history.");
     let width = (ui.available_width() * 0.36).clamp(155., 300.);
     for (group, indices) in [
         ("Combat", 0..7),

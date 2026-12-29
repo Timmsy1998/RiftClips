@@ -30,12 +30,7 @@ fn history(s: &Settings) -> Duration {
     } else if s.other_game() {
         BANNER_SECONDS
     } else {
-        s.rules
-            .values()
-            .filter(|r| r.enabled)
-            .map(|r| r.before + r.after)
-            .max()
-            .unwrap_or_default()
+        s.clip_capacity()
     };
     // Retain the preceding keyframe and allow for worker polling jitter.
     Duration::from_secs(longest.max(TEST_SECONDS) + 4)
@@ -702,6 +697,8 @@ mod tests {
         assert_eq!(history(&s).as_secs(), 94);
         s.rules.get_mut("Kill").unwrap().before = 15;
         assert_eq!(history(&s).as_secs(), 34);
+        s.dynamic_clips = true;
+        assert_eq!(history(&s).as_secs(), 94);
         s.game = crate::banners::Game::Tft;
         assert_eq!(history(&s).as_secs(), 29);
         s.game = crate::banners::Game::Siege;

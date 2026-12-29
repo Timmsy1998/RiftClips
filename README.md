@@ -292,7 +292,7 @@ RiftClips is a native Rust app built with egui and eframe. Press **Ctrl+5** and 
 
 ![Developer tab with James Timms, ASH Esports and the technology behind the interface, recording and playback](docs/about.png)
 
-The Developer tab checks GitHub for the developer photo when opened, at most once every five minutes while visible. It sends no account or recording details. The bundled portrait and [ASH Esports logo](https://www.ashesports.co.uk/apple-touch-icon.png) work offline. Links open in your browser.
+The Developer tab checks GitHub for the developer photo when opened, at most once every five minutes while visible. It sends no account or recording details. The bundled portrait and [ASH Esports logo](https://www.ashesports.co.uk/logo.png) work offline. Links open in your browser.
 
 ## Development
 

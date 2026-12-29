@@ -177,14 +177,17 @@ pub(super) fn show(ui: &mut Ui, section: &mut Section, artwork: &mut Artwork) {
                 ui.add_space(22.);
                 heading(ui, "Timmsy Shoutouts");
                 ui.add_space(8.);
-                ui.horizontal(|ui| {
-                    picture(ui,&mut artwork.ash,ASH,"ASH Esports logo",48.,6);
+                ui.horizontal_top(|ui| {
+                    picture(ui,&mut artwork.ash,ASH,"ASH Esports logo",56.,0);
                     ui.add_space(6.);
                     ui.vertical(|ui| {
                         ui.hyperlink_to(RichText::new("ASH Esports").size(17.).color(GREEN), "https://ashesports.co.uk");
-                        ui.label(RichText::new("League of Legends teams and stream schedule").color(SOFT));
+                        ui.label(RichText::new("League of Legends esports organisation").color(SOFT));
                     });
                 });
+                ui.add_space(4.);
+                paragraph(ui, "Forging elite League of Legends rosters through pressure, discipline, and relentless execution.");
+                paragraph(ui, "ASH Esports is building a high-performance ecosystem for serious competitors. We run structured teams, clear standards, and a culture that rewards adaptation under fire.");
                 ui.add_space(22.);
                 heading(ui, "Tech stack");
                 paragraph(ui, "RiftClips is written in Rust. The desktop interface uses egui and eframe with OpenGL.");
@@ -265,7 +268,10 @@ mod tests {
     #[test]
     fn bundled_images_and_avatar_limits() {
         assert_eq!(decode(PORTRAIT).unwrap().size, [160, 160]);
-        assert_eq!(decode(ASH).unwrap().size, [180, 180]);
+        let logo = decode(ASH).unwrap();
+        assert_eq!(logo.size, [256, 256]);
+        assert_eq!(logo[(0, 0)].a(), 0);
+        assert!(logo.pixels.iter().any(|pixel| pixel.a() == 255));
         assert!(decode(b"not an image").is_err());
         for (width, height) in [(513, 513), (160, 70), (1, 1)] {
             let mut bytes = Cursor::new(Vec::new());

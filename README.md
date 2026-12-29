@@ -22,7 +22,7 @@
 
 Save the whole fight leading up to a Baron steal or a pentakill. Choose which plays trigger a clip and how many seconds to keep on either side. RiftClips saves the video on your PC while you play.
 
-Record with a compatible AMD or NVIDIA GPU on Windows 11, or use your existing OBS setup. After the game, find a play by champion and use **Copy for Discord** to share it.
+Record with a compatible NVIDIA, AMD or Intel GPU on Windows 11, or use your existing OBS setup. After the game, find a play by champion and use **Copy for Discord** to share it.
 
 ## How does RiftClips compare with Medal and Outplayed?
 
@@ -55,7 +55,7 @@ Checked 26 December 2026 against the linked vendor guides and RiftClips v1.3.0. 
 
 | What do you want to capture? | Recording mode | Requirements |
 | --- | --- | --- |
-| The game window and game audio without OBS | [Lightweight recording](#lightweight-recording) | Windows 11 and a compatible AMD or NVIDIA GPU |
+| The game window and game audio without OBS | [Lightweight recording](#lightweight-recording) | Windows 11 and a compatible NVIDIA, AMD or Intel GPU |
 | An OBS scene with your choice of audio sources and overlays | [OBS Replay Buffer](#obs-replay-buffer) | [OBS Studio](https://obsproject.com/download) with WebSocket v5 |
 
 ### OBS Replay Buffer
@@ -85,7 +85,7 @@ Existing names block setup. If setup stops partway through, check the new profil
 
 ### Lightweight recording
 
-1. Select **Lightweight Recorder**, then click **Save settings**. You can leave OBS closed. At capture startup RiftClips tests NVIDIA then AMD with a synthetic frame and uses the first working hardware encoder. Previous AMD and NVIDIA settings migrate automatically.
+1. Select **Lightweight Recorder**, then click **Save settings**. You can leave OBS closed. At capture startup RiftClips tests NVIDIA, AMD then Intel Quick Sync with a synthetic frame and uses the first working hardware encoder. Select **Require Intel Quick Sync** to use only Intel hardware. H.264 is the default. Choose HEVC for supported hardware and players.
 2. Optionally choose **Add source** in Settings to include the default microphone or open applications such as Discord. Select up to four extras, then save. Keep each app open before capture starts. RiftClips stores the selected executable path locally and includes its process tree. If an app update changes its path, remove it and add it again. Enable **Keep separate tracks for editing** to save the full mix on track 1, game audio on track 2 and each extra source on its own track in selection order. Discord copies use the full mix even with separate tracks enabled. Check consent before recording conversations.
 3. Start a **Practice Tool** game. Wait until you can see your champion on the map. Keep the game visible. RiftClips captures the League game window and sound from its process tree. Game audio stays on. No additional sources are selected by default. In-game voice chat played by the game may still be audible.
 
@@ -122,14 +122,14 @@ If the checks below don't help, [search existing issues](https://github.com/Timm
 | Problem | What to check |
 | --- | --- |
 | Test clip button is disabled | Save your recording choice first. |
-| Lightweight capture won’t start | Open a practice game and check your GPU drivers. Run `ffmpeg -hide_banner -h filter=gfxcapture` and `ffmpeg -hide_banner -encoders` from the FFmpeg folder in CMD. Look for `gfxcapture` and either `h264_amf` (AMD) or `h264_nvenc` (NVIDIA). |
+| Lightweight capture won’t start | Open a practice game and check your GPU drivers. Run `ffmpeg -hide_banner -h filter=gfxcapture` and `ffmpeg -hide_banner -encoders` from the FFmpeg folder in CMD. Look for `gfxcapture` and `h264_amf` (AMD), `h264_nvenc` (NVIDIA) or `h264_qsv` (Intel). For HEVC, look for the corresponding `hevc_` encoder. |
 | OBS won’t connect | Open OBS, check that the WebSocket server is enabled, then import the settings again, save and check the connection. |
 | Ranked games appear as Classic | Set **League folder** and enable **Read exact queue from the local League client at match start** before your next match. Otherwise RiftClips uses the available game mode. Test clips use live match details when available. Date-only recordings appear under **Ungrouped clips** because no match details were saved. |
 | Disk space is running low | Check both your library and the OBS recording folder. OBS keeps full replays after RiftClips trims them. |
 
 ### Optional rank overlay
 
-For AMD or NVIDIA capture, set **League folder**, enable **Show my rank in the bottom-left of game clips** and save. The card becomes part of new recordings, including shared copies. It stays hidden until the League client provides rank data. Browser previews show the OBS layout.
+For Lightweight capture, set **League folder**, enable **Show my rank in the bottom-left of game clips** and save. The card becomes part of new recordings, including shared copies. It stays hidden until the League client provides rank data. Browser previews show the OBS layout.
 
 #### OBS Replay Buffer
 

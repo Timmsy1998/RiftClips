@@ -1081,6 +1081,10 @@ impl App {
         });
         if !obs {
             use crate::config::{FrameRate, Quality, Resolution};
+            ui.checkbox(&mut self.draft.quick_sync, "Require Intel Quick Sync")
+                .on_hover_text(
+                    "When off, automatically try NVIDIA, AMD and Intel hardware in order.",
+                );
             ui.horizontal_wrapped(|ui| {
                 ui.label("Recording codec");
                 ui.selectable_value(&mut self.draft.hevc, false, "H.264");

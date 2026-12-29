@@ -29,6 +29,8 @@ pub struct Settings {
     pub quality: Quality,
     #[serde(default)]
     pub hevc: bool,
+    #[serde(default)]
+    pub quick_sync: bool,
     pub resolution: Resolution,
     pub frame_rate: FrameRate,
     pub game: crate::banners::Game,
@@ -94,6 +96,7 @@ impl Default for Settings {
             port: 4455,
             quality: Quality::default(),
             hevc: false,
+            quick_sync: false,
             resolution: Resolution::default(),
             frame_rate: FrameRate::default(),
             game: Default::default(),

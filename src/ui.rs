@@ -1,4 +1,5 @@
 mod chrome;
+mod dashboard;
 mod editor;
 mod icons;
 use icons::Icon;
@@ -1321,6 +1322,7 @@ impl App {
     fn gallery(&mut self, ui: &mut Ui) {
         session_summary(ui, &self.session, &self.points);
         let matches = self.page == Page::Matches;
+        dashboard::show(ui, &self.clips, &mut self.player);
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().interact_size.y = 34.;
 

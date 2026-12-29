@@ -156,6 +156,7 @@ fn encode(s: &Settings, picks: &[Clip], tmp: &NamedTempFile) -> Result<()> {
             "-f",
             "matroska",
         ],
+        Duration::from_secs(180),
     )
 }
 

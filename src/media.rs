@@ -205,13 +205,21 @@ fn run_inputs<'a>(
     inputs: impl Iterator<Item = Vec<&'a str>>,
     output: &[&str],
 ) -> Result<()> {
-    run_files(s, tmp, inputs.map(|args| (src, args)), output)
+    let timeout = Duration::from_secs(if output.contains(&"framecrc") {
+        10
+    } else if output.contains(&"libx264") {
+        21600
+    } else {
+        90
+    });
+    run_files(s, tmp, inputs.map(|args| (src, args)), output, timeout)
 }
 fn run_files<'p, 'a>(
     s: &Settings,
     tmp: &NamedTempFile,
     inputs: impl Iterator<Item = (&'p Path, Vec<&'a str>)>,
     output: &[&str],
+    timeout: Duration,
 ) -> Result<()> {
     let mut cmd = Command::new(s.ffmpeg_executable()?);
     cmd.creation_flags(0x08000000)
@@ -248,17 +256,7 @@ fn run_files<'p, 'a>(
             );
             return Ok(());
         }
-        if start.elapsed()
-            > Duration::from_secs(if output.contains(&"framecrc") {
-                10
-            } else if output.contains(&"-filter_complex_threads") {
-                180
-            } else if output.contains(&"libx264") {
-                21600
-            } else {
-                90
-            })
-        {
+        if start.elapsed() > timeout {
             child.kill()?;
             child.wait()?;
             bail!("FFmpeg timed out");

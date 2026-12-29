@@ -1,4 +1,4 @@
-# Automatic highlights in v1.4.0
+# Automatic highlights
 
 RiftClips prefers native game events. An approved live provider would come next, followed by match results and finally optional local OCR. Priority applies to the same moment. For example, a TFT result should never suppress an earlier augment selection. No provider is bundled, and no Overwolf installation or cloud account is required.
 
@@ -13,7 +13,7 @@ Use Lightweight capture for games other than League. Enable automatic highlights
 
 ## TFT verification and limits
 
-1. Select TFT and check the League folder. TFT shares League's game executable, so switch back before playing League. Full recording captures the selected window including menus.
+1. For manual game selection, select TFT and check the League folder. TFT shares League's game executable, so switch back before playing League. Full recording captures the selected window including menus.
 2. During an active window, RiftClips checks the local Riot HTTPS service on port 2999. Only a TFT game mode and game clock from `/liveclientdata/gamestats` enable incremental `/liveclientdata/eventdata` reads. A recent `GameEnd` saves one highlight. No win or loss is inferred. The normal polling interval is at least two seconds, increasing to six seconds when unavailable.
 3. The desktop client's `/lol-gameflow/v1/session` can supply an in-progress TFT game ID even when the live API is unavailable. When capture ends or a result banner finishes its five-second post-roll, RiftClips can hold one 25-second replay tail in memory. It checks `/lol-end-of-game/v1/tft-eog-stats` for up to 20 seconds. Only the same nonzero game ID and a local placement from 1 through 8 qualify. Without an eligible result, only a detected OCR outcome can save that tail. Reconfiguring or quitting discards any unresolved tail.
 4. Verify on a real TFT match with OCR off first. Confirm the clip is for the correct game and compare any placement against the results screen. Repeat with OCR on to check duplicate suppression. A Classic match with TFT selected should produce no automatic clips once the other mode is identified. Do not share lockfiles or raw player data.

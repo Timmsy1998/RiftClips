@@ -568,6 +568,24 @@ impl Tracker {
         hit
     }
 
+    fn combat_window(&self, rule: &Rule, at: Instant, now: Instant) -> (u64, u64) {
+        let mut start = at;
+        // Walk back through the same exchange, including plays whose own
+        // clip rule is disabled. Never extend across a break in combat.
+        for &(time, marker) in self.recent.iter().rev() {
+            if !matches!(marker, 0..=6 | 9 | 10) || time > start {
+                continue;
+            }
+            if start.duration_since(time) > Duration::from_secs(12) {
+                break;
+            }
+            start = time;
+        }
+        let after = rule.after.max(5);
+        let elapsed = now.duration_since(start).as_nanos().div_ceil(1_000_000_000) as u64;
+        ((rule.before + after + elapsed).min(90), after)
+    }
+
     fn trigger(&mut self, s: &Settings, champ: &str, kind: usize, at: Instant, now: Instant) {
         self.note(at, marker_id(kind), now, s.record_match());
         let label = EVENTS[kind];
@@ -575,23 +593,21 @@ impl Tracker {
         if !rule.enabled || (s.record_match() && !s.match_clips) {
             return;
         }
+        let (length, after) = if s.dynamic_clips && matches!(kind, 0..=6 | 9 | 10 | FIGHT) {
+            self.combat_window(rule, at, now)
+        } else {
+            (rule.before + rule.after, rule.after)
+        };
         let next = Job {
             folder: self.folder.clone(),
             title: format!("{} - {champ} - {label}", Zoned::now().strftime("%H-%M-%S")),
-            length: rule.before + rule.after,
-            due: now + Duration::from_secs(rule.after),
+            length,
+            due: now + Duration::from_secs(after),
             events: vec![],
             at: now,
             kind,
         };
-        let capacity = s
-            .rules
-            .values()
-            .filter(|r| r.enabled)
-            .map(|r| r.before + r.after)
-            .max()
-            .unwrap_or_default();
-        self.enqueue(next, capacity);
+        self.enqueue(next, s.clip_capacity());
     }
 
     pub fn update(
@@ -775,6 +791,28 @@ mod tests {
         assert!(t.pending[0].title.ends_with("Fight"));
     }
 
+    #[test]
+    fn dynamic_length_tracks_unclipped_assists_and_stops_at_a_gap() {
+        let mut t = Tracker::default();
+        let mut s = Settings {
+            dynamic_clips: true,
+            ..Default::default()
+        };
+        let now = Instant::now();
+        for seconds in [34, 16, 8] {
+            t.trigger(&s, "Jinx", 6, now - Duration::from_secs(seconds), now);
+        }
+        t.trigger(&s, "Jinx", 0, now, now);
+        assert_eq!(t.pending.len(), 1);
+        assert_eq!(t.pending[0].length, 46);
+        let r = s.rules.get_mut("Kill").unwrap();
+        r.before = 75;
+        r.after = 15;
+        assert_eq!(t.combat_window(r, now, now), (90, 15));
+        r.before = 1;
+        r.after = 0;
+        assert_eq!(t.combat_window(r, now, now), (22, 5));
+    }
     #[test]
     fn queue_lookup_is_opt_in_and_once_per_match() {
         let v = json!({"activePlayer":{"riotId":"a"},"allPlayers":[{"riotId":"a","championName":"MonkeyKing"}],"gameData":{"gameTime":40,"gameMode":"CLASSIC"},"events":{"Events":[]}});

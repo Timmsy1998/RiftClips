@@ -14,6 +14,31 @@ use std::{
     time::{Duration, Instant},
 };
 
+fn diagnostic_report(s: &Settings) -> serde_json::Value {
+    serde_json::json!({
+    "schema":1,"version":env!("CARGO_PKG_VERSION"),"engine":s.engine,
+    "resolution":s.resolution,"fps":s.frame_rate.fps(),"quality":s.quality,
+    "audio_inputs":s.audio_sources.len(),"full_match":s.full_match,
+    "library_available":s.library.is_dir(),"ffmpeg_available":s.ffmpeg_executable().is_ok()
+    })
+}
+#[test]
+fn diagnostics_exclude_private_fields() {
+    let mut s = Settings {
+        library: "private-user".into(),
+        ffmpeg: "private-file.exe".into(),
+        obs: "private-token".into(),
+        ..Default::default()
+    };
+    s.rules.insert(
+        "private-event".into(),
+        s.rules.values().next().unwrap().clone(),
+    );
+    let report = diagnostic_report(&s);
+    assert_eq!(report.as_object().unwrap().len(), 10);
+    assert!(!report.to_string().contains("private"));
+}
+
 pub enum Task {
     Configure(Box<Settings>),
     Retry,
@@ -47,6 +72,7 @@ pub enum Work {
         title: String,
         settings: Settings,
     },
+    Diagnostics(Settings),
     Favourite(PathBuf, PathBuf, PathBuf, String),
     Cleanup(PathBuf, Vec<media::Removal>),
     Remove(media::Removal),
@@ -132,6 +158,24 @@ fn cleanup(items: Vec<media::Removal>, ui: &Ui) {
 fn process(job: Work, ui: &Ui) -> Result<()> {
     let mut saved = None;
     let root = match job {
+        Work::Diagnostics(s) => {
+            let dir = config::data().join("Diagnostics");
+            let save = || -> Result<PathBuf> {
+                std::fs::create_dir_all(&dir)?;
+                let mut file = tempfile::Builder::new()
+                    .prefix("riftclips-")
+                    .suffix(".json")
+                    .tempfile_in(dir)?;
+                serde_json::to_writer_pretty(&mut file, &diagnostic_report(&s))?;
+                file.as_file().sync_all()?;
+                Ok(file.keep()?.1)
+            };
+            let file = save().context("Cannot save diagnostic report")?;
+            media::open_folder(&file)
+                .context("Report saved in Diagnostics. Cannot open folder.")?;
+            let _ = ui.send(Update::Notice("Diagnostic report saved locally".into()));
+            return Ok(());
+        }
         Work::Favourite(root, file, path, old) => {
             media::annotation::toggle(&file, &path, &old)
                 .context("Cannot update favourite. Refresh the library.")?;

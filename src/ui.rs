@@ -885,6 +885,17 @@ impl App {
             _ => {
                 self.updates(ui);
                 self.development.show(ui);
+                ui.separator();
+                ui.label("Local report includes version, capture settings, audio input count and availability checks. Paths and logs are excluded.");
+                if ui.button("Export diagnostic report").clicked() {
+                    self.notice = match queue_media(
+                        self.workers.as_ref().map(|w| &w.media),
+                        Work::Diagnostics(self.settings.clone()),
+                    ) {
+                        Ok(()) => "Saving report…".into(),
+                        Err(e) => e.into(),
+                    };
+                }
             }
         }
     }

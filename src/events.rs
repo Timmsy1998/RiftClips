@@ -281,6 +281,9 @@ fn session_counts_only_finished_games() {
     assert_eq!(session.add(sample).unwrap(), "1W 1L   2/4/6 K/D/A   3m");
 }
 impl Summary {
+    pub fn outcome(self) -> Option<bool> {
+        self.win
+    }
     fn sample(v: &Value, ids: &HashSet<String>, game: f64, events: &[Value]) -> Option<Self> {
         let mut players = v["allPlayers"]
             .as_array()?

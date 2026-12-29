@@ -389,6 +389,63 @@ fn queue_media(queue: Option<&mpsc::SyncSender<Work>>, job: Work) -> Result<(), 
         })
 }
 
+#[derive(Default, Clone, Copy, PartialEq)]
+struct Archive {
+    days: u32,
+    result: Option<bool>,
+    notes: bool,
+}
+impl Archive {
+    fn show(&mut self, ui: &mut Ui) {
+        ui.horizontal_wrapped(|ui| {
+            ComboBox::from_id_salt("age")
+                .selected_text(if self.days == 0 {
+                    "All dates".into()
+                } else {
+                    format!("Last {} days", self.days)
+                })
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut self.days, 0, "All dates");
+                    for days in [7, 30, 90, 365] {
+                        ui.selectable_value(&mut self.days, days, format!("Last {days} days"));
+                    }
+                });
+            for (value, label) in [
+                (None, "Any result"),
+                (Some(true), "Wins"),
+                (Some(false), "Losses"),
+            ] {
+                ui.selectable_value(&mut self.result, value, label);
+            }
+            ui.checkbox(&mut self.notes, "With notes");
+        });
+    }
+    fn accepts(self, clip: &crate::media::Clip) -> bool {
+        clip.recent(self.days)
+            && (self.result.is_none() || self.result == clip.summary.and_then(|s| s.outcome()))
+            && (!self.notes
+                || clip
+                    .note
+                    .as_ref()
+                    .is_some_and(|(_, s)| !s.trim().is_empty()))
+    }
+}
+#[test]
+fn archive_filters_exclude_missing_information() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::write(root.path().join("play.mkv"), [0; 512]).unwrap();
+    let clips = crate::media::scan(root.path()).unwrap();
+    let mut filter = Archive {
+        days: 7,
+        ..Default::default()
+    };
+    assert!(filter.accepts(&clips[0]));
+    filter.notes = true;
+    assert!(!filter.accepts(&clips[0]));
+    filter.notes = false;
+    filter.result = Some(false);
+    assert!(!filter.accepts(&clips[0]));
+}
 pub struct App {
     setup: Option<setup::Wizard>,
     updater: Updater,
@@ -416,6 +473,7 @@ pub struct App {
     search: [String; 2],
     groups: GroupState,
     filter: usize,
+    archive: Archive,
     reverse: bool,
     player: Option<player::Player>,
     favourites: bool,
@@ -500,6 +558,7 @@ impl App {
             search: Default::default(),
             groups: Default::default(),
             filter: 0,
+            archive: Default::default(),
             reverse: false,
             player: None,
             favourites: false,
@@ -1341,12 +1400,14 @@ impl App {
             if shortcut(ui.ctx(), Key::F) {
                 search.request_focus();
             }
-            if (self.favourites
+            if (self.archive != Archive::default()
+                || self.favourites
                 || !self.search[usize::from(matches)].is_empty()
                 || (!matches && self.filter != 0))
                 && (Icon::Close.button(ui, "Clear filters").clicked()
                     || (search.lost_focus() && ui.input(|i| i.key_pressed(Key::Escape))))
             {
+                self.archive = Archive::default();
                 self.favourites = false;
                 self.search[usize::from(matches)].clear();
                 if !matches {
@@ -1381,6 +1442,7 @@ impl App {
                 self.reverse = !self.reverse;
             }
         });
+        self.archive.show(ui);
         let query = self.search[usize::from(matches)].trim().to_lowercase();
         let terms: Vec<_> = query.split_whitespace().collect();
         let event =
@@ -1393,11 +1455,22 @@ impl App {
                     && (!self.favourites || c.favourite())
                     && c.is_match() == matches
                     && event.as_ref().is_none_or(|name| c.title.contains(name))
+                    && self.archive.accepts(c)
                     && c.matches_terms(&terms)
             })
             .collect::<Vec<_>>();
         if self.reverse {
             rows.reverse();
+        }
+        if !rows.is_empty() {
+            muted(
+                ui,
+                format!(
+                    "{} recordings · {:.1} MB",
+                    rows.len(),
+                    rows.iter().map(|c| c.bytes as f64).sum::<f64>() / 1e6
+                ),
+            );
         }
         if rows.is_empty() {
             ui.add_space((ui.available_height() * 0.27).max(0.));
@@ -1406,9 +1479,14 @@ impl App {
                     ui.spinner();
                     return;
                 }
-                if self.favourites || !query.is_empty() || (!matches && self.filter != 0) {
+                if self.archive != Archive::default()
+                    || self.favourites
+                    || !query.is_empty()
+                    || (!matches && self.filter != 0)
+                {
                     ui.heading("No matches found");
                     if ui.button("Clear filters").clicked() {
+                        self.archive = Archive::default();
                         self.favourites = false;
                         self.search[usize::from(matches)].clear();
                         if !matches {
@@ -1453,11 +1531,20 @@ impl App {
         }
         let id = self.page.title();
         let mut scroll = ScrollArea::vertical().id_salt(id);
-        let filtered = !query.is_empty() || self.filter != 0 || self.favourites;
+        let filtered = self.archive != Archive::default()
+            || !query.is_empty()
+            || self.filter != 0
+            || self.favourites;
         let changed = ui.data_mut(|data| {
             let key = Id::new(("filters", id));
-            let current = (query, self.filter, self.reverse, self.favourites);
-            let old = data.get_temp::<(String, usize, bool, bool)>(key);
+            let current = (
+                query,
+                self.filter,
+                self.reverse,
+                self.favourites,
+                self.archive,
+            );
+            let old = data.get_temp::<(String, usize, bool, bool, Archive)>(key);
             let changed = old.as_ref() != Some(&current);
             if changed {
                 data.insert_temp(key, current);

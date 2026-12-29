@@ -2,7 +2,7 @@
 use anyhow::{Context, Result, ensure};
 use std::{fs, io::Write, path::Path, ptr::null_mut};
 use windows_sys::Win32::{
-    Foundation::{CloseHandle, ERROR_FILE_NOT_FOUND, INVALID_HANDLE_VALUE},
+    Foundation::{CloseHandle, ERROR_FILE_NOT_FOUND, ERROR_NO_MORE_FILES, INVALID_HANDLE_VALUE},
     System::{
         Diagnostics::ToolHelp::{
             CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
@@ -22,8 +22,11 @@ pub(super) fn running() -> Result<bool> {
             ..Default::default()
         };
         let mut ok = Process32FirstW(h, &mut entry);
-        let mut found = false;
-        while ok != 0 {
+        let result = loop {
+            if ok == 0 {
+                // Read the enumeration error before CloseHandle can overwrite it.
+                break enumeration_end(std::io::Error::last_os_error());
+            }
             let len = entry
                 .szExeFile
                 .iter()
@@ -40,14 +43,32 @@ pub(super) fn running() -> Result<bool> {
             .iter()
             .any(|n| name.eq_ignore_ascii_case(n))
             {
-                found = true;
-                break;
+                break Ok(true);
             }
             ok = Process32NextW(h, &mut entry);
-        }
+        };
         CloseHandle(h);
-        Ok(found)
+        result
     }
+}
+
+fn enumeration_end(error: std::io::Error) -> Result<bool> {
+    if error.raw_os_error() == Some(ERROR_NO_MORE_FILES as i32) {
+        Ok(false)
+    } else {
+        Err(error).context("Could not enumerate processes")
+    }
+}
+
+#[test]
+fn only_completed_enumeration_allows_launch() {
+    use std::io::Error;
+    use windows_sys::Win32::Foundation::ERROR_ACCESS_DENIED;
+    assert!(matches!(
+        enumeration_end(Error::from_raw_os_error(ERROR_NO_MORE_FILES as i32)),
+        Ok(false)
+    ));
+    assert!(enumeration_end(Error::from_raw_os_error(ERROR_ACCESS_DENIED as i32)).is_err());
 }
 
 pub(super) fn prepare() -> Result<()> {

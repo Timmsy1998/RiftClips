@@ -368,19 +368,8 @@ fn capture_encoder(cmd: &mut Command, s: &Settings, encoder: [&str; 5]) {
         ]);
 }
 
-// Try a real frame. An encoder listed by FFmpeg may lack compatible hardware or drivers.
-fn detect(s: &Settings) -> Result<[&'static str; 5]> {
-    ensure!(
-        s.engine == Engine::Lightweight,
-        "Check Lightweight Recorder and FFmpeg settings"
-    );
-    let (width, height) = s.resolution.dimensions();
-    let executable = s.ffmpeg_executable()?;
-    let probe_input = format!(
-        "color=size={width}x{height}:rate={},format=nv12",
-        s.frame_rate.fps()
-    );
-    for encoder in [
+fn candidates(s: &Settings) -> impl Iterator<Item = [&'static str; 5]> {
+    [
         [
             if s.hevc { "hevc_nvenc" } else { "h264_nvenc" },
             "-preset",
@@ -395,7 +384,31 @@ fn detect(s: &Settings) -> Result<[&'static str; 5]> {
             "-usage",
             "lowlatency",
         ],
-    ] {
+        [
+            if s.hevc { "hevc_qsv" } else { "h264_qsv" },
+            "-preset",
+            "veryfast",
+            "-async_depth",
+            "1",
+        ],
+    ]
+    .into_iter()
+    .filter(move |e| !s.quick_sync || e[0].ends_with("_qsv"))
+}
+
+// Try a real frame. An encoder listed by FFmpeg may lack compatible hardware or drivers.
+fn detect(s: &Settings) -> Result<[&'static str; 5]> {
+    ensure!(
+        s.engine == Engine::Lightweight,
+        "Check Lightweight Recorder and FFmpeg settings"
+    );
+    let (width, height) = s.resolution.dimensions();
+    let executable = s.ffmpeg_executable()?;
+    let probe_input = format!(
+        "color=size={width}x{height}:rate={},format=nv12",
+        s.frame_rate.fps()
+    );
+    for encoder in candidates(s) {
         let mut cmd = Command::new(executable);
         cmd.creation_flags(0x08000000).args([
             "-nostdin",
@@ -749,6 +762,19 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn quick_sync_selection() {
+        let mut s = Settings::default();
+        assert_eq!(
+            candidates(&s).map(|e| e[0]).collect::<Vec<_>>(),
+            ["h264_nvenc", "h264_amf", "h264_qsv"]
+        );
+        s.quick_sync = true;
+        for (hevc, codec) in [(false, "h264_qsv"), (true, "hevc_qsv")] {
+            s.hevc = hevc;
+            assert_eq!(candidates(&s).map(|e| e[0]).collect::<Vec<_>>(), [codec]);
+        }
+    }
     #[test]
     fn capture_uses_selected_video_format() {
         let s = Settings {

@@ -462,6 +462,7 @@ fn archive_filters_exclude_missing_information() {
     assert!(!filter.accepts(&clips[0]));
 }
 pub struct App {
+    rpc: crate::rpc::Service,
     setup: Option<setup::Wizard>,
     updater: Updater,
     development: crate::development::Launcher,
@@ -546,8 +547,11 @@ impl App {
         );
         let workers = Workers::start(settings.clone());
         let tray = tray(ctx, &icon).ok();
+        let setup = setup::Wizard::first_run();
+        let rpc = crate::rpc::Service::new(setup.is_none().then_some(&settings));
         let mut app = Self {
-            setup: setup::Wizard::first_run(),
+            setup,
+            rpc,
             updater: Updater::default(),
             development: crate::development::Launcher::new(),
             workers: Some(workers),
@@ -623,6 +627,7 @@ impl App {
         self.setup = None;
         self.password = String::new();
         self.settings = self.draft.clone();
+        self.rpc.configure(&self.settings);
         self.command(
             Task::Configure(Box::new(self.settings.clone())),
             "Settings saved",
@@ -1313,6 +1318,8 @@ impl App {
         if let Err(e) = self.draft.brand() {
             ui.colored_label(ui.visuals().error_fg_color, e.to_string());
         }
+        ui.separator();
+        self.rpc.settings(ui, &mut self.draft);
     }
     fn league(&mut self, ui: &mut Ui, obs: bool) {
         ui.checkbox(
@@ -1985,6 +1992,7 @@ impl eframe::App for App {
         }
         ctx.request_repaint_after(Duration::from_millis(300));
         self.updater.poll(self.settings.check_updates);
+        self.rpc.poll();
         let mut exported = false;
         for msg in self.workers.as_ref().unwrap().rx.try_iter() {
             match msg {

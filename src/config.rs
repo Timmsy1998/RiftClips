@@ -24,6 +24,8 @@ pub struct Settings {
     pub library: PathBuf,
     pub ffmpeg: PathBuf,
     pub obs: PathBuf,
+    pub rpc: bool,
+    pub rpc_updates: bool,
     pub league: PathBuf,
     pub port: u16,
     pub quality: Quality,
@@ -94,6 +96,8 @@ impl Default for Settings {
             ),
             ffmpeg,
             obs: r"C:\Program Files\obs-studio\bin\64bit\obs64.exe".into(),
+            rpc: !cfg!(debug_assertions),
+            rpc_updates: !cfg!(debug_assertions),
             league: r"C:\Riot Games\League of Legends".into(),
             port: 4455,
             quality: Quality::default(),
@@ -294,6 +298,7 @@ impl Settings {
         #[derive(Deserialize)]
         struct Legacy {
             automatic: Option<bool>,
+            rpc_updates: Option<bool>,
         }
         let mut s: Self = serde_json::from_slice(bytes)?;
         if (s.ffmpeg.as_os_str().is_empty() || (local(&s.ffmpeg) && !s.ffmpeg.is_file()))
@@ -304,7 +309,9 @@ impl Settings {
         for (k, r) in defaults() {
             s.rules.entry(k).or_insert(r);
         }
-        if serde_json::from_slice::<Legacy>(bytes)?.automatic == Some(false) {
+        let legacy = serde_json::from_slice::<Legacy>(bytes)?;
+        s.rpc_updates = legacy.rpc_updates.unwrap_or(s.check_updates);
+        if legacy.automatic == Some(false) {
             for rule in s.rules.values_mut() {
                 rule.enabled = false;
             }
@@ -474,6 +481,16 @@ mod tests {
         assert!(s.tft_events());
         s.banners = false;
         assert!(!s.tft_events());
+    }
+
+    #[test]
+    fn independent_rpc_preferences() {
+        let upgraded = Settings::decode(br#"{"check_updates":false}"#).unwrap();
+        assert_eq!(upgraded.rpc, !cfg!(debug_assertions));
+        assert!(!upgraded.rpc_updates);
+        let chosen =
+            Settings::decode(br#"{"rpc":false,"rpc_updates":true,"check_updates":false}"#).unwrap();
+        assert!(!chosen.rpc && chosen.rpc_updates && !chosen.check_updates);
     }
 
     #[test]

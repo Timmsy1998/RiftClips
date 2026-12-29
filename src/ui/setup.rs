@@ -128,6 +128,14 @@ impl App {
                 }
                 ui.add_space(14.);
                 ui.checkbox(
+                    &mut self.draft.rpc,
+                    "Download and start LeagueRPC by Haze to share activity on Discord",
+                );
+                ui.checkbox(
+                    &mut self.draft.rpc_updates,
+                    "Keep LeagueRPC updated independently",
+                );
+                ui.checkbox(
                     &mut self.draft.check_updates,
                     "Automatically check for updates on GitHub",
                 );

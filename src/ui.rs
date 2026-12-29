@@ -41,6 +41,7 @@ const WHITE: Color32 = Color32::from_rgb(238, 241, 244);
 
 #[derive(Clone, Copy, PartialEq)]
 enum Page {
+    Dashboard,
     Clips,
     Matches,
     Events,
@@ -50,6 +51,7 @@ enum Page {
 impl Page {
     fn title(self) -> &'static str {
         match self {
+            Self::Dashboard => "Dashboard",
             Self::Clips => "Clips",
             Self::Matches => "Full matches",
             Self::Events => "Capture events",
@@ -217,7 +219,7 @@ fn watermark_controls_fit_narrow_settings() {
 }
 
 #[test]
-fn session_text_stays_above_library_controls() {
+fn dashboard_session_text_stays_above_controls() {
     let ctx = Context::default();
     let stats = "12W 10L   120/100/205 K/D/A   659m";
     let waiting = "Waiting for League client";
@@ -608,6 +610,7 @@ pub struct App {
     sheets: HashMap<usize, TextureHandle>,
     tray: Option<TrayIcon>,
     logon_failed: bool,
+    dashboard: dashboard::Dashboard,
     clips: Vec<Clip>,
     views: extensions::Views,
     source_picker_open: bool,
@@ -682,7 +685,8 @@ impl App {
             development: crate::development::Launcher::new(),
             workers: Some(workers),
             section: 0,
-            page: Page::Clips,
+            page: Page::Dashboard,
+            dashboard: Default::default(),
             about: about::Section::default(),
             draft: settings.clone(),
             settings,
@@ -782,6 +786,7 @@ impl App {
     fn sidebar(&mut self, ui: &mut Ui) {
         ui.add_space(6.);
         for (page, key) in [
+            (Page::Dashboard, Key::Home),
             (Page::Clips, Key::Num1),
             (Page::Matches, Key::Num2),
             (Page::Events, Key::Num3),
@@ -818,6 +823,25 @@ impl App {
             let p = ui.painter();
             let pen = Stroke::new(1.6_f32, color);
             match page {
+                Page::Dashboard => {
+                    let outline = [
+                        (-9., -1.),
+                        (0., -9.),
+                        (9., -1.),
+                        (7., -1.),
+                        (7., 8.),
+                        (2., 8.),
+                        (2., 2.),
+                        (-2., 2.),
+                        (-2., 8.),
+                        (-7., 8.),
+                        (-7., -1.),
+                    ];
+                    p.add(Shape::closed_line(
+                        outline.into_iter().map(|(x, y)| c + vec2(x, y)).collect(),
+                        pen,
+                    ));
+                }
                 Page::Clips => {
                     for x in [-4.5, 4.5] {
                         for y in [-4.5, 4.5] {
@@ -909,15 +933,7 @@ impl App {
         ui.add_space(6.);
         muted(
             ui,
-            format!(
-                "{:.2} GB in library",
-                self.clips
-                    .iter()
-                    .filter(|c| !c.export)
-                    .map(|c| c.bytes)
-                    .sum::<u64>() as f64
-                    / 1e9
-            ),
+            format!("{:.2} GB in library", self.dashboard.bytes as f64 / 1e9),
         );
         if self.retrying && ui.button("Retry capture now").clicked() {
             self.command(Task::Retry, "Retrying capture...");
@@ -1100,6 +1116,7 @@ impl App {
                 ui.strong("Keyboard shortcuts");
                 Grid::new("shortcuts").spacing([26., 12.]).show(ui, |ui| {
                     for (keys, action) in [
+                        ("Ctrl+Home", "Dashboard"),
                         ("Ctrl+1 / Ctrl+2", "Clips / Full matches"),
                         ("Ctrl+3 / Ctrl+4", "Capture events / Settings"),
                         ("Ctrl+5", "About RiftClips"),
@@ -1668,10 +1685,8 @@ impl App {
             self.removal = None;
         }
     }
-    fn gallery(&mut self, ui: &mut Ui) {
-        session_summary(ui, &self.session, &self.points, &mut self.recap);
+    fn gallery(&mut self, ui: &mut Ui, focus_search: bool) {
         let matches = self.page == Page::Matches;
-        dashboard::show(ui, &self.clips, &mut self.player);
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().interact_size.y = 34.;
 
@@ -1689,7 +1704,7 @@ impl App {
                 .on_hover_text(
                     "Combine champion, event, date, victory or defeat and #tags from notes",
                 );
-            if shortcut(ui.ctx(), Key::F) {
+            if focus_search {
                 search.request_focus();
             }
             if (self.archive != Archive::default()
@@ -2215,6 +2230,7 @@ impl eframe::App for App {
                     self.retrying = retrying;
                 }
                 Update::Library(c) => {
+                    self.dashboard.refresh(&self.clips, &c);
                     self.clips = c;
                     self.loading = false;
                 }
@@ -2260,6 +2276,11 @@ impl eframe::App for App {
             )
             .show(ctx, |ui| self.sidebar(ui));
         self.edit_recording(ctx);
+        let focus_search = matches!(self.page, Page::Dashboard | Page::Clips | Page::Matches)
+            && shortcut(ctx, Key::F);
+        if focus_search && self.page == Page::Dashboard {
+            self.page = Page::Clips;
+        }
         CentralPanel::default()
             .frame(
                 Frame::new()
@@ -2279,7 +2300,7 @@ impl eframe::App for App {
                         muted(ui, format!("MP4 exports · {pending}"));
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if matches!(self.page, Page::Clips | Page::Matches) {
+                        if matches!(self.page, Page::Dashboard | Page::Clips | Page::Matches) {
                             if Icon::Refresh.button(ui, "Refresh library").clicked() {
                                 self.refresh();
                             }
@@ -2317,7 +2338,8 @@ impl eframe::App for App {
                         self.settings_page(ui);
                     }
                     Page::About => about::show(ui, &mut self.about, &self.logo),
-                    _ => self.gallery(ui),
+                    Page::Dashboard => self.dashboard_page(ui),
+                    Page::Clips | Page::Matches => self.gallery(ui, focus_search),
                 }
             });
         self.confirm_removal(ctx);

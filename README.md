@@ -86,7 +86,7 @@ Existing names block setup. If setup stops partway through, check the new profil
 ### Lightweight recording
 
 1. Select **Lightweight Recorder**, then click **Save settings**. You can leave OBS closed. At capture startup RiftClips tests NVIDIA then AMD with a synthetic frame and uses the first working hardware encoder. Previous AMD and NVIDIA settings migrate automatically.
-2. Optionally choose **Add source** in Settings to include the default microphone or open applications such as Discord. Select up to four extras, then save. Keep each app open before capture starts. RiftClips stores the selected executable path locally and includes its process tree. If an app update changes its path, remove it and add it again. All selected audio is mixed into the same track, including Discord copies. Check consent before recording conversations.
+2. Optionally choose **Add source** in Settings to include the default microphone or open applications such as Discord. Select up to four extras, then save. Keep each app open before capture starts. RiftClips stores the selected executable path locally and includes its process tree. If an app update changes its path, remove it and add it again. Enable **Keep separate tracks for editing** to save the full mix on track 1, game audio on track 2 and each extra source on its own track in selection order. Discord copies use the full mix even with separate tracks enabled. Check consent before recording conversations.
 3. Start a **Practice Tool** game. Wait until you can see your champion on the map. Keep the game visible. RiftClips captures the League game window and sound from its process tree. Game audio stays on. No additional sources are selected by default. In-game voice chat played by the game may still be audible.
 
 **Audio devices.** Use **Refresh devices** after connecting hardware. Add a Windows input or output by name. Named devices stay bound to their Windows ID. An output includes all playback on that device and may duplicate game sound or include private calls.
@@ -150,13 +150,13 @@ Update checks contact GitHub without sending clips, settings or League account d
 
 ## Privacy and settings
 
-RiftClips connects to OBS and League on your PC. Exact queue lookup and the optional rank overlay read the local League client lockfile. Never share that file or your OBS configuration.
+RiftClips connects to OBS and League on your PC. Exact queue lookup, rank overlays, LP tracking and TFT result lookup read the local League client lockfile. Never share that file or your OBS configuration.
 
 Settings and rank text live in `%LOCALAPPDATA%\RiftClips-Rust`. The OBS password is stored separately in Windows Credential Manager under `RiftClips-Rust`. To reset settings, quit RiftClips from the tray and rename `settings.json` to `settings.backup.json`. Uninstalling leaves clips, settings and credentials in place.
 
 ## Development
 
-See [building and contributing](CONTRIBUTING.md), [packaging and releases](RELEASING.md) and [security reporting](SECURITY.md). With the build prerequisites installed, run `dev.cmd` from the repository in CMD. The debug build uses separate settings and credentials under `RiftClips-Rust-Dev` and shares the default clip library. Quit other instances before recording.
+See [building and contributing](CONTRIBUTING.md), [packaging and releases](RELEASING.md) and [security reporting](SECURITY.md). With the build prerequisites installed, run `dev.cmd` from the repository in CMD. The debug build uses separate settings and credentials under `RiftClips-Rust-Dev` and defaults to `%USERPROFILE%\Videos\RiftClips Dev` for new profiles. Check the saved library path when switching branches. Quit other instances before recording.
 
 ## Licence and credits
 

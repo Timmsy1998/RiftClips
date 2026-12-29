@@ -8,6 +8,7 @@ struct Item {
     src: PathBuf,
     settings: Settings,
     copy: bool,
+    conversion: Option<media::Conversion>,
     _guard: std::fs::File,
 }
 #[derive(Clone)]
@@ -17,6 +18,23 @@ pub(super) struct Queue {
 }
 impl Queue {
     pub(super) fn push(&self, src: PathBuf, settings: Settings, copy: bool) -> Result<()> {
+        self.enqueue(src, settings, copy, None)
+    }
+    pub(super) fn convert(
+        &self,
+        src: PathBuf,
+        settings: Settings,
+        mode: media::Conversion,
+    ) -> Result<()> {
+        self.enqueue(src, settings, false, Some(mode))
+    }
+    fn enqueue(
+        &self,
+        src: PathBuf,
+        settings: Settings,
+        copy: bool,
+        conversion: Option<media::Conversion>,
+    ) -> Result<()> {
         media::library_video(&settings, &src).context("Export source unavailable")?;
         let guard = std::fs::OpenOptions::new()
             .read(true)
@@ -28,6 +46,7 @@ impl Queue {
             src,
             settings,
             copy,
+            conversion,
             _guard: guard,
         }) {
             self.pending.fetch_sub(1, Relaxed);
@@ -48,10 +67,16 @@ pub(super) fn start(ui: Ui) -> (Queue, thread::JoinHandle<()>) {
     let count = queue.pending.clone();
     let handle = thread::spawn(move || {
         for job in rx {
-            let message = match media::export(&job.settings, &job.src) {
+            let result = match job.conversion {
+                Some(mode) => media::convert(&job.settings, &job.src, mode),
+                None => media::export(&job.settings, &job.src),
+            };
+            let message = match result {
                 Ok(path) => {
                     let _ = ui.send(Update::Exported);
-                    if !job.copy {
+                    if job.conversion.is_some() {
+                        "Converted video saved in the library.".into()
+                    } else if !job.copy {
                         "Automatic MP4 saved".into()
                     } else if arboard::Clipboard::new()
                         .and_then(|mut c| c.set().file_list(&[path]))

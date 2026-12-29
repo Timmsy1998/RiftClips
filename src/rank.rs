@@ -1,4 +1,5 @@
 //! Convert League client responses to display-only fields. Player IDs stay here.
+pub mod accounts;
 use serde_json::{Value, json};
 use std::{thread, time::Duration};
 
@@ -124,11 +125,13 @@ fn parse(stats: &Value, key: &str) -> Option<Rank> {
 }
 #[derive(Default)]
 pub struct Points {
+    pub observation: Option<accounts::Observation>,
     account: String,
     baseline: [Option<i64>; 2],
 }
 impl Points {
     pub fn read(&mut self, mut get: impl FnMut(&str) -> Value) -> String {
+        self.observation = None;
         let account = get("/lol-summoner/v1/current-summoner");
         let Some(id) = account["puuid"].as_str().filter(|id| {
             (20..=120).contains(&id.len())
@@ -144,9 +147,10 @@ impl Points {
         }
         let stats = get(&format!("/lol-ranked/v1/ranked-stats/{id}"));
         let mut labels = Vec::new();
-        for (slot, (key, label)) in self
-            .baseline
+        let mut scores = [None; 2];
+        for ((score, slot), (key, label)) in scores
             .iter_mut()
+            .zip(self.baseline.iter_mut())
             .zip([(SOLO, "Solo/Duo"), (FLEX, "Flex")])
         {
             let Some(row) = queue_row(&stats, key) else {
@@ -167,10 +171,16 @@ impl Points {
             else {
                 continue;
             };
-            let total = index.min(28) as i64 * 100 + points;
+            let value = accounts::Score {
+                index: index as u8,
+                lp: points as u16,
+            };
+            *score = Some(value);
+            let total = value.total();
             let change = total - *slot.get_or_insert(total);
             labels.push(format!("{label} {change:+} LP"));
         }
+        self.observation = accounts::Observation::new(id, &account, scores);
         if labels.is_empty() {
             "No ranked LP available".into()
         } else {

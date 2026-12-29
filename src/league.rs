@@ -128,6 +128,10 @@ pub fn rank_data(http: &Client, s: &Settings, path: &str) -> Result<Value> {
 }
 
 pub(crate) fn lcu(http: &Client, s: &Settings, path: &str) -> Result<Value> {
+    json(local_request(http, s, path)?)
+}
+
+fn local_request(http: &Client, s: &Settings, path: &str) -> Result<RequestBuilder> {
     let lock = std::fs::read_to_string(s.league.join("lockfile"))?;
     let parts = lock.trim().split(':').collect::<Vec<_>>();
     ensure!(
@@ -135,12 +139,55 @@ pub(crate) fn lcu(http: &Client, s: &Settings, path: &str) -> Result<Value> {
         "Invalid League lockfile"
     );
     let port = parts[2].parse::<u16>()?;
-    json(
-        http.get(format!("https://127.0.0.1:{port}{path}"))
-            .basic_auth("riot", Some(parts[3])),
-    )
+    Ok(http
+        .get(format!("https://127.0.0.1:{port}{path}"))
+        .basic_auth("riot", Some(parts[3])))
 }
 pub fn queue(http: &Client, s: &Settings) -> Result<u64> {
     let session = lcu(http, s, "/lol-gameflow/v1/session")?;
     crate::catalog::queue_id(&session["gameData"]).context("No queue")
+}
+
+pub fn profile_icon(http: &Client, s: &Settings, id: u32) -> Result<Vec<u8>> {
+    let path = format!("/lol-game-data/assets/v1/profile-icons/{id}.png");
+    let response = local_request(http, s, &path)?.send()?;
+    ensure!(response.status().is_success(), "Icon unavailable");
+    let mut bytes = Vec::new();
+    const LIMIT: u64 = 1024 * 1024;
+    response.take(LIMIT + 1).read_to_end(&mut bytes)?;
+    ensure!(bytes.len() <= LIMIT as usize, "Icon too large");
+    thumbnail(&bytes)
+}
+
+fn thumbnail(bytes: &[u8]) -> Result<Vec<u8>> {
+    let mut reader =
+        image::ImageReader::with_format(std::io::Cursor::new(bytes), image::ImageFormat::Png);
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(1024);
+    limits.max_image_height = Some(1024);
+    limits.max_alloc = Some(16 * 1024 * 1024);
+    reader.limits(limits);
+    let side = crate::rank::accounts::SIDE as u32;
+    Ok(reader
+        .decode()?
+        .thumbnail_exact(side, side)
+        .into_rgba8()
+        .into_raw())
+}
+
+#[test]
+fn account_icons_are_bounded_png_thumbnails() {
+    assert!(thumbnail(b"invalid").is_err());
+    for side in [64, 1025] {
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::RgbaImage::new(side, side)
+            .write_to(&mut png, image::ImageFormat::Png)
+            .unwrap();
+        let icon = thumbnail(png.get_ref());
+        if side == 64 {
+            assert_eq!(icon.unwrap().len(), crate::rank::accounts::SIDE.pow(2) * 4)
+        } else {
+            assert!(icon.is_err())
+        }
+    }
 }

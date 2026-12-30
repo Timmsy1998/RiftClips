@@ -4,7 +4,7 @@ Report a barrier through [a bug report](../../issues/new?template=bug.md). Inclu
 
 ## Keyboard navigation
 
-In the main window, use Ctrl+1 for Clips, Ctrl+2 for Full matches, Ctrl+3 for Capture events and Ctrl+4 for Settings. Tab and Shift+Tab move between controls.
+In the main window, use Ctrl+Home for Dashboard, Ctrl+1 for Clips, Ctrl+2 for Full matches, Ctrl+3 for Capture events and Ctrl+4 for Settings. Tab and Shift+Tab move between controls. Focus the Performance graph and use Left and Right to inspect its values. In Ranked progress, use the date picker to inspect recorded days without hovering. Ctrl+F on Dashboard opens Clips with search focused.
 
 Use Ctrl+F in either library to focus search. Escape in the search box clears the current filters. In Capture events and Settings, Ctrl+S saves all pending settings. Saving settings during recording splits the recording.
 

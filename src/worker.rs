@@ -3,6 +3,7 @@ use crate::{
     events::{Job, Tracker},
     league, media,
     obs::Obs,
+    rank::accounts,
     replay::{Recorder, Snapshot},
     tft,
 };
@@ -66,7 +67,14 @@ pub enum Work {
         Vec<media::highlights::Moment>,
         media::Markers,
     ),
-    Cut(PathBuf, Settings, f64, f64, Vec<u16>, media::Markers),
+    Cut(
+        PathBuf,
+        Settings,
+        f64,
+        f64,
+        media::AudioEdit,
+        media::Markers,
+    ),
     Match {
         timeline: media::Timeline,
         raw: PathBuf,
@@ -87,6 +95,7 @@ pub enum Update {
     State(String, bool),
     Session { totals: String, recap: String },
     Points(String),
+    Accounts(accounts::Snapshot),
     Library(Vec<media::Clip>),
     ScanFailed(String),
     Exported,
@@ -97,6 +106,7 @@ mod exports;
 pub struct Workers {
     pub pending: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     pub tx: SyncSender<Task>,
+    rank: SyncSender<RankMessage>,
     pub media: SyncSender<Work>,
     pub editor: SyncSender<Work>,
     pub rx: Receiver<Update>,
@@ -159,6 +169,7 @@ impl Workers {
                 }
             }
         }));
+        let rank = rank_tx.clone();
         let rank_ui = updates.clone();
         handles.push(thread::spawn(move || rank_loop(rank_rx, rank_ui)));
         handles.push(thread::spawn(move || {
@@ -168,6 +179,7 @@ impl Workers {
         }));
         Self {
             tx,
+            rank,
             media,
             editor,
             pending,
@@ -176,7 +188,11 @@ impl Workers {
             handles,
         }
     }
+    pub fn account(&self, action: accounts::Action) -> bool {
+        self.rank.try_send(RankMessage::Account(action)).is_ok()
+    }
     pub fn shutdown(self) {
+        drop(self.rank);
         drop(self.stop_recaps);
         let _ = self.tx.send(Task::Quit);
         drop(self.media);
@@ -286,8 +302,8 @@ fn process(
             let _ = ui.send(Update::Notice(msg.into()));
             s.library
         }
-        Work::Cut(file, s, start, end, levels, events) => {
-            let path = media::cut(&s, &file, start, end, &levels)
+        Work::Cut(file, s, start, end, audio, events) => {
+            let path = media::cut(&s, &file, start, end, audio)
                 .context("Cannot save selection. Check the recording and FFmpeg.")?;
             let msg = if events.save(&path).is_ok() {
                 "Selection saved to Clips"
@@ -402,11 +418,15 @@ fn producer_forwards_refresh_without_scanning() -> Result<()> {
     Ok(())
 }
 
+enum RankMessage {
+    Configure(Box<RankConfig>),
+    Account(accounts::Action),
+}
 type RankConfig = (Settings, Option<std::sync::Arc<tempfile::TempDir>>);
 
 fn configure_rank(
     s: &Settings,
-    tx: &SyncSender<RankConfig>,
+    tx: &SyncSender<RankMessage>,
 ) -> Result<Option<std::sync::Arc<tempfile::TempDir>>> {
     let mut settings = s.clone();
     if s.other_game() {
@@ -419,11 +439,11 @@ fn configure_rank(
     } else {
         None
     };
-    tx.send((settings, dir.clone()))?;
+    tx.send(RankMessage::Configure(Box::new((settings, dir.clone()))))?;
     Ok(dir)
 }
 
-fn rank_loop(rx: Receiver<RankConfig>, ui: Ui) {
+fn rank_loop(rx: Receiver<RankMessage>, ui: Ui) {
     let Ok(http) = league::client() else { return };
     let mut last = None;
     let mut points = crate::rank::Points::default();
@@ -431,7 +451,12 @@ fn rank_loop(rx: Receiver<RankConfig>, ui: Ui) {
     let mut feed = crate::rank::Feed::default();
     let mut server = None;
     let mut rendered = None;
-    if let Ok((mut s, mut dir)) = rx.recv() {
+    // Account controls only become available after this initial snapshot.
+    if let Ok(RankMessage::Configure(initial)) = rx.recv() {
+        let (mut s, mut dir) = *initial;
+        let mut history = accounts::History::load();
+        let _ = ui.send(Update::Accounts(history.snapshot()));
+        let mut action = None;
         loop {
             let poll_lp = s.track_lp && !s.other_game();
             let change = if poll_lp {
@@ -443,6 +468,17 @@ fn rank_loop(rx: Receiver<RankConfig>, ui: Ui) {
                 }
                 String::new()
             };
+            if history.poll(
+                if poll_lp {
+                    points.observation.as_ref()
+                } else {
+                    None
+                },
+                action.take(),
+                |id| league::profile_icon(&http, &s, id).ok(),
+            ) {
+                let _ = ui.send(Update::Accounts(history.snapshot()));
+            }
             if previous_points != change {
                 let _ = ui.send(Update::Points(change.clone()));
                 previous_points = change;
@@ -479,7 +515,10 @@ fn rank_loop(rx: Receiver<RankConfig>, ui: Ui) {
                 );
                 if let Some(next) = pending {
                     if let Ok(next) = next {
-                        (s, dir) = next;
+                        match next {
+                            RankMessage::Configure(settings) => (s, dir) = *settings,
+                            RankMessage::Account(cmd) => action = Some(cmd),
+                        }
                         continue;
                     }
                     let _ = config::write("rank.txt", b"");
@@ -522,7 +561,8 @@ fn rank_loop(rx: Receiver<RankConfig>, ui: Ui) {
                 rx.recv().map_err(|_| mpsc::RecvTimeoutError::Disconnected)
             };
             match next {
-                Ok(new) => (s, dir) = new,
+                Ok(RankMessage::Configure(new)) => (s, dir) = *new,
+                Ok(RankMessage::Account(cmd)) => action = Some(cmd),
                 Err(mpsc::RecvTimeoutError::Timeout) => continue,
                 Err(_) => {
                     if s.rank {
@@ -757,7 +797,7 @@ fn capture(
     rx: Receiver<Task>,
     work: SyncSender<Work>,
     ui: &Ui,
-    rank: SyncSender<RankConfig>,
+    rank: SyncSender<RankMessage>,
 ) -> Result<()> {
     let http = league::client()?;
     let mut tracker = Tracker::default();

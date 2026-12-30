@@ -26,6 +26,46 @@ pub enum Cadence {
     Monthly,
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+pub enum MarkStyle {
+    Off,
+    #[default]
+    Label,
+    Outline,
+    Image,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+pub enum Corner {
+    #[default]
+    TopLeft,
+    TopRight,
+    BottomLeft,
+    BottomRight,
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Watermark {
+    pub style: MarkStyle,
+    pub corner: Corner,
+    pub size: u8,
+    pub opacity: u8,
+    pub image: PathBuf,
+}
+
+impl Default for Watermark {
+    fn default() -> Self {
+        Self {
+            style: MarkStyle::Label,
+            corner: Corner::TopLeft,
+            size: 100,
+            opacity: 85,
+            image: PathBuf::new(),
+        }
+    }
+}
+
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -67,6 +107,7 @@ pub struct Settings {
     pub auto_clean: bool,
     pub cap: u32,
     pub watermark: String,
+    pub mark: Watermark,
     pub separate_audio: bool,
     pub audio_sources: Vec<crate::audio::Source>,
     pub rules: std::collections::BTreeMap<String, Rule>,
@@ -140,6 +181,7 @@ impl Default for Settings {
             auto_clean: false,
             cap: 10,
             watermark: String::new(),
+            mark: Watermark::default(),
             separate_audio: false,
             audio_sources: vec![],
             rules: defaults(),
@@ -342,6 +384,20 @@ impl Settings {
                     .all(|ch| ch.is_ascii_alphanumeric() || b" _-".contains(&ch)),
             "Use up to 32 letters A-Z, digits, spaces, underscores or hyphens for the watermark"
         );
+        ensure!(
+            (50..=150).contains(&self.mark.size) && (10..=100).contains(&self.mark.opacity),
+            "Check watermark size and opacity"
+        );
+        if self.mark.style == MarkStyle::Image {
+            let path = &self.mark.image;
+            ensure!(
+                local(path)
+                    && path
+                        .extension()
+                        .is_some_and(|ext| ext.eq_ignore_ascii_case("png")),
+                "Choose a local PNG for the watermark"
+            );
+        }
         Ok(self.watermark.trim())
     }
     fn validate(&self) -> Result<()> {

@@ -582,7 +582,7 @@ impl Recorder {
         ]);
         let (mut filter, hdr) = if let Some(white) = hdr::white_level(game.hwnd, s.force_hdr) {
             let writer = hdr::video_input(&mut cmd, s)?;
-            let filter = video_filter(&mut cmd, "[1:v]format=bgra".into(), 2, badge);
+            let filter = video_filter(&mut cmd, hdr::video_source(), 2, badge);
             (filter, Some((white, writer)))
         } else {
             cmd.stderr(Stdio::null());
@@ -1022,13 +1022,13 @@ mod tests {
 
     #[test]
     #[ignore = "requires FFmpeg"]
-    fn recent_groups_decode_independently() {
-        let dir = tempfile::tempdir().unwrap();
+    fn recent_groups_decode_independently() -> Result<()> {
+        let dir = tempfile::tempdir()?;
         let s = Settings {
             library: dir.path().into(),
             ..Default::default()
         };
-        let out = Command::new(&s.ffmpeg)
+        let out = Command::new(s.ffmpeg_executable()?)
             .args([
                 "-v",
                 "error",
@@ -1058,13 +1058,12 @@ mod tests {
                 "60",
             ])
             .args(MUX)
-            .output()
-            .unwrap();
+            .output()?;
         assert!(out.status.success());
         let ring = Mutex::new(Ring::new(Duration::from_secs(94)));
         let (work, jobs) = std::sync::mpsc::sync_channel(1);
         let (ui, _) = std::sync::mpsc::channel();
-        let writer = MatchWriter::open(&s, "match", &work, &ui).unwrap();
+        let writer = MatchWriter::open(&s, "match", &work, &ui)?;
         receive(&out.stdout[..], &ring, Some(writer));
         let Work::Match {
             raw,
@@ -1072,52 +1071,65 @@ mod tests {
             title,
             settings,
             ..
-        } = jobs.try_recv().unwrap()
+        } = jobs.try_recv()?
         else {
-            panic!()
+            anyhow::bail!("Expected a finished match")
         };
-        assert_eq!(std::fs::read(&raw).unwrap(), out.stdout);
+        assert_eq!(std::fs::read(&raw)?, out.stdout);
         let mut invalid = settings.clone();
         invalid.ffmpeg.clear();
         assert!(crate::media::finish_match(&invalid, &raw, &folder, &title).is_err());
         assert!(raw.exists());
-        let full = crate::media::finish_match(&settings, &raw, &folder, &title).unwrap();
+        let full = crate::media::finish_match(&settings, &raw, &folder, &title)?;
         assert!(!raw.exists());
         assert!(crate::media::thumbnail(&s, &full).is_ok());
-        let edit = crate::media::cut(&s, &full, 0.25, 1.5, &[]).unwrap();
-        assert_eq!(crate::media::tracks(&s, &edit).unwrap(), 2);
+        use crate::media::AudioEdit::{Separate, Stereo};
+        let separate = crate::media::cut(&s, &full, 0., 6., Separate(vec![50, 0]))?;
+        assert_eq!(crate::media::tracks(&s, &separate)?, 2);
+        let peaks = |file: &std::path::Path, i| crate::media::waveform(&s, file, i, 0.);
+        let original = *peaks(&full, 0)?
+            .get(10)
+            .context("Missing original audio sample")?;
+        let adjusted = *peaks(&separate, 0)?
+            .get(10)
+            .context("Missing adjusted audio sample")?;
+        assert!(adjusted > 0 && original.abs_diff(adjusted * 2) <= 2);
+        assert!(peaks(&separate, 1)?.iter().all(|&peak| peak == 0));
+        let edit = crate::media::cut(&s, &full, 0.25, 1.5, Separate(vec![]))?;
+        assert_eq!(crate::media::tracks(&s, &edit)?, 2);
         for (levels, n) in [([0, 0], 0), ([100, 50], 1), ([0, 150], 1)] {
-            let output = crate::media::cut(&s, &full, 0., 6., &levels).unwrap();
-            assert_eq!(crate::media::tracks(&s, &output).unwrap(), n);
+            let output = crate::media::cut(&s, &full, 0., 6., Stereo(levels.to_vec()))?;
+            assert_eq!(crate::media::tracks(&s, &output)?, n);
         }
-        assert!(crate::media::cut(&s, &full, 0., 1., &[201]).is_err());
+        assert!(crate::media::cut(&s, &full, 0., 1., Stereo(vec![201])).is_err());
         assert_ne!(edit, full);
         assert!(full.exists() && crate::media::thumbnail(&s, &edit).is_ok());
-        assert_ne!(edit, crate::media::cut(&s, &full, 0.25, 1.5, &[]).unwrap());
-        let mut ring = ring.into_inner().unwrap();
+        assert_ne!(
+            edit,
+            crate::media::cut(&s, &full, 0.25, 1.5, Separate(vec![]))?
+        );
+        let mut ring = ring
+            .into_inner()
+            .map_err(|_| anyhow::anyhow!("Replay ring lock poisoned"))?;
         assert_eq!(ring.groups.len(), 3);
         ring.groups.pop_front();
         let clip = crate::media::save_replay(
             &s,
-            ring.snapshot(8).unwrap(),
+            ring.snapshot(8)?,
             &crate::events::Job::test(None, "Game capture"),
-        )
-        .unwrap();
-        assert_eq!(
-            crate::media::thumbnail(&s, &clip).unwrap().dimensions(),
-            (320, 180)
-        );
-        let audio = Command::new(&s.ffmpeg)
+        )?;
+        assert_eq!(crate::media::thumbnail(&s, &clip)?.dimensions(), (320, 180));
+        let audio = Command::new(s.ffmpeg_executable()?)
             .args(["-v", "error", "-i"])
             .arg(&clip)
             .args(["-map", "0:a:0", "-f", "s16le", "pipe:1"])
-            .output()
-            .unwrap();
+            .output()?;
         assert!(
             audio.status.success()
                 && audio.stdout.len() > 3 * 48000 * 2
                 && audio.stdout.iter().any(|x| *x != 0)
         );
-        assert!(crate::media::export(&s, &clip).is_ok());
+        crate::media::export(&s, &clip)?;
+        Ok(())
     }
 }

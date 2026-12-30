@@ -1,4 +1,5 @@
 mod about;
+mod accounts;
 mod chrome;
 mod dashboard;
 mod editor;
@@ -41,6 +42,7 @@ const WHITE: Color32 = Color32::from_rgb(238, 241, 244);
 
 #[derive(Clone, Copy, PartialEq)]
 enum Page {
+    Dashboard,
     Clips,
     Matches,
     Events,
@@ -50,6 +52,7 @@ enum Page {
 impl Page {
     fn title(self) -> &'static str {
         match self {
+            Self::Dashboard => "Dashboard",
             Self::Clips => "Clips",
             Self::Matches => "Full matches",
             Self::Events => "Capture events",
@@ -105,8 +108,119 @@ fn session_summary(ui: &mut Ui, session: &str, points: &str, recap: &mut String)
     );
 }
 
+fn watermark_controls(ui: &mut Ui, draft: &mut Settings, notice: &mut String) {
+    use config::{Corner, MarkStyle};
+    let mark = &mut draft.mark;
+    ui.horizontal_wrapped(|ui| {
+        ui.strong("Discord watermark");
+        for (style, label) in [
+            (MarkStyle::Off, "Off"),
+            (MarkStyle::Label, "Label"),
+            (MarkStyle::Outline, "Outline"),
+            (MarkStyle::Image, "Image"),
+        ] {
+            ui.selectable_value(&mut mark.style, style, label);
+        }
+    });
+    match mark.style {
+        MarkStyle::Off => return,
+        MarkStyle::Image => {
+            ui.horizontal_wrapped(|ui| {
+                if ui.button("Choose PNG...").clicked() {
+                    match native::browse(Some("*.png")) {
+                        Ok(Some(path)) => mark.image = path,
+                        Ok(None) => (),
+                        Err(_) => *notice = "Choose a local PNG file.".into(),
+                    }
+                }
+                if let Some(name) = mark.image.file_name() {
+                    ui.label(name.to_string_lossy());
+                }
+            });
+            muted(
+                ui,
+                "Keep the PNG in place. Transparency supported, up to 2048 × 2048 and 4 MiB.",
+            );
+        }
+        _ => {
+            ui.horizontal_wrapped(|ui| {
+                let name = ui.label("Text");
+                ui.add(
+                    TextEdit::singleline(&mut draft.watermark)
+                        .char_limit(32)
+                        .hint_text("Leave blank to hide"),
+                )
+                .labelled_by(name.id);
+            });
+            if draft.watermark.trim().is_empty() {
+                return;
+            }
+        }
+    }
+    ui.horizontal_wrapped(|ui| {
+        ui.label("Position");
+        for (corner, label) in [
+            (Corner::TopLeft, "Top left"),
+            (Corner::TopRight, "Top right"),
+            (Corner::BottomLeft, "Bottom left"),
+            (Corner::BottomRight, "Bottom right"),
+        ] {
+            ui.selectable_value(&mut mark.corner, corner, label);
+        }
+    });
+    ui.vertical(|ui| {
+        ui.add(
+            Slider::new(&mut mark.size, 50..=150)
+                .suffix("%")
+                .text("Size"),
+        );
+        ui.add(
+            Slider::new(&mut mark.opacity, 10..=100)
+                .suffix("%")
+                .text("Opacity"),
+        );
+    });
+}
+
 #[test]
-fn session_text_stays_above_library_controls() {
+fn watermark_controls_fit_narrow_settings() {
+    let mut draft = Settings {
+        watermark: "Channel".into(),
+        ..Default::default()
+    };
+    for (width, scale) in [(360., 1.5), (560., 1.)] {
+        for style in [config::MarkStyle::Label, config::MarkStyle::Image] {
+            draft.mark.style = style;
+            let ctx = Context::default();
+            preferences::contrast(&ctx, scale > 1.);
+            let mut input = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width, 400.))),
+                ..Default::default()
+            };
+            input
+                .viewports
+                .entry(ViewportId::ROOT)
+                .or_default()
+                .native_pixels_per_point = Some(scale);
+            let output = ctx.run(input, |ctx| {
+                CentralPanel::default().show(ctx, |ui| {
+                    watermark_controls(ui, &mut draft, &mut String::new());
+                    assert!(
+                        ui.min_rect().width() <= width,
+                        "{width} {:?}",
+                        ui.min_rect()
+                    );
+                });
+            });
+            for label in ["Top left", "Bottom right", "Size", "Opacity"] {
+                assert!(output.shapes.iter().any(|shape| matches!(&shape.shape,Shape::Text(t) if t.galley.text()==label && t.visual_bounding_rect().right()<=width)), "{label}");
+            }
+        }
+    }
+}
+
+#[test]
+fn dashboard_session_text_stays_above_controls() {
     let ctx = Context::default();
     let stats = "12W 10L   120/100/205 K/D/A   659m";
     let waiting = "Waiting for League client";
@@ -482,6 +596,7 @@ pub struct App {
     section: usize,
     page: Page,
     about: about::Section,
+    artwork: about::Artwork,
     settings: Settings,
     draft: Settings,
     password: String,
@@ -497,6 +612,8 @@ pub struct App {
     sheets: HashMap<usize, TextureHandle>,
     tray: Option<TrayIcon>,
     logon_failed: bool,
+    dashboard: dashboard::Dashboard,
+    accounts: accounts::Panel,
     clips: Vec<Clip>,
     views: extensions::Views,
     source_picker_open: bool,
@@ -571,8 +688,11 @@ impl App {
             development: crate::development::Launcher::new(),
             workers: Some(workers),
             section: 0,
-            page: Page::Clips,
+            page: Page::Dashboard,
+            dashboard: Default::default(),
+            accounts: Default::default(),
             about: about::Section::default(),
+            artwork: about::Artwork::default(),
             draft: settings.clone(),
             settings,
             password: String::new(),
@@ -671,6 +791,7 @@ impl App {
     fn sidebar(&mut self, ui: &mut Ui) {
         ui.add_space(6.);
         for (page, key) in [
+            (Page::Dashboard, Key::Home),
             (Page::Clips, Key::Num1),
             (Page::Matches, Key::Num2),
             (Page::Events, Key::Num3),
@@ -707,6 +828,25 @@ impl App {
             let p = ui.painter();
             let pen = Stroke::new(1.6_f32, color);
             match page {
+                Page::Dashboard => {
+                    let outline = [
+                        (-9., -1.),
+                        (0., -9.),
+                        (9., -1.),
+                        (7., -1.),
+                        (7., 8.),
+                        (2., 8.),
+                        (2., 2.),
+                        (-2., 2.),
+                        (-2., 8.),
+                        (-7., 8.),
+                        (-7., -1.),
+                    ];
+                    p.add(Shape::closed_line(
+                        outline.into_iter().map(|(x, y)| c + vec2(x, y)).collect(),
+                        pen,
+                    ));
+                }
                 Page::Clips => {
                     for x in [-4.5, 4.5] {
                         for y in [-4.5, 4.5] {
@@ -798,15 +938,7 @@ impl App {
         ui.add_space(6.);
         muted(
             ui,
-            format!(
-                "{:.2} GB in library",
-                self.clips
-                    .iter()
-                    .filter(|c| !c.export)
-                    .map(|c| c.bytes)
-                    .sum::<u64>() as f64
-                    / 1e9
-            ),
+            format!("{:.2} GB in library", self.dashboard.bytes as f64 / 1e9),
         );
         if self.retrying && ui.button("Retry capture now").clicked() {
             self.command(Task::Retry, "Retrying capture...");
@@ -989,6 +1121,7 @@ impl App {
                 ui.strong("Keyboard shortcuts");
                 Grid::new("shortcuts").spacing([26., 12.]).show(ui, |ui| {
                     for (keys, action) in [
+                        ("Ctrl+Home", "Dashboard"),
                         ("Ctrl+1 / Ctrl+2", "Clips / Full matches"),
                         ("Ctrl+3 / Ctrl+4", "Capture events / Settings"),
                         ("Ctrl+5", "About RiftClips"),
@@ -1368,15 +1501,8 @@ impl App {
                 "Exports include the first audio track, which may contain voice chat.",
             );
         }
-        ui.horizontal_wrapped(|ui| {
-            let name = ui.label("Discord watermark");
-            ui.add(
-                TextEdit::singleline(&mut self.draft.watermark)
-                    .char_limit(32)
-                    .hint_text("Optional channel name"),
-            )
-            .labelled_by(name.id);
-        });
+        ui.add_space(8.);
+        watermark_controls(ui, &mut self.draft, &mut self.notice);
         if let Err(e) = self.draft.brand() {
             ui.colored_label(ui.visuals().error_fg_color, e.to_string());
         }
@@ -1386,7 +1512,7 @@ impl App {
     fn league(&mut self, ui: &mut Ui, obs: bool) {
         ui.checkbox(
             &mut self.draft.track_lp,
-            "Track Solo/Duo and Flex LP this session (private)",
+            "Track Solo/Duo and Flex LP (remember accounts on Dashboard)",
         );
         ui.checkbox(
             &mut self.draft.exact_queue,
@@ -1564,10 +1690,8 @@ impl App {
             self.removal = None;
         }
     }
-    fn gallery(&mut self, ui: &mut Ui) {
-        session_summary(ui, &self.session, &self.points, &mut self.recap);
+    fn gallery(&mut self, ui: &mut Ui, focus_search: bool) {
         let matches = self.page == Page::Matches;
-        dashboard::show(ui, &self.clips, &mut self.player);
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().interact_size.y = 34.;
 
@@ -1585,7 +1709,7 @@ impl App {
                 .on_hover_text(
                     "Combine champion, event, date, victory or defeat and #tags from notes",
                 );
-            if shortcut(ui.ctx(), Key::F) {
+            if focus_search {
                 search.request_focus();
             }
             if (self.archive != Archive::default()
@@ -2103,6 +2227,7 @@ impl eframe::App for App {
                     self.recap = recap;
                 }
                 Update::Points(s) => self.points = s,
+                Update::Accounts(snapshot) => self.accounts.update(snapshot),
                 Update::State(s, retrying) => {
                     if let Some(splash) = &mut self.startup {
                         splash.recorder_ready = true;
@@ -2111,6 +2236,7 @@ impl eframe::App for App {
                     self.retrying = retrying;
                 }
                 Update::Library(c) => {
+                    self.dashboard.refresh(&self.clips, &c);
                     self.clips = c;
                     self.loading = false;
                 }
@@ -2156,6 +2282,11 @@ impl eframe::App for App {
             )
             .show(ctx, |ui| self.sidebar(ui));
         self.edit_recording(ctx);
+        let focus_search = matches!(self.page, Page::Dashboard | Page::Clips | Page::Matches)
+            && shortcut(ctx, Key::F);
+        if focus_search && self.page == Page::Dashboard {
+            self.page = Page::Clips;
+        }
         CentralPanel::default()
             .frame(
                 Frame::new()
@@ -2175,7 +2306,7 @@ impl eframe::App for App {
                         muted(ui, format!("MP4 exports · {pending}"));
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if matches!(self.page, Page::Clips | Page::Matches) {
+                        if matches!(self.page, Page::Dashboard | Page::Clips | Page::Matches) {
                             if Icon::Refresh.button(ui, "Refresh library").clicked() {
                                 self.refresh();
                             }
@@ -2212,8 +2343,9 @@ impl eframe::App for App {
                     Page::Settings => {
                         self.settings_page(ui);
                     }
-                    Page::About => about::show(ui, &mut self.about, &self.logo),
-                    _ => self.gallery(ui),
+                    Page::About => about::show(ui, &mut self.about, &mut self.artwork),
+                    Page::Dashboard => self.dashboard_page(ui),
+                    Page::Clips | Page::Matches => self.gallery(ui, focus_search),
                 }
             });
         self.confirm_removal(ctx);

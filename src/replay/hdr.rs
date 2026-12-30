@@ -164,6 +164,19 @@ fn convert(
     }
 }
 
+// Rawvideo timestamps are measured on arrival, in ticks of the selected frame
+// rate. A blocked pipe can deliver several frames in one tick. Keep their
+// cadence within 50 ms of arrival and at most one tick ahead. Re-anchor on
+// longer pauses so CFR still fills genuine gaps and doesn't compress time.
+const CADENCE: &str = concat!(
+    "setpts='if(isnan(PREV_OUTPTS)+gt(PTS-PREV_INPTS,1+floor(FR/20)),",
+    "PTS,clip(PREV_OUTPTS+1,PTS-floor(FR/20),PTS+1))'"
+);
+
+pub(super) fn video_source() -> String {
+    format!("[1:v]{CADENCE},format=bgra")
+}
+
 pub(super) fn video_input(cmd: &mut Command, s: &Settings) -> io::Result<PipeWriter> {
     let (width, height) = s.resolution.dimensions();
     let (reader, writer) = std::io::pipe()?;
@@ -302,16 +315,72 @@ mod tests {
 
     #[test]
     #[ignore = "requires FFmpeg"]
+    fn hdr_bursts_keep_cadence_without_hiding_stalls() -> Result<()> {
+        // Four frames arrive together, then a real pause, then sustained
+        // half-rate input. Verify timestamps before CFR can mask jitter.
+        let filter = format!("setpts='if(between(N,2,5),5,if(gte(N,8),2*N,N))',{CADENCE}");
+        let output = Command::new(Settings::default().ffmpeg_executable()?)
+            .args([
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc2=s=32x32:r=60",
+                "-vf",
+                &filter,
+                "-frames:v",
+                "14",
+                "-fps_mode",
+                "passthrough",
+                "-f",
+                "framecrc",
+                "pipe:1",
+            ])
+            .output()?;
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let text = String::from_utf8(output.stdout)?;
+        let pts: Vec<i32> = text
+            .lines()
+            .filter(|line| line.starts_with("0,"))
+            .map(|line| -> Result<i32> {
+                let pts = line
+                    .split(',')
+                    .nth(2)
+                    .context("Missing FFmpeg frame timestamp")?;
+                pts.trim().parse().context("Invalid FFmpeg frame timestamp")
+            })
+            .collect::<Result<_>>()?;
+        assert_eq!(pts, [0, 1, 2, 3, 4, 5, 6, 7, 16, 17, 18, 19, 21, 23]);
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires FFmpeg"]
     fn late_hdr_frame_keeps_elapsed_video_time() -> Result<()> {
         let s = Settings {
             resolution: crate::config::Resolution::P540,
             frame_rate: crate::config::FrameRate::Fps30,
             ..Default::default()
         };
-        let mut cmd = Command::new(&s.ffmpeg);
+        let mut cmd = Command::new(s.ffmpeg_executable()?);
         let mut writer = video_input(&mut cmd, &s)?;
         let child = cmd
-            .args(["-r", "30", "-fps_mode", "cfr", "-f", "framecrc", "pipe:1"])
+            .args([
+                "-vf",
+                CADENCE,
+                "-r",
+                "30",
+                "-fps_mode",
+                "cfr",
+                "-f",
+                "framecrc",
+                "pipe:1",
+            ])
             .stdout(Stdio::piped())
             .spawn()?;
         drop(cmd);
@@ -362,7 +431,7 @@ mod tests {
 
     fn check_hdr_frame(s: &Settings, path: &std::path::Path) -> Result<()> {
         let (width, height) = s.resolution.dimensions();
-        let mut cmd = Command::new(&s.ffmpeg);
+        let mut cmd = Command::new(s.ffmpeg_executable()?);
         cmd.args([
             "-nostdin",
             "-f",
@@ -371,7 +440,7 @@ mod tests {
             "anullsrc=r=48000:cl=stereo",
         ]);
         let writer = video_input(&mut cmd, s)?;
-        let filter = video_filter(&mut cmd, "[1:v]format=bgra".into(), 2, Some(path));
+        let filter = video_filter(&mut cmd, video_source(), 2, Some(path));
         let child = cmd
             .args([
                 "-filter_complex_threads",

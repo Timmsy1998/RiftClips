@@ -16,6 +16,7 @@ pub mod highlights;
 pub mod recaps;
 mod removal;
 pub(crate) mod space;
+mod watermark;
 pub use removal::{Removal, plan};
 pub struct Clip {
     search: String,
@@ -244,6 +245,8 @@ fn run_files<'p, 'a>(
             "-format_whitelist",
             if input == ["-f", "mpegts"] {
                 "mpegts"
+            } else if input == ["-f", "png_pipe"] {
+                "png_pipe"
             } else {
                 "matroska,webm,mov,mp4,m4a,3gp,3g2,mj2"
             },
@@ -330,8 +333,12 @@ fn remux(s: &Settings, src: &Path, folder: &str, title: &str, input: &[&str]) ->
 
 pub type Timeline = std::sync::Arc<std::sync::Mutex<Vec<(f64, usize)>>>;
 fn marker_key(path: &Path) -> Result<String> {
+    let normal: PathBuf = path.components().collect();
+    timeline_key(&normal, &path.metadata()?)
+}
+
+fn timeline_key(path: &Path, info: &fs::Metadata) -> Result<String> {
     use sha2::{Digest, Sha256};
-    let info = path.metadata()?;
     let digest = Sha256::new()
         .chain_update(path.as_os_str().as_encoded_bytes())
         .chain_update(info.len().to_le_bytes())
@@ -416,10 +423,48 @@ impl Markers {
     }
 }
 pub fn markers(path: &Path, duration: f64) -> Option<Vec<(f64, usize)>> {
+    read_markers(&crate::config::data(), path, duration)
+}
+
+fn read_markers(data: &Path, path: &Path, duration: f64) -> Option<Vec<(f64, usize)>> {
     use std::io::Read;
-    let input = fs::File::open(crate::config::data().join(marker_key(path).ok()?)).ok()?;
+    let info = path.metadata().ok()?;
+    let normal: PathBuf = path.components().collect();
+    let input = match fs::File::open(data.join(timeline_key(&normal, &info).ok()?)) {
+        Ok(input) => input,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            // Older recorders joined a slash-delimited date/match folder
+            // between the Windows library root and the filename.
+            let root = normal.ancestors().nth(5)?;
+            let folder = normal.parent()?.strip_prefix(root).ok()?.to_str()?;
+            let legacy = root
+                .join(folder.replace('\\', "/"))
+                .join(normal.file_name()?);
+            fs::File::open(data.join(timeline_key(&legacy, &info).ok()?)).ok()?
+        }
+        Err(_) => return None,
+    };
     let markers: Markers = serde_json::from_reader(input.take(96 * 1024)).ok()?;
     Some(markers.resolve(duration))
+}
+
+#[test]
+fn library_finds_recorded_and_legacy_markers() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let folder = dir.path().join("2026/01/02/match");
+    fs::create_dir_all(&folder)?;
+    let saved = folder.join("clip.mkv");
+    fs::write(&saved, [])?;
+    let scanned = dir.path().join(r"2026\01\02\match\clip.mkv");
+    assert_eq!(marker_key(&saved)?, marker_key(&scanned)?);
+    let legacy = timeline_key(&saved, &saved.metadata()?)?;
+    fs::write(dir.path().join(legacy), "[[2,0]]")?;
+    assert_eq!(read_markers(dir.path(), &scanned, 10.), Some(vec![(2., 0)]));
+    fs::write(dir.path().join(marker_key(&saved)?), "[[3,1]]")?;
+    assert_eq!(read_markers(dir.path(), &scanned, 10.), Some(vec![(3., 1)]));
+    fs::write(&saved, [1])?;
+    assert_eq!(read_markers(dir.path(), &scanned, 10.), None);
+    Ok(())
 }
 
 #[test]
@@ -534,7 +579,13 @@ fn edit_dir<'a>(s: &Settings, src: &'a Path) -> Result<&'a Path> {
     Ok(dir)
 }
 
-pub fn cut(s: &Settings, src: &Path, start: f64, end: f64, levels: &[u16]) -> Result<PathBuf> {
+pub enum AudioEdit {
+    Separate(Vec<u16>),
+    Stereo(Vec<u16>),
+}
+
+pub fn cut(s: &Settings, src: &Path, start: f64, end: f64, audio: AudioEdit) -> Result<PathBuf> {
+    let (AudioEdit::Separate(levels) | AudioEdit::Stereo(levels)) = &audio;
     ensure!(
         (0.0..86400.).contains(&start) && (1.0..=21600.).contains(&(end - start)),
         "Choose 1 second to 6 hours"
@@ -549,8 +600,16 @@ pub fn cut(s: &Settings, src: &Path, start: f64, end: f64, levels: &[u16]) -> Re
     let duration = format!("{:.3}", end - start);
     let mut output = vec!["-t", &duration, "-map", "0:v:0"];
     let mut graph = String::new();
-    if levels.is_empty() {
+    let mut filters = Vec::new();
+    if matches!(audio, AudioEdit::Separate(_)) || levels.is_empty() {
         output.extend(["-map", "0:a?"]);
+        for (i, &gain) in levels.iter().enumerate() {
+            if gain != 100 {
+                filters.push(format!("-filter:a:{i}"));
+                filters.push(format!("volume={:.2}", f64::from(gain) / 100.));
+            }
+        }
+        output.extend(filters.iter().map(String::as_str));
     } else if levels.iter().all(|&v| v == 0) {
         output.push("-an");
     } else {
@@ -689,29 +748,8 @@ pub fn export(s: &Settings, src: &Path) -> Result<PathBuf> {
     let dir = src.parent().context("Missing parent")?.join("Discord");
     fs::create_dir_all(&dir)?;
     let stem = src.file_stem().context("Missing name")?.to_string_lossy();
-    let brand = s.brand()?;
-    let (suffix, overlay) = if brand.is_empty() {
-        (String::new(), String::new())
-    } else {
-        use sha2::{Digest, Sha256};
-        let font = std::env::var("SystemRoot")?.replace('\\', "/");
-        ensure!(
-            font.as_bytes().get(1) == Some(&b':')
-                && font
-                    .bytes()
-                    .enumerate()
-                    .all(|(i, ch)| i == 1 || ch.is_ascii_alphanumeric() || b" /_-".contains(&ch)),
-            "Unsupported font path"
-        );
-        let font = font.replace(':', r"\:");
-        let id = format!("{:x}", Sha256::digest(brand));
-        (
-            format!(" [{}]", &id[..16]),
-            format!(
-                ",drawtext=fontfile='{font}/Fonts/segoeui.ttf':text='{brand}':expansion=none:fontsize=min(h/24\\,w/40):fontcolor=white@0.9:shadowcolor=black:shadowx=1:shadowy=1:x=w-tw-w/40:y=h-th-h/24"
-            ),
-        )
-    };
+    let mark = watermark::Overlay::prepare(s)?;
+    let suffix = &mark.suffix;
     let target = dir.join(format!("{stem}{suffix} [{} MB max].mp4", s.cap));
     let cap = s.cap as u64 * 1_000_000;
     if target.try_exists()? {
@@ -725,21 +763,28 @@ pub fn export(s: &Settings, src: &Path) -> Result<PathBuf> {
     }
     let tmp = NamedTempFile::new_in(&dir)?;
     for (quality, height) in [("21", 1080), ("26", 720), ("31", 540), ("36", 360)] {
-        let scale = format!("scale=-2:trunc(min(ih\\,{height})/2)*2{overlay}");
-        run(
+        let graph = format!(
+            "[0:v:0]scale=-2:trunc(min(ih\\,{height})/2)*2{}[out]",
+            mark.filter
+        );
+        let inputs = std::iter::once((src, vec![])).chain(
+            mark.image
+                .iter()
+                .map(|file| (file.path(), vec!["-f", "png_pipe"])),
+        );
+        run_files(
             s,
-            src,
             &tmp,
-            &[],
+            inputs,
             &[
                 "-map",
-                "0:v:0",
+                "[out]",
                 "-map",
                 "0:a:0?",
                 "-map_metadata",
                 "-1",
-                "-vf",
-                &scale,
+                "-filter_complex",
+                &graph,
                 "-c:v",
                 "libx264",
                 "-threads",
@@ -759,6 +804,7 @@ pub fn export(s: &Settings, src: &Path) -> Result<PathBuf> {
                 "-f",
                 "mp4",
             ],
+            Duration::from_secs(21600),
         )?;
         if tmp.as_file().metadata()?.len() <= cap {
             tmp.persist_noclobber(&target)?;

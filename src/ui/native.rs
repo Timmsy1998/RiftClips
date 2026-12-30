@@ -2,6 +2,10 @@
 use crate::config::local;
 use anyhow::{Context, Result, ensure};
 use std::path::{Path, PathBuf};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 use windows::{
     Win32::{
         Foundation::{ERROR_CANCELLED, HWND, LPARAM, RECT},
@@ -32,7 +36,7 @@ impl Drop for Apartment {
     }
 }
 
-pub(super) fn browse(exe: Option<&str>) -> Result<Option<PathBuf>> {
+pub(super) fn browse(pattern: Option<&str>) -> Result<Option<PathBuf>> {
     let _com = Apartment::enter()?;
     // SAFETY: dialog, owner and filter strings live through the modal call.
     unsafe {
@@ -40,7 +44,7 @@ pub(super) fn browse(exe: Option<&str>) -> Result<Option<PathBuf>> {
             CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
         let mut options =
             dialog.GetOptions()? | FOS_FORCEFILESYSTEM | FOS_DONTADDTORECENT | FOS_PATHMUSTEXIST;
-        let filter = exe.map(HSTRING::from);
+        let filter = pattern.map(HSTRING::from);
         if let Some(file) = &filter {
             options |= FOS_FILEMUSTEXIST;
             dialog.SetFileTypes(&[COMDLG_FILTERSPEC {
@@ -63,7 +67,11 @@ pub(super) fn browse(exe: Option<&str>) -> Result<Option<PathBuf>> {
         let path = PathBuf::from(value?);
         ensure!(
             local(&path)
-                && match exe {
+                && match pattern {
+                    Some("*.png") =>
+                        path.extension()
+                            .is_some_and(|ext| ext.eq_ignore_ascii_case("png"))
+                            && path.is_file(),
                     Some(name) =>
                         path.file_name()
                             .is_some_and(|f| f.eq_ignore_ascii_case(name))
@@ -87,7 +95,26 @@ type CreatePlayer = unsafe extern "system" fn(
     *mut *mut std::ffi::c_void,
 ) -> HRESULT;
 
-fn create_player(window: HWND, file: &Path) -> Result<IMFPMediaPlayer> {
+// MFPlay can reset the position at EOF. Only a real end event should
+// restart playback, never a pause or a scrub near the last frame.
+#[windows_core::implement(IMFPMediaPlayerCallback)]
+struct PlaybackEvents(Arc<AtomicBool>);
+
+impl IMFPMediaPlayerCallback_Impl for PlaybackEvents_Impl {
+    fn OnMediaPlayerEvent(&self, header: *const MFP_EVENT_HEADER) {
+        // SAFETY: MFPlay supplies an aligned, initialized MFP_EVENT_HEADER
+        // that remains readable for this callback. as_ref handles null. Only
+        // the atomic flag escapes the call, never a reference to the event.
+        if let Some(event) = unsafe { header.as_ref() }
+            && event.eEventType == MFP_EVENT_TYPE_PLAYBACK_ENDED
+            && event.hrEvent.is_ok()
+        {
+            self.0.store(true, Ordering::Relaxed);
+        }
+    }
+}
+
+fn create_player(window: HWND, file: &Path, ended: Arc<AtomicBool>) -> Result<IMFPMediaPlayer> {
     static CREATE: std::sync::OnceLock<Option<CreatePlayer>> = std::sync::OnceLock::new();
     // SAFETY: exact MFPCreateMediaPlayer ABI. The filename lives through
     // creation and the successful call transfers one COM reference.
@@ -103,13 +130,14 @@ fn create_player(window: HWND, file: &Path) -> Result<IMFPMediaPlayer> {
                 >(proc))
             })
             .context("Media Foundation unavailable")?;
+        let callback: IMFPMediaPlayerCallback = PlaybackEvents(ended).into();
         let path = HSTRING::from(file.as_os_str());
         let mut raw = std::ptr::null_mut();
         create(
             PCWSTR(path.as_ptr()),
             true.into(),
             MFP_OPTION_NONE,
-            std::ptr::null_mut(),
+            callback.as_raw(),
             window,
             &mut raw,
         )
@@ -202,6 +230,7 @@ pub(super) fn in_send_message() -> bool {
 
 pub(super) struct Video {
     player: IMFPMediaPlayer,
+    ended: Arc<AtomicBool>,
     surface: HWND,
     bounds: RECT,
     started: std::time::Instant,
@@ -230,17 +259,23 @@ impl Video {
                 None,
                 None,
             )?;
-            let player = create_player(surface, file).inspect_err(|_| {
+            let ended = Arc::new(AtomicBool::new(false));
+            let player = create_player(surface, file, ended.clone()).inspect_err(|_| {
                 let _ = DestroyWindow(surface);
             })?;
             Ok(Self {
                 player,
+                ended,
                 surface,
                 bounds: RECT::default(),
                 started: std::time::Instant::now(),
                 _com: com,
             })
         }
+    }
+
+    pub fn take_ended(&self) -> bool {
+        self.ended.swap(false, Ordering::Relaxed)
     }
 
     pub fn update(

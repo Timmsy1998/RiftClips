@@ -1,4 +1,115 @@
 use super::*;
+use std::{
+    io::{Cursor, Read},
+    thread::JoinHandle,
+    time::Instant,
+};
+
+// Stable GitHub user ID, independent of the login and avatar revision.
+const AVATAR: &str = "https://avatars.githubusercontent.com/u/59345798?s=160";
+const REFRESH: Duration = Duration::from_secs(300);
+const PORTRAIT: &[u8] = include_bytes!("../../assets/timmsy.png");
+const ASH: &[u8] = include_bytes!("../../assets/ash-esports.png");
+
+fn decode(bytes: &[u8]) -> anyhow::Result<ColorImage> {
+    let mut reader = image::ImageReader::new(Cursor::new(bytes)).with_guessed_format()?;
+    anyhow::ensure!(matches!(
+        reader.format(),
+        Some(image::ImageFormat::Png | image::ImageFormat::Jpeg)
+    ));
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(512);
+    limits.max_image_height = Some(512);
+    limits.max_alloc = Some(8 * 1024 * 1024);
+    reader.limits(limits);
+    let img = reader.decode()?.into_rgba8();
+    anyhow::ensure!(img.width() == img.height() && img.width() >= 32);
+    Ok(ColorImage::from_rgba_unmultiplied(
+        [img.width() as usize; 2],
+        &img,
+    ))
+}
+
+fn fetch_avatar() -> anyhow::Result<ColorImage> {
+    const MAX: u64 = 512 * 1024;
+    let mut bytes = Vec::new();
+    reqwest::blocking::Client::builder()
+        .https_only(true)
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(4))
+        .build()?
+        .get(AVATAR)
+        .send()?
+        .error_for_status()?
+        .take(MAX + 1)
+        .read_to_end(&mut bytes)?;
+    anyhow::ensure!(bytes.len() as u64 <= MAX);
+    decode(&bytes)
+}
+
+#[derive(Default)]
+pub(super) struct Artwork {
+    portrait: Option<TextureHandle>,
+    ash: Option<TextureHandle>,
+    refresh_at: Option<Instant>,
+    request: Option<JoinHandle<anyhow::Result<ColorImage>>>,
+}
+
+impl Artwork {
+    fn refresh(&mut self, ctx: &Context) {
+        let now = Instant::now();
+        if let Some(request) = self.request.take_if(|request| request.is_finished()) {
+            // Keep the last good image on transient failures.
+            if let Ok(Ok(image)) = request.join() {
+                self.portrait =
+                    Some(ctx.load_texture("GitHub avatar", image, TextureOptions::LINEAR));
+            }
+        }
+        if self.request.is_none() && self.refresh_at.is_none_or(|due| now >= due) {
+            self.refresh_at = Some(now + REFRESH);
+            self.request = std::thread::Builder::new()
+                .name("about-avatar".into())
+                .spawn(fetch_avatar)
+                .ok();
+        }
+        let wait = if self.request.is_some() {
+            Duration::from_millis(150)
+        } else {
+            self.refresh_at.unwrap().saturating_duration_since(now)
+        };
+        ctx.request_repaint_after(wait);
+    }
+}
+
+impl Drop for Artwork {
+    fn drop(&mut self) {
+        if let Some(request) = self.request.take() {
+            let _ = request.join();
+        }
+    }
+}
+
+fn picture(
+    ui: &mut Ui,
+    slot: &mut Option<TextureHandle>,
+    data: &[u8],
+    name: &str,
+    size: f32,
+    radius: u8,
+) {
+    let texture = slot.get_or_insert_with(|| {
+        ui.ctx().load_texture(
+            name,
+            decode(data).expect("valid bundled About image"),
+            TextureOptions::LINEAR,
+        )
+    });
+    ui.add(
+        Image::new((texture.id(), Vec2::splat(size)))
+            .corner_radius(radius)
+            .alt_text(name),
+    );
+}
 
 const REPO: &str = "https://github.com/Timmsy1998/RiftClips";
 
@@ -20,7 +131,7 @@ const TABS: [(Section, &str); 5] = [
     (Section::Changelog, "Changelog"),
 ];
 
-pub(super) fn show(ui: &mut Ui, section: &mut Section, logo: &TextureHandle) {
+pub(super) fn show(ui: &mut Ui, section: &mut Section, artwork: &mut Artwork) {
     ui.scope(|ui| {
         ui.visuals_mut().selection.bg_fill = Color32::from_rgb(36, 45, 35);
         ui.spacing_mut().button_padding = vec2(7., 8.);
@@ -52,7 +163,8 @@ pub(super) fn show(ui: &mut Ui, section: &mut Section, logo: &TextureHandle) {
         match section {
             Section::Developer => {
                 ui.horizontal(|ui| {
-                    ui.image((logo.id(), Vec2::splat(64.)));
+                    artwork.refresh(ui.ctx());
+                    picture(ui,&mut artwork.portrait,PORTRAIT,"James Timms",64.,32);
                     ui.add_space(6.);
                     ui.vertical(|ui| {
                         heading(ui, "James Timms");
@@ -62,6 +174,25 @@ pub(super) fn show(ui: &mut Ui, section: &mut Section, logo: &TextureHandle) {
                 block(ui,"Behind RiftClips","James is a full-stack web developer based in the UK. He builds and maintains RiftClips, an open-source Windows recorder for League of Legends and Teamfight Tactics.");
                 paragraph(ui,"RiftClips saves recordings on your PC. You can review a fight, trim a clip and choose what to share.");
                 links(ui, &[("GitHub profile","https://github.com/Timmsy1998"),("RiftClips source",REPO)]);
+                ui.add_space(22.);
+                heading(ui, "Timmsy Shoutouts");
+                ui.add_space(8.);
+                ui.horizontal_top(|ui| {
+                    picture(ui,&mut artwork.ash,ASH,"ASH Esports logo",56.,0);
+                    ui.add_space(6.);
+                    ui.vertical(|ui| {
+                        ui.hyperlink_to(RichText::new("ASH Esports").size(17.).color(GREEN), "https://ashesports.co.uk");
+                        ui.label(RichText::new("League of Legends esports organisation").color(SOFT));
+                    });
+                });
+                ui.add_space(4.);
+                paragraph(ui, "Forging elite League of Legends rosters through pressure, discipline, and relentless execution.");
+                paragraph(ui, "ASH Esports is building a high-performance ecosystem for serious competitors. We run structured teams, clear standards, and a culture that rewards adaptation under fire.");
+                ui.add_space(22.);
+                heading(ui, "Tech stack");
+                paragraph(ui, "RiftClips is written in Rust. The desktop interface uses egui and eframe with OpenGL.");
+                paragraph(ui, "Lightweight Recorder uses Windows Graphics Capture through FFmpeg. OBS mode connects to OBS Studio over WebSocket.");
+                paragraph(ui, "Windows Media Foundation plays clips, with FFplay as a fallback. FFmpeg also handles trimming, audio mixing and exports.");
             }
             Section::Contributions => {
                 heading(ui,"Contributing to RiftClips");
@@ -135,14 +266,84 @@ mod tests {
     use super::*;
 
     #[test]
+    fn bundled_images_and_avatar_limits() {
+        assert_eq!(decode(PORTRAIT).unwrap().size, [160, 160]);
+        let logo = decode(ASH).unwrap();
+        assert_eq!(logo.size, [256, 256]);
+        assert_eq!(logo[(0, 0)].a(), 0);
+        assert!(logo.pixels.iter().any(|pixel| pixel.a() == 255));
+        assert!(decode(b"not an image").is_err());
+        for (width, height) in [(513, 513), (160, 70), (1, 1)] {
+            let mut bytes = Cursor::new(Vec::new());
+            image::RgbImage::new(width, height)
+                .write_to(&mut bytes, image::ImageFormat::Png)
+                .unwrap();
+            assert!(decode(bytes.get_ref()).is_err());
+        }
+    }
+
+    #[test]
+    fn failed_refresh_keeps_the_latest_portrait_until_next_check() {
+        let ctx = Context::default();
+        let due = Instant::now() + REFRESH;
+        let mut art = Artwork {
+            portrait: None,
+            ash: None,
+            refresh_at: Some(due),
+            request: None,
+        };
+        for data in [PORTRAIT, &b"bad response"[..]] {
+            art.request = Some(std::thread::spawn(move || decode(data)));
+            while !art.request.as_ref().unwrap().is_finished() {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            let previous = art.portrait.as_ref().map(TextureHandle::id);
+            art.refresh(&ctx);
+            let photo = art.portrait.as_ref().unwrap();
+            assert_eq!(photo.size(), [160, 160]);
+            if let Some(id) = previous {
+                assert_eq!(id, photo.id());
+            }
+            assert!(art.request.is_none());
+            assert_eq!(art.refresh_at, Some(due));
+        }
+    }
+
+    fn offline_artwork() -> Artwork {
+        Artwork {
+            refresh_at: Some(Instant::now() + REFRESH),
+            portrait: None,
+            ash: None,
+            request: None,
+        }
+    }
+
+    #[test]
+    fn developer_page_includes_tech_stack() {
+        let ctx = Context::default();
+        let mut artwork = offline_artwork();
+        let output = ctx.run(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(580., 900.))),
+                ..Default::default()
+            },
+            |ctx| {
+                CentralPanel::default().show(ctx, |ui| {
+                    show(ui, &mut Section::Developer, &mut artwork);
+                    assert!(ui.min_rect().width() <= 564.);
+                });
+            },
+        );
+        assert!(output.shapes.iter().any(|shape| {
+            matches!(&shape.shape, Shape::Text(t) if t.galley.text() == "Tech stack")
+        }));
+    }
+
+    #[test]
     fn about_tabs_fit_and_open_at_minimum_and_desktop_widths() {
         for width in [580., 950.] {
             let ctx = Context::default();
-            let logo = ctx.load_texture(
-                "mark",
-                ColorImage::filled([1, 1], WHITE),
-                TextureOptions::default(),
-            );
+            let mut artwork = offline_artwork();
             let mut section = Section::default();
             let mut events = Vec::new();
             for (index, (tab, _)) in TABS.iter().enumerate() {
@@ -154,7 +355,7 @@ mod tests {
                     },
                     |ctx| {
                         CentralPanel::default().frame(Frame::NONE).show(ctx, |ui| {
-                            show(ui, &mut section, &logo);
+                            show(ui, &mut section, &mut artwork);
                             assert!(ui.min_rect().width() <= width);
                         });
                     },

@@ -1490,6 +1490,8 @@ dependencies = [
  "num-traits",
  "png",
  "tiff",
+ "zune-core",
+ "zune-jpeg",
 ]
 
 [[package]]
@@ -2668,7 +2670,7 @@ dependencies = [
 
 [[package]]
 name = "riftclips"
-version = "1.6.0"
+version = "1.6.1"
 dependencies = [
  "ab_glyph",
  "anyhow",
@@ -2692,6 +2694,7 @@ dependencies = [
  "walkdir",
  "wasapi",
  "windows",
+ "windows-core",
  "windows-sys 0.61.2",
 ]
 

@@ -114,7 +114,7 @@ If Windows can't play a recording, RiftClips retries in FFplay. Use **Space** to
 
 ### RiftClips export benchmark
 
-**A 30-second clip took 52 ms to remux on average.** In our test, copying the original streams into MP4 took **96% less time** and used **93% less peak memory** than encoding the same footage again in software.
+**A 30-second clip took 52 ms to remux on average.** Copying the original streams into MP4 took **96% less time** and used **93% less peak memory** than encoding the same footage again in software.
 
 If you only need a different file format, right-click a compatible recording and choose **Remux to MP4**. The original video and audio keep their quality.
 

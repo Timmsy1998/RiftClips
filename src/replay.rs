@@ -36,9 +36,8 @@ fn history(s: &Settings) -> Duration {
     Duration::from_secs(longest.max(TEST_SECONDS) + 4)
 }
 
-fn capture_source(s: &Settings, window: usize) -> String {
+fn capture_source(s: &Settings, window: usize, fps: u32) -> String {
     let (width, height) = s.resolution.dimensions();
-    let fps = s.frame_rate.fps();
     format!(
         "gfxcapture=hwnd={window}:max_framerate={fps}:width={width}:height={height}:resize_mode=scale_aspect:display_border=1"
     )
@@ -556,7 +555,6 @@ impl Recorder {
             "Lightweight Recorder selected {}.",
             encoder[0]
         )));
-        let source = capture_source(s, game.hwnd);
         let tracks = if s.separate_audio && !s.audio_sources.is_empty() {
             2 + s.audio_sources.len()
         } else {
@@ -586,6 +584,7 @@ impl Recorder {
             (filter, Some((white, writer)))
         } else {
             cmd.stderr(Stdio::null());
+            let source = capture_source(s, game.hwnd, s.frame_rate.fps());
             let input = format!("{source},hwdownload,format=bgra");
             (video_filter(&mut cmd, input, 1, badge), None)
         };
@@ -625,7 +624,7 @@ impl Recorder {
             audio_warnings,
         };
         if let Some((white, writer)) = hdr {
-            recorder.hdr = Some(hdr::Capture::start(s, &source, white, writer)?);
+            recorder.hdr = Some(hdr::Capture::start(s, game.hwnd, white, writer)?);
         }
         if s.other_game() && s.events_enabled() && s.ocr_fallback {
             match crate::banners::Detector::start(s, game.hwnd) {
@@ -790,7 +789,8 @@ mod tests {
             ..Default::default()
         };
         assert!(
-            capture_source(&s, 42).contains("hwnd=42:max_framerate=60:width=1920:height=1080:")
+            capture_source(&s, 42, s.frame_rate.fps())
+                .contains("hwnd=42:max_framerate=60:width=1920:height=1080:")
         );
     }
 

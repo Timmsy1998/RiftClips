@@ -268,22 +268,22 @@ fn recording(ui: &mut Ui, clip: &Clip, enabled: bool, preview: impl FnOnce(&mut 
 mod tests {
     use super::*;
 
-    fn library() -> Vec<Clip> {
-        let dir = tempfile::tempdir().unwrap();
+    fn library() -> anyhow::Result<Vec<Clip>> {
+        let dir = tempfile::tempdir()?;
         for label in [
             "14-00-00 - Full match",
             "14-01-00 - Ahri - Kill",
             "14-02-00 - Ahri - Fight",
         ] {
-            std::fs::write(dir.path().join(format!("{label}.mkv")), []).unwrap();
+            std::fs::write(dir.path().join(format!("{label}.mkv")), [])?;
         }
-        media::scan(dir.path()).unwrap()
+        media::scan(dir.path())
     }
 
     #[test]
-    fn dashboard_recording_rows_keep_spacing_and_play_on_click() {
+    fn dashboard_recording_rows_keep_spacing_and_play_on_click() -> anyhow::Result<()> {
         let ctx = Context::default();
-        let clips = library();
+        let clips = library()?;
         let mut played = false;
         for down in [None, Some(true), Some(false)] {
             let pos = pos2(180., 32.);
@@ -316,29 +316,28 @@ mod tests {
             });
         }
         assert!(played);
+        Ok(())
     }
 
     #[test]
-    fn dashboard_without_results_excludes_exports() {
-        let mut clips = library();
+    fn dashboard_without_results_excludes_exports() -> anyhow::Result<()> {
+        let mut clips = library()?;
         clips[0].export = true;
         let mut home = Dashboard::default();
         home.refresh(&[], &clips);
         assert!(home.games.is_empty());
         assert_eq!(home.recent, [1, 2]);
         assert_eq!((home.clips, home.matches), (1, 1));
+        Ok(())
     }
 
     #[test]
-    fn dashboard_tracks_history_and_recovers_after_removal() {
-        let mut clips = library();
+    fn dashboard_tracks_history_and_recovers_after_removal() -> anyhow::Result<()> {
+        let mut clips = library()?;
         for clip in &mut clips {
-            clip.summary = Some(
-                serde_json::from_str(
-                    r#"{"kills":7,"deaths":2,"assists":3,"seconds":749,"win":true}"#,
-                )
-                .unwrap(),
-            );
+            clip.summary = Some(serde_json::from_str(
+                r#"{"kills":7,"deaths":2,"assists":3,"seconds":749,"win":true}"#,
+            )?);
         }
         clips[0].group = "new".into();
         let mut home = Dashboard::default();
@@ -353,5 +352,6 @@ mod tests {
         assert_eq!(home.selected, 0);
         home.refresh(&clips[..1], &[]);
         assert!(home.recent.is_empty());
+        Ok(())
     }
 }

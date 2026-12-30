@@ -199,8 +199,8 @@ fn watermark_controls_fit_narrow_settings() {
             };
             input
                 .viewports
-                .get_mut(&ViewportId::ROOT)
-                .unwrap()
+                .entry(ViewportId::ROOT)
+                .or_default()
                 .native_pixels_per_point = Some(scale);
             let output = ctx.run(input, |ctx| {
                 CentralPanel::default().show(ctx, |ui| {

@@ -158,7 +158,7 @@ mod tests {
         let mut s = Settings::default();
         let src = root.path().join("clip.mp4");
         assert!(
-            Command::new(&s.ffmpeg)
+            Command::new(s.ffmpeg_executable()?)
                 .args([
                     "-v",
                     "error",
@@ -188,7 +188,7 @@ mod tests {
         ] {
             s.mark.corner = corner;
             let output = export(&s, &src)?;
-            let frames = Command::new(&s.ffmpeg)
+            let frames = Command::new(s.ffmpeg_executable()?)
                 .args(["-v", "error", "-i"])
                 .arg(output)
                 .args(["-pix_fmt", "gray", "-f", "rawvideo", "-"])

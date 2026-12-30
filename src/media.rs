@@ -451,8 +451,9 @@ fn read_markers(data: &Path, path: &Path, duration: f64) -> Option<Vec<(f64, usi
 #[test]
 fn library_finds_recorded_and_legacy_markers() -> Result<()> {
     let dir = tempfile::tempdir()?;
-    let saved = dir.path().join("2026/01/02/match").join("clip.mkv");
-    fs::create_dir_all(saved.parent().unwrap())?;
+    let folder = dir.path().join("2026/01/02/match");
+    fs::create_dir_all(&folder)?;
+    let saved = folder.join("clip.mkv");
     fs::write(&saved, [])?;
     let scanned = dir.path().join(r"2026\01\02\match\clip.mkv");
     assert_eq!(marker_key(&saved)?, marker_key(&scanned)?);

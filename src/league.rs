@@ -176,18 +176,17 @@ fn thumbnail(bytes: &[u8]) -> Result<Vec<u8>> {
 }
 
 #[test]
-fn account_icons_are_bounded_png_thumbnails() {
+fn account_icons_are_bounded_png_thumbnails() -> Result<()> {
     assert!(thumbnail(b"invalid").is_err());
     for side in [64, 1025] {
         let mut png = std::io::Cursor::new(Vec::new());
-        image::RgbaImage::new(side, side)
-            .write_to(&mut png, image::ImageFormat::Png)
-            .unwrap();
+        image::RgbaImage::new(side, side).write_to(&mut png, image::ImageFormat::Png)?;
         let icon = thumbnail(png.get_ref());
         if side == 64 {
-            assert_eq!(icon.unwrap().len(), crate::rank::accounts::SIDE.pow(2) * 4)
+            assert_eq!(icon?.len(), crate::rank::accounts::SIDE.pow(2) * 4)
         } else {
             assert!(icon.is_err())
         }
     }
+    Ok(())
 }

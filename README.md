@@ -112,28 +112,18 @@ If Windows can't play a recording, RiftClips retries in FFplay. Use **Space** to
 
 ## Performance and storage
 
-### League of Legends recording performance
+### RiftClips export benchmark
 
-[Ascent compared its recorder with Medal](https://www.ascent.gg/compare/ascent-vs-medal) on Summoner's Rift in March 2026. The game ran at 1080p with maximum graphics and no FPS cap on a Ryzen 5 5600X, RTX 3070 and 16 GB of RAM. Ascent used FrameView and averaged [three five-minute runs per recorder](https://www.ascent.gg/blog/best-game-recorder-no-fps-drop).
+**A 30-second clip took 52 ms to remux on average.** In our test, copying the original streams into MP4 took **96% less time** and used **93% less peak memory** than encoding the same footage again in software.
 
-| Recorder | Average game FPS | FPS lost | Drop from baseline |
-| --- | ---: | ---: | ---: |
-| Recording off | 342 | 0 | 0% |
-| Ascent | 339 | 3 | 0.9% |
-| Medal | 318 | 24 | 7.0% |
-
-Ascent's League test didn't include RiftClips or Outplayed with Overwolf. The [Ascent vs Outplayed comparison](https://www.ascent.gg/compare/ascent-vs-outplayed) covers recording features, but neither comparison reports CPU or RAM usage for League.
-
-### Export speed
-
-If you just need an MP4, right-click a recording and choose **Remux to MP4**. That copies the existing video and audio without losing quality. The table compares that shortcut with encoding the same 30-second clip again on a Ryzen 5 9600X.
+If you only need a different file format, right-click a compatible recording and choose **Remux to MP4**. The original video and audio keep their quality.
 
 | FFmpeg operation | Mean elapsed | Mean CPU time | Mean peak working set |
 | --- | ---: | ---: | ---: |
 | Copy streams into MP4 | 0.052 s | 0.053 s | 21.1 MiB |
 | Re-encode H.264 and AAC in software | 1.43 s | 10.42 s | 308.1 MiB |
 
-Five runs per operation after warm-up, using synthetic 720p30 footage. CPU time adds up across cores. Memory is the average of each run's peak resident memory. These figures cover **FFmpeg during export only**. Live capture, GPU load and overall RiftClips memory use depend on your setup.
+Five runs per operation after warm-up on a Ryzen 5 9600X, using synthetic 720p30 footage. CPU time adds up across cores. Memory is the average of each run's peak resident memory. These figures cover **FFmpeg during export only**. Live capture, GPU load and overall RiftClips memory use depend on your setup.
 
 <details>
 <summary>Reproduce the export benchmark</summary>
@@ -149,6 +139,18 @@ ffmpeg -v error -y -i in.mkv -c:v libx264 -preset veryfast -crf 18 -c:a aac enco
 Time each process from launch through exit. Read kernel plus user time with Windows `GetProcessTimes` and peak working set with `GetProcessMemoryInfo`. The highest recorded peaks were 21.11 MiB and 308.30 MiB respectively. The source is a moving test pattern and tone, so file sizes and encode times will vary with real games.
 
 </details>
+
+### League of Legends recording performance
+
+The [March 2026 League benchmark](https://www.ascent.gg/compare/ascent-vs-medal) measured game FPS on Summoner's Rift at 1080p with maximum graphics and no FPS cap. The test PC had a Ryzen 5 5600X, RTX 3070 and 16 GB of RAM. Each result averages [three five-minute runs in FrameView](https://www.ascent.gg/blog/best-game-recorder-no-fps-drop).
+
+| Recorder | Average game FPS | FPS lost | Drop from baseline |
+| --- | ---: | ---: | ---: |
+| Recording off | 342 | 0 | 0% |
+| Ascent | 339 | 3 | 0.9% |
+| Medal | 318 | 24 | 7.0% |
+
+The League benchmark excludes RiftClips and [Outplayed with Overwolf](https://www.ascent.gg/compare/ascent-vs-outplayed). Export speed can't predict the FPS cost of recording a match.
 
 ### Encoding and storage
 

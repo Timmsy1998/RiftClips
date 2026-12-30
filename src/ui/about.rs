@@ -58,9 +58,9 @@ pub(super) struct Artwork {
 impl Artwork {
     fn refresh(&mut self, ctx: &Context) {
         let now = Instant::now();
-        if self.request.as_ref().is_some_and(JoinHandle::is_finished) {
+        if let Some(request) = self.request.take_if(|request| request.is_finished()) {
             // Keep the last good image on transient failures.
-            if let Ok(Ok(image)) = self.request.take().unwrap().join() {
+            if let Ok(Ok(image)) = request.join() {
                 self.portrait =
                     Some(ctx.load_texture("GitHub avatar", image, TextureOptions::LINEAR));
             }

@@ -319,7 +319,7 @@ mod tests {
         // Four frames arrive together, then a real pause, then sustained
         // half-rate input. Verify timestamps before CFR can mask jitter.
         let filter = format!("setpts='if(between(N,2,5),5,if(gte(N,8),2*N,N))',{CADENCE}");
-        let output = Command::new(Settings::default().ffmpeg)
+        let output = Command::new(Settings::default().ffmpeg_executable()?)
             .args([
                 "-v",
                 "error",
@@ -347,8 +347,14 @@ mod tests {
         let pts: Vec<i32> = text
             .lines()
             .filter(|line| line.starts_with("0,"))
-            .map(|line| line.split(',').nth(2).unwrap().trim().parse().unwrap())
-            .collect();
+            .map(|line| -> Result<i32> {
+                let pts = line
+                    .split(',')
+                    .nth(2)
+                    .context("Missing FFmpeg frame timestamp")?;
+                pts.trim().parse().context("Invalid FFmpeg frame timestamp")
+            })
+            .collect::<Result<_>>()?;
         assert_eq!(pts, [0, 1, 2, 3, 4, 5, 6, 7, 16, 17, 18, 19, 21, 23]);
         Ok(())
     }
@@ -361,7 +367,7 @@ mod tests {
             frame_rate: crate::config::FrameRate::Fps30,
             ..Default::default()
         };
-        let mut cmd = Command::new(&s.ffmpeg);
+        let mut cmd = Command::new(s.ffmpeg_executable()?);
         let mut writer = video_input(&mut cmd, &s)?;
         let child = cmd
             .args([
@@ -425,7 +431,7 @@ mod tests {
 
     fn check_hdr_frame(s: &Settings, path: &std::path::Path) -> Result<()> {
         let (width, height) = s.resolution.dimensions();
-        let mut cmd = Command::new(&s.ffmpeg);
+        let mut cmd = Command::new(s.ffmpeg_executable()?);
         cmd.args([
             "-nostdin",
             "-f",

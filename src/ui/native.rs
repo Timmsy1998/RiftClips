@@ -102,7 +102,9 @@ struct PlaybackEvents(Arc<AtomicBool>);
 
 impl IMFPMediaPlayerCallback_Impl for PlaybackEvents_Impl {
     fn OnMediaPlayerEvent(&self, header: *const MFP_EVENT_HEADER) {
-        // SAFETY: MFPlay owns the event header for the duration of this call.
+        // SAFETY: MFPlay supplies an aligned, initialized MFP_EVENT_HEADER
+        // that remains readable for this callback. as_ref handles null. Only
+        // the atomic flag escapes the call, never a reference to the event.
         if let Some(event) = unsafe { header.as_ref() }
             && event.eEventType == MFP_EVENT_TYPE_PLAYBACK_ENDED
             && event.hrEvent.is_ok()

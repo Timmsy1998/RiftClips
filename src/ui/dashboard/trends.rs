@@ -96,16 +96,19 @@ impl Trends {
                 self.total.add(game.summary);
                 stats.add(game.summary);
             }
-            let title = if chunk.len() == 1 {
-                format!("{}\n{}", chunk[0].title, chunk[0].result)
-            } else {
+            let Some((first, rest)) = chunk.split_first() else {
+                continue;
+            };
+            let title = if let Some(last) = rest.last() {
                 format!(
                     "{} to\n{}\n{}W  {}L",
-                    chunk.last().unwrap().title,
-                    chunk[0].title,
+                    last.title,
+                    first.title,
                     stats.wins,
                     stats.count - stats.wins
                 )
+            } else {
+                format!("{}\n{}", first.title, first.result)
             };
             self.bars.push((stats, title));
         }

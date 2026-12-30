@@ -209,12 +209,9 @@ pub(super) struct Capture {
 }
 
 impl Capture {
-    pub(super) fn start(s: &Settings, source: &str, white: f32, sink: PipeWriter) -> Result<Self> {
+    pub(super) fn start(s: &Settings, window: usize, white: f32, sink: PipeWriter) -> Result<Self> {
         let (width, _) = s.resolution.dimensions();
-
-        // Pass only captured frames through the expensive conversion. Duplicating
-        // here when capture falls behind would delay the next real frame further.
-        let filter = format!("{source}:output_fmt=rgbaf16,hwdownload,format=rgbaf16le");
+        let filter = capture_source(s, window, CaptureFormat::Hdr);
         let child = Command::new(s.ffmpeg_executable()?)
             .creation_flags(0x08000000)
             .args([
@@ -313,12 +310,7 @@ mod tests {
         }
     }
 
-    #[test]
-    #[ignore = "requires FFmpeg"]
-    fn hdr_bursts_keep_cadence_without_hiding_stalls() -> Result<()> {
-        // Four frames arrive together, then a real pause, then sustained
-        // half-rate input. Verify timestamps before CFR can mask jitter.
-        let filter = format!("setpts='if(between(N,2,5),5,if(gte(N,8),2*N,N))',{CADENCE}");
+    fn filtered_pts(rate: u32, filter: &str) -> Result<Vec<i32>> {
         let output = Command::new(Settings::default().ffmpeg_executable()?)
             .args([
                 "-v",
@@ -326,11 +318,9 @@ mod tests {
                 "-f",
                 "lavfi",
                 "-i",
-                "testsrc2=s=32x32:r=60",
+                &format!("testsrc2=s=32x32:r={rate}:d=2"),
                 "-vf",
-                &filter,
-                "-frames:v",
-                "14",
+                filter,
                 "-fps_mode",
                 "passthrough",
                 "-f",
@@ -344,8 +334,7 @@ mod tests {
             String::from_utf8_lossy(&output.stderr)
         );
         let text = String::from_utf8(output.stdout)?;
-        let pts: Vec<i32> = text
-            .lines()
+        text.lines()
             .filter(|line| line.starts_with("0,"))
             .map(|line| -> Result<i32> {
                 let pts = line
@@ -354,7 +343,50 @@ mod tests {
                     .context("Missing FFmpeg frame timestamp")?;
                 pts.trim().parse().context("Invalid FFmpeg frame timestamp")
             })
-            .collect::<Result<_>>()?;
+            .collect()
+    }
+
+    #[test]
+    #[ignore = "requires FFmpeg"]
+    fn capture_sampling_limits_readback_and_preserves_gaps() -> Result<()> {
+        for frame_rate in crate::config::FrameRate::ALL {
+            let settings = Settings {
+                frame_rate,
+                ..Default::default()
+            };
+            let fps = frame_rate.fps();
+            let rate = fps * 3 / 2;
+            let sample = sample_frames(fps);
+            for (format, output, pixels) in [
+                (CaptureFormat::Sdr, "display_border=1", "bgra"),
+                (CaptureFormat::Hdr, "output_fmt=rgbaf16", "rgbaf16le"),
+            ] {
+                let capture = capture_source(&settings, 42, format);
+                assert!(capture.contains(&format!("hwnd=42:max_framerate={rate}:")));
+                assert!(
+                    capture.ends_with(&format!("{output},{sample},hwdownload,format={pixels}"))
+                );
+            }
+
+            // Two seconds of frames separated by a one-second pause.
+            let pts = filtered_pts(rate, &format!("setpts='PTS+gte(N,{rate})*{rate}',{sample}"))?;
+            let fps = fps as usize;
+            assert_eq!(pts[fps - 1], rate as i32 - 1);
+            assert_eq!(pts[fps], 2 * rate as i32);
+            assert_eq!(pts.len(), 2 * fps + fps / 20);
+            assert!(pts.windows(2).all(|pair| pair[0] < pair[1]));
+        }
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires FFmpeg"]
+    fn hdr_bursts_keep_cadence_without_hiding_stalls() -> Result<()> {
+        // Four frames arrive together, then a real pause, then sustained
+        // half-rate input. Verify timestamps before CFR can mask jitter.
+        let filter =
+            format!("trim=end_frame=14,setpts='if(between(N,2,5),5,if(gte(N,8),2*N,N))',{CADENCE}");
+        let pts = filtered_pts(60, &filter)?;
         assert_eq!(pts, [0, 1, 2, 3, 4, 5, 6, 7, 16, 17, 18, 19, 21, 23]);
         Ok(())
     }

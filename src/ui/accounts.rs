@@ -10,7 +10,7 @@ pub(super) struct Panel {
     week: bool,
     icon: Option<TextureHandle>,
     inspected: Option<i32>,
-    calendar: Option<(std::time::Instant, i32)>,
+    calendar: Option<(std::time::Instant, Option<i32>)>,
 }
 
 impl Panel {
@@ -150,11 +150,14 @@ impl Panel {
                 day
             }
         };
+        let Some(end) = end else {
+            muted(ui, "Check the system date to display rank history.");
+            return action;
+        };
         let start = end - if self.week { 6 } else { 29 };
         let history = &account.queues[self.queue];
         let days = window(history, start, end);
-        if let Some(first) = days.first() {
-            let last = days.last().unwrap();
+        if let (Some(first), Some(last)) = (days.first(), days.last()) {
             let change = last.last.total() - first.first.total();
             ui.horizontal_wrapped(|ui| {
                 ui.strong(last.last.label());

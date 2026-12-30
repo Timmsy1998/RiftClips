@@ -11,13 +11,18 @@ const FILE: &str = "riot-accounts.json";
 const MAX: usize = 16;
 pub type Key = [u8; 32];
 
-pub fn today() -> i32 {
-    jiff::Zoned::now()
-        .date()
-        .since(jiff::civil::date(1970, 1, 1))
-        .unwrap()
-        .get_days()
+const VALID_DAYS: std::ops::RangeInclusive<i32> = 0..=1_000_000;
+
+pub fn today() -> Option<i32> {
+    let now = jiff::Zoned::try_from(std::time::SystemTime::now()).ok()?;
+    history_day(now.date())
 }
+
+fn history_day(date: jiff::civil::Date) -> Option<i32> {
+    let day = date.since(jiff::civil::date(1970, 1, 1)).ok()?.get_days();
+    VALID_DAYS.contains(&day).then_some(day)
+}
+
 pub fn date(day: i32) -> jiff::civil::Date {
     jiff::civil::date(1970, 1, 1)
         .checked_add(jiff::Span::new().days(day))
@@ -142,13 +147,13 @@ fn read(file: impl Read) -> Result<Vec<Account>> {
     ensure!(records.len() <= MAX);
     for (i, a) in records.iter().enumerate() {
         ensure!(!records[..i].iter().any(|other| other.key == a.key));
-        ensure!(valid_name(&a.name) && (0..=1000000).contains(&a.seen));
+        ensure!(valid_name(&a.name) && VALID_DAYS.contains(&a.seen));
         ensure!(a.icon.is_none() || a.pixels().is_some());
         for days in &a.queues {
             ensure!(days.len() <= 30 && days.windows(2).all(|w| w[0].day < w[1].day));
             ensure!(
                 days.iter()
-                    .all(|d| (0..=1000000).contains(&d.day) && d.first.valid() && d.last.valid())
+                    .all(|d| VALID_DAYS.contains(&d.day) && d.first.valid() && d.last.valid())
             );
         }
     }
@@ -169,7 +174,7 @@ pub struct Snapshot {
 #[derive(Default)]
 pub struct History {
     view: Snapshot,
-    previous: Option<(i32, Observation)>,
+    previous: Option<(Option<i32>, Observation)>,
     retry: Option<Instant>,
     unavailable: bool,
 }
@@ -208,7 +213,7 @@ impl History {
         &mut self,
         obs: Option<&Observation>,
         action: Option<Action>,
-        day: i32,
+        day: Option<i32>,
         icon: impl FnOnce(u32) -> Option<Vec<u8>>,
         save: impl FnOnce(&[Account]) -> Result<()>,
     ) -> bool {
@@ -248,6 +253,10 @@ impl History {
                 return true;
             }
             let Some(o) = obs else { return true };
+            let Some(day) = day else {
+                self.view.error = Some("Account history paused. Check the system date.");
+                return true;
+            };
             let account = if let Some(a) = records.iter_mut().find(|a| a.key == o.key) {
                 a
             } else if action.is_some() {
@@ -304,8 +313,34 @@ mod tests {
         .unwrap()
     }
     fn poll(h: &mut History, o: &Observation, action: Option<Action>, day: i32) {
-        h.apply(Some(o), action, day, |_| None, |_| Ok(()));
+        h.apply(Some(o), action, Some(day), |_| None, |_| Ok(()));
     }
+    #[test]
+    fn invalid_clock_preserves_history_and_allows_removal() {
+        assert_eq!(history_day(date(-1)), None);
+        assert_eq!(history_day(date(0)), Some(0));
+        assert_eq!(history_day(date(1_000_000)), Some(1_000_000));
+        assert_eq!(history_day(date(1_000_001)), None);
+        let mut h = History::default();
+        let a = sample("first", 15);
+        poll(&mut h, &a, Some(Action::Remember(a.key)), 100);
+        let saved = h.view.saved.clone();
+        assert!(h.apply(Some(&a), None, None, |_| unreachable!(), |_| unreachable!()));
+        assert!(h.view.error.is_some() && saved == h.view.saved);
+        assert!(!h.apply(Some(&a), None, None, |_| unreachable!(), |_| unreachable!()));
+        poll(&mut h, &a, None, 101);
+        assert!(h.view.error.is_none());
+        assert_eq!(h.view.saved[0].seen, 101);
+        assert!(h.apply(
+            None,
+            Some(Action::Remove(a.key)),
+            None,
+            |_| unreachable!(),
+            |_| Ok(())
+        ));
+        assert!(h.view.saved.is_empty());
+    }
+
     #[test]
     fn remember_requires_matching_account_and_removal_survives_reconnect() {
         let mut h = History::default();
@@ -320,7 +355,7 @@ mod tests {
         h.apply(
             None,
             Some(Action::Remove(a.key)),
-            101,
+            Some(101),
             |_| unreachable!(),
             |_| Ok(()),
         );
@@ -350,11 +385,17 @@ mod tests {
         h.apply(
             Some(&a),
             Some(Action::Remember(a.key)),
-            100,
+            Some(100),
             |_| Some(pixels.clone()),
             |_| Ok(()),
         );
-        assert!(!h.apply(Some(&a), None, 100, |_| unreachable!(), |_| unreachable!()));
+        assert!(!h.apply(
+            Some(&a),
+            None,
+            Some(100),
+            |_| unreachable!(),
+            |_| unreachable!()
+        ));
         a.name = "New name#EUW".into();
         a.icon = Some(8);
         a.scores = [
@@ -402,7 +443,7 @@ mod tests {
         h.apply(
             None,
             Some(Action::Remove(a.key)),
-            2,
+            Some(2),
             |_| None,
             |_| anyhow::bail!("full"),
         );

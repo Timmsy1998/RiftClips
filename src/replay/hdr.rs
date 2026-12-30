@@ -208,27 +208,10 @@ pub(super) struct Capture {
     worker: Option<JoinHandle<io::Result<()>>>,
 }
 
-// Register 0 holds the next deadline in output ticks. Advance from the
-// previous deadline so late frames don't shift every subsequent sample.
-// Limit catch-up to the same 50 ms as CADENCE, even after a long stall.
-fn sample_frames(fps: u32) -> String {
-    let lag = fps / 20;
-    format!("select='if(gte(t*{fps},ld(0)),st(0,max(t*{fps}-{lag},ld(0))+1),0)'")
-}
-
-fn capture_filter(s: &Settings, window: usize) -> String {
-    // Windows enforces a minimum interval between updates. Allow headroom
-    // for uneven presentation, then discard early frames before GPU readback.
-    let fps = s.frame_rate.fps();
-    let source = capture_source(s, window, fps + fps / 2);
-    let sample = sample_frames(fps);
-    format!("{source}:output_fmt=rgbaf16,{sample},hwdownload,format=rgbaf16le")
-}
-
 impl Capture {
     pub(super) fn start(s: &Settings, window: usize, white: f32, sink: PipeWriter) -> Result<Self> {
         let (width, _) = s.resolution.dimensions();
-        let filter = capture_filter(s, window);
+        let filter = capture_source(s, window, CaptureFormat::Hdr);
         let child = Command::new(s.ffmpeg_executable()?)
             .creation_flags(0x08000000)
             .args([
@@ -365,7 +348,7 @@ mod tests {
 
     #[test]
     #[ignore = "requires FFmpeg"]
-    fn hdr_sampling_limits_readback_and_preserves_gaps() -> Result<()> {
+    fn capture_sampling_limits_readback_and_preserves_gaps() -> Result<()> {
         for frame_rate in crate::config::FrameRate::ALL {
             let settings = Settings {
                 frame_rate,
@@ -373,10 +356,17 @@ mod tests {
             };
             let fps = frame_rate.fps();
             let rate = fps * 3 / 2;
-            let capture = capture_filter(&settings, 42);
-            assert!(capture.contains(&format!("hwnd=42:max_framerate={rate}:")));
             let sample = sample_frames(fps);
-            assert!(capture.contains(&format!("rgbaf16,{sample},hwdownload")));
+            for (format, output, pixels) in [
+                (CaptureFormat::Sdr, "display_border=1", "bgra"),
+                (CaptureFormat::Hdr, "output_fmt=rgbaf16", "rgbaf16le"),
+            ] {
+                let capture = capture_source(&settings, 42, format);
+                assert!(capture.contains(&format!("hwnd=42:max_framerate={rate}:")));
+                assert!(
+                    capture.ends_with(&format!("{output},{sample},hwdownload,format={pixels}"))
+                );
+            }
 
             // Two seconds of frames separated by a one-second pause.
             let pts = filtered_pts(rate, &format!("setpts='PTS+gte(N,{rate})*{rate}',{sample}"))?;

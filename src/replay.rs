@@ -36,10 +36,32 @@ fn history(s: &Settings) -> Duration {
     Duration::from_secs(longest.max(TEST_SECONDS) + 4)
 }
 
-fn capture_source(s: &Settings, window: usize, fps: u32) -> String {
+// Register 0 holds the next deadline in output ticks. Advance from the
+// previous deadline so late frames don't shift every subsequent sample.
+// Limit catch-up to the same 50 ms as HDR cadence correction, even after a long stall.
+fn sample_frames(fps: u32) -> String {
+    let lag = fps / 20;
+    format!("select='if(gte(t*{fps},ld(0)),st(0,max(t*{fps}-{lag},ld(0))+1),0)'")
+}
+
+enum CaptureFormat {
+    Sdr,
+    Hdr,
+}
+
+fn capture_source(s: &Settings, window: usize, format: CaptureFormat) -> String {
     let (width, height) = s.resolution.dimensions();
+    // Windows enforces a minimum interval between updates. Allow headroom
+    // for uneven presentation, then discard early frames before GPU readback.
+    let fps = s.frame_rate.fps();
+    let rate = fps + fps / 2;
+    let sample = sample_frames(fps);
+    let (output, pixels) = match format {
+        CaptureFormat::Sdr => ("", "bgra"),
+        CaptureFormat::Hdr => (":output_fmt=rgbaf16", "rgbaf16le"),
+    };
     format!(
-        "gfxcapture=hwnd={window}:max_framerate={fps}:width={width}:height={height}:resize_mode=scale_aspect:display_border=1"
+        "gfxcapture=hwnd={window}:max_framerate={rate}:width={width}:height={height}:resize_mode=scale_aspect:display_border=1{output},{sample},hwdownload,format={pixels}"
     )
 }
 
@@ -584,8 +606,7 @@ impl Recorder {
             (filter, Some((white, writer)))
         } else {
             cmd.stderr(Stdio::null());
-            let source = capture_source(s, game.hwnd, s.frame_rate.fps());
-            let input = format!("{source},hwdownload,format=bgra");
+            let input = capture_source(s, game.hwnd, CaptureFormat::Sdr);
             (video_filter(&mut cmd, input, 1, badge), None)
         };
         let maps = audio_maps(&mut filter, tracks);
@@ -788,10 +809,12 @@ mod tests {
             frame_rate: crate::config::FrameRate::Fps60,
             ..Default::default()
         };
-        assert!(
-            capture_source(&s, 42, s.frame_rate.fps())
-                .contains("hwnd=42:max_framerate=60:width=1920:height=1080:")
-        );
+        let source = capture_source(&s, 42, CaptureFormat::Sdr);
+        assert!(source.contains("hwnd=42:max_framerate=90:width=1920:height=1080:"));
+        assert!(source.ends_with(&format!(
+            "display_border=1,{},hwdownload,format=bgra",
+            sample_frames(60)
+        )));
     }
 
     #[test]

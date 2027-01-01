@@ -36,12 +36,13 @@ fn history(s: &Settings) -> Duration {
     Duration::from_secs(longest.max(TEST_SECONDS) + 4)
 }
 
-// Register 0 holds the next deadline in output ticks. Advance from the
-// previous deadline so late frames don't shift every subsequent sample.
-// Limit catch-up to the same 50 ms as HDR cadence correction, even after a long stall.
+// Register 0 holds the next deadline in output ticks. A presentation just
+// before its deadline belongs to that tick too. Dropping it can leave CFR
+// repeating the previous image when the game runs at the requested rate.
+// Keep deadlines integral and bound catch-up to 50 ms, as in HDR conversion.
 fn sample_frames(fps: u32) -> String {
     let lag = fps / 20;
-    format!("select='if(gte(t*{fps},ld(0)),st(0,max(t*{fps}-{lag},ld(0))+1),0)'")
+    format!("select='if(gte(round(t*{fps}),ld(0)),st(0,max(round(t*{fps})-{lag},ld(0))+1),0)'")
 }
 
 enum CaptureFormat {
@@ -51,10 +52,11 @@ enum CaptureFormat {
 
 fn capture_source(s: &Settings, window: usize, format: CaptureFormat) -> String {
     let (width, height) = s.resolution.dimensions();
-    // Windows enforces a minimum interval between updates. Allow headroom
-    // for uneven presentation, then discard early frames before GPU readback.
+    // Windows enforces a minimum interval between updates. A 90 Hz cap
+    // can skip multiple presents on a 200 Hz display even for 60 fps video.
+    // Allow quarter-frame sampling, still dropping extras before GPU readback.
     let fps = s.frame_rate.fps();
-    let rate = fps + fps / 2;
+    let rate = fps * 4;
     let sample = sample_frames(fps);
     let (output, pixels) = match format {
         CaptureFormat::Sdr => ("", "bgra"),
@@ -810,7 +812,7 @@ mod tests {
             ..Default::default()
         };
         let source = capture_source(&s, 42, CaptureFormat::Sdr);
-        assert!(source.contains("hwnd=42:max_framerate=90:width=1920:height=1080:"));
+        assert!(source.contains("hwnd=42:max_framerate=240:width=1920:height=1080:"));
         assert!(source.ends_with(&format!(
             "display_border=1,{},hwdownload,format=bgra",
             sample_frames(60)

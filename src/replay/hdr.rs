@@ -355,26 +355,70 @@ mod tests {
                 ..Default::default()
             };
             let fps = frame_rate.fps();
-            let rate = fps * 3 / 2;
             let sample = sample_frames(fps);
             for (format, output, pixels) in [
                 (CaptureFormat::Sdr, "display_border=1", "bgra"),
                 (CaptureFormat::Hdr, "output_fmt=rgbaf16", "rgbaf16le"),
             ] {
                 let capture = capture_source(&settings, 42, format);
-                assert!(capture.contains(&format!("hwnd=42:max_framerate={rate}:")));
+                assert!(capture.contains(&format!("hwnd=42:max_framerate={}:", fps * 4)));
                 assert!(
                     capture.ends_with(&format!("{output},{sample},hwdownload,format={pixels}"))
                 );
             }
 
+            // The game can present more slowly than the capture limit.
             // Two seconds of frames separated by a one-second pause.
+            let rate = fps * 3 / 2;
             let pts = filtered_pts(rate, &format!("setpts='PTS+gte(N,{rate})*{rate}',{sample}"))?;
             let fps = fps as usize;
-            assert_eq!(pts[fps - 1], rate as i32 - 1);
+            assert_eq!(pts[fps - 1], rate as i32 - 2);
             assert_eq!(pts[fps], 2 * rate as i32);
             assert_eq!(pts.len(), 2 * fps + fps / 20);
             assert!(pts.windows(2).all(|pair| pair[0] < pair[1]));
+        }
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires FFmpeg"]
+    fn early_presentations_keep_every_image_through_cfr() -> Result<()> {
+        // Number the pixels so a repeated image can't pass on timestamps alone.
+        // Every other frame arrives 0.3 ticks early, e.g. 5 ms at 60 fps.
+        for rate in crate::config::FrameRate::ALL {
+            let fps = rate.fps();
+            let source = format!("nullsrc=s=2x2:r={fps}:d=2,format=gray,geq=lum=N");
+            let filter = format!(
+                "settb=1/{},setpts='PTS-3*mod(N,2)',{}",
+                fps * 10,
+                sample_frames(fps)
+            );
+            let output = Command::new(Settings::default().ffmpeg_executable()?)
+                .args([
+                    "-v",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    &source,
+                    "-vf",
+                    &filter,
+                    "-r",
+                    &fps.to_string(),
+                    "-fps_mode",
+                    "cfr",
+                    "-f",
+                    "rawvideo",
+                    "pipe:1",
+                ])
+                .output()?;
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let expected: Vec<_> = (0..2 * fps as u8).flat_map(|n| [n; 4]).collect();
+            assert_eq!(output.stdout, expected, "{fps} fps");
         }
         Ok(())
     }

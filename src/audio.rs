@@ -2,7 +2,12 @@
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::VecDeque, io::Write, path::PathBuf, process::ChildStdin, sync::mpsc::Sender,
+    collections::VecDeque,
+    io::Write,
+    path::PathBuf,
+    process::ChildStdin,
+    sync::mpsc::Sender,
+    time::{Duration, Instant},
 };
 use wasapi::{AudioClient, Direction, SampleType, StreamMode, WaveFormat};
 use windows_sys::Win32::{
@@ -311,19 +316,28 @@ impl Game {
             .collect();
         let mut packed = Vec::new();
         client.start_stream()?;
+        let started = Instant::now();
+        let mut clock = GameClock::default();
         loop {
-            event.wait_for_event(1500)?;
+            event.wait_for_event(AUDIO_TIMEOUT_MS)?;
             ensure!(self.window.current(), "Game closed");
             while capture.get_next_packet_size()?.unwrap_or_default() > 0 {
-                let (frames, _) = capture.read_from_device(&mut data)?;
+                let (frames, info) = capture.read_from_device(&mut data)?;
                 if frames == 0 {
                     break;
                 }
-                let block = &mut data[..frames as usize * 8];
+                let timestamp =
+                    (!info.flags.timestamp_error && info.timestamp != 0).then_some(info.timestamp);
+                let frames = frames as usize;
+                let gap = clock.advance(timestamp, started.elapsed(), frames)?;
+                let block = restore_gap(&mut pipe, tracks, &mut data, frames, gap)?;
                 extras.retain_mut(|(i, input)| {
                     if input.fill().is_err() {
                         let _ = self.warning.send(*i);
                         return false;
+                    }
+                    if gap > 0 {
+                        align_extra(&mut input.pending, (block.len() / 4).min(QUEUE));
                     }
                     true
                 });
@@ -352,6 +366,85 @@ impl Game {
 // Read optional inputs on the game thread. Empty packets contribute silence.
 // Keep at most 100 ms of stereo samples per input to bound clock drift.
 const QUEUE: usize = 4800 * 2;
+const AUDIO_TIMEOUT_MS: u32 = 1500;
+const FRAMES_PER_MS: u64 = 48;
+
+// FFmpeg dates raw PCM by sample count. Losing even a few loopback packets
+// permanently stalls video behind audio unless we put the missing time back.
+// Process loopback can report index zero and no discontinuity even on loss.
+#[derive(Default)]
+struct GameClock {
+    origin: Option<(u64, u64)>,
+    written: u64,
+}
+
+impl GameClock {
+    fn advance(
+        &mut self,
+        timestamp: Option<u64>,
+        elapsed: Duration,
+        frames: usize,
+    ) -> Result<usize> {
+        // WASAPI timestamps mark the first sample in 100 ns units. Anchor to
+        // the first good packet so rounding errors don't accumulate per read.
+        let wall = ((elapsed.as_micros() * u128::from(FRAMES_PER_MS) / 1000) as u64)
+            .saturating_sub(frames as u64);
+        let position = timestamp.and_then(|time| {
+            let (start, offset) = *self.origin.get_or_insert((time, self.written));
+            let ticks = time.checked_sub(start)?;
+            let samples = (u128::from(ticks) * u128::from(FRAMES_PER_MS) + 5000) / 10_000;
+            Some(offset + samples as u64)
+        });
+        // Bound untrusted timestamps against the monotonic clock. When they
+        // fail, leave room for queued packets rather than counting a late wake
+        // as lost audio. Stop on a stall beyond the existing capture timeout.
+        let expected = position
+            .filter(|at| at.abs_diff(wall) <= FRAMES_PER_MS * 40)
+            .unwrap_or_else(|| wall.saturating_sub(FRAMES_PER_MS * 30));
+        let gap = expected.saturating_sub(self.written);
+        // Ignore sub-millisecond timestamp jitter.
+        let gap = if gap < FRAMES_PER_MS { 0 } else { gap };
+        ensure!(
+            gap <= FRAMES_PER_MS * u64::from(AUDIO_TIMEOUT_MS),
+            "Game audio clock stalled"
+        );
+        self.written += gap + frames as u64;
+        Ok(gap as usize)
+    }
+}
+
+fn restore_gap<'a>(
+    pipe: &mut impl Write,
+    tracks: usize,
+    data: &'a mut [u8],
+    frames: usize,
+    gap: usize,
+) -> std::io::Result<&'a mut [u8]> {
+    // Extra inputs only retain 100 ms. Send older silence directly, then
+    // mix the retained portion with the game packet in the existing buffer.
+    let retained = gap.min((QUEUE / 2).saturating_sub(frames));
+    let mut bytes = (gap - retained) * tracks * 8;
+    const SILENCE: [u8; 4096] = [0; 4096];
+    while bytes > 0 {
+        let len = bytes.min(SILENCE.len());
+        pipe.write_all(&SILENCE[..len])?;
+        bytes -= len;
+    }
+    if retained > 0 {
+        data.copy_within(..frames * 8, retained * 8);
+        data[..retained * 8].fill(0);
+    }
+    Ok(&mut data[..(frames + retained) * 8])
+}
+
+fn align_extra(pending: &mut VecDeque<f32>, samples: usize) {
+    let missing = samples.saturating_sub(pending.len());
+    if missing > 0 {
+        pending.resize(samples, 0.);
+        pending.rotate_right(missing);
+    }
+}
+
 struct Input {
     capture: wasapi::AudioCaptureClient,
     _client: AudioClient,
@@ -509,6 +602,83 @@ fn mix<'a>(game: &mut [u8], inputs: impl Iterator<Item = &'a mut VecDeque<f32>>)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn process_audio_recovers_lost_time_once() -> Result<()> {
+        let mut clock = GameClock::default();
+        let mut packet = |start_ms: u64, read_ms| {
+            clock.advance(
+                Some(9_000_000 + start_ms * 10_000u64),
+                Duration::from_millis(read_ms),
+                480,
+            )
+        };
+        assert_eq!(packet(0, 11)?, 0);
+        // Three queued packets after a 170 ms stall. Only 140 ms was lost.
+        assert_eq!(packet(150, 181)?, 140 * 48);
+        assert_eq!(packet(160, 181)?, 0);
+        assert_eq!(packet(170, 181)?, 0);
+        for i in 18..1000 {
+            assert_eq!(packet(i * 10, i * 10 + 12)?, 0);
+        }
+        assert_eq!(clock.written, 480_000);
+        Ok(())
+    }
+
+    #[test]
+    fn audio_clock_bounds_invalid_timestamps_and_stalls() -> Result<()> {
+        let mut clock = GameClock::default();
+        for (i, time) in [Some(1000), None, Some(1), Some(u64::MAX)]
+            .into_iter()
+            .enumerate()
+        {
+            assert_eq!(
+                clock.advance(time, Duration::from_millis(i as u64 * 10 + 15), 480)?,
+                0
+            );
+        }
+        assert_eq!(
+            clock.advance(None, Duration::from_millis(180), 480)?,
+            100 * 48
+        );
+        assert!(clock.advance(None, Duration::from_secs(4), 480).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn gap_preserves_recent_game_and_extra_audio_in_their_slots() -> Result<()> {
+        for tracks in [1, 3] {
+            let mut data = vec![0; QUEUE * 4];
+            data[..4].copy_from_slice(&0.5_f32.to_le_bytes());
+            let mut pipe = Vec::new();
+            let block = restore_gap(&mut pipe, tracks, &mut data, 480, 140 * 48)?;
+            assert_eq!(pipe, vec![0; 50 * 48 * tracks * 8]);
+            assert_eq!(block.len(), 100 * 48 * 8);
+            let mut extra = VecDeque::from(vec![0.25; 20 * 48 * 2]);
+            align_extra(&mut extra, block.len() / 4);
+            let mut packed = Vec::new();
+            let output = if tracks == 1 {
+                mix(block, std::iter::once(&mut extra));
+                block
+            } else {
+                pack(&mut packed, block, tracks, std::iter::once((0, &mut extra)));
+                packed.as_mut_slice()
+            };
+            let sample = |ms: usize, track: usize| {
+                let i = (ms * 48 * tracks + track) * 8;
+                f32::from_le_bytes(output[i..i + 4].try_into().unwrap())
+            };
+            assert_eq!(sample(79, 0), 0.);
+            assert_eq!(sample(80, 0), 0.25);
+            assert_eq!(sample(90, 0), 0.75);
+            if tracks > 1 {
+                assert_eq!(sample(90, 1), 0.5);
+                assert_eq!(sample(90, 2), 0.25);
+            }
+        }
+        Ok(())
+    }
+
     #[test]
     fn missing_application_does_not_open_another_source() {
         let dir = tempfile::tempdir().unwrap();

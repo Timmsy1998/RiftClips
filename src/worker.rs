@@ -4,7 +4,7 @@ use crate::{
     league, media,
     obs::Obs,
     rank::accounts,
-    replay::{Recorder, Snapshot},
+    replay::{Health, Recorder, Snapshot},
     tft,
 };
 use anyhow::{Context, Result};
@@ -87,6 +87,7 @@ pub enum Work {
     Favourite(PathBuf, PathBuf, PathBuf, String),
     Cleanup(PathBuf, Vec<media::Removal>),
     Remove(media::Removal),
+    Space(PathBuf, SyncSender<Option<u64>>),
     Scan(PathBuf),
     Refresh(PathBuf, Option<(PathBuf, u32, bool)>),
 }
@@ -104,6 +105,7 @@ pub enum Update {
 }
 mod exports;
 pub struct Workers {
+    pub health: Receiver<Health>,
     pub pending: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     pub tx: SyncSender<Task>,
     rank: SyncSender<RankMessage>,
@@ -169,11 +171,12 @@ impl Workers {
                 }
             }
         }));
+        let (sample, health) = mpsc::sync_channel(1);
         let rank = rank_tx.clone();
         let rank_ui = updates.clone();
         handles.push(thread::spawn(move || rank_loop(rank_rx, rank_ui)));
         handles.push(thread::spawn(move || {
-            if let Err(err) = capture(settings, rx, output, &updates, rank_tx) {
+            if let Err(err) = capture(settings, rx, output, &updates, rank_tx, sample) {
                 let _ = updates.send(Update::State(format!("Capture stopped. {err}"), false));
             }
         }));
@@ -183,6 +186,7 @@ impl Workers {
             media,
             editor,
             pending,
+            health,
             rx: inbox,
             stop_recaps,
             handles,
@@ -271,6 +275,15 @@ fn process(
                 .context("Cannot delete. Close the video and refresh the library.")?;
             let _ = ui.send(Update::Notice("Recording deleted".into()));
             root
+        }
+        Work::Space(root, response) => {
+            let free = if crate::config::local(&root) {
+                media::space::available(&root).ok()
+            } else {
+                None
+            };
+            let _ = response.try_send(free);
+            return Ok(());
         }
         Work::Scan(root) => root,
         Work::Refresh(root, item) => {
@@ -680,6 +693,7 @@ fn game_capture(
         return Ok(false);
     }
     for i in rec.audio_warnings.try_iter() {
+        rec.audio_warning = true;
         let _ = ui.send(Update::Notice(format!(
             "Audio source {} unavailable. Game audio continues.",
             i + 1
@@ -798,6 +812,7 @@ fn capture(
     work: SyncSender<Work>,
     ui: &Ui,
     rank: SyncSender<RankMessage>,
+    sample: SyncSender<Health>,
 ) -> Result<()> {
     let http = league::client()?;
     let mut tracker = Tracker::default();
@@ -814,6 +829,7 @@ fn capture(
                 details.queue,
                 game.label()
             );
+            let totals = format!("{totals}   {}", session.highlights());
             let _ = ui.send(Update::Session { totals, recap });
         }
         if let Some(summary) = tracker.summary.take()
@@ -1024,6 +1040,12 @@ fn capture(
             }
             match status {
                 Ok(true) => {
+                    if let Some(health) = recorder
+                        .as_ref()
+                        .and_then(|r| r.health(tracker.pending.len()))
+                    {
+                        let _ = sample.try_send(health);
+                    }
                     recovery.healthy(ui);
                     format!("{}  /  Buffer active", champ.as_deref().unwrap_or("Game"))
                 }

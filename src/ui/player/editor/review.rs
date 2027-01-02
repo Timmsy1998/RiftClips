@@ -8,6 +8,8 @@ use std::path::Path;
 pub(super) struct Review {
     loaded: Option<Result<Book>>,
     draft: String,
+    deaths: Option<Vec<f64>>,
+    selected: usize,
     confirm: Option<usize>,
     failed: bool,
 }
@@ -54,13 +56,101 @@ impl Book {
         Ok(())
     }
 }
+// Keep categories readable in older versions as ordinary timestamped notes.
+// Only the exact preset at this marker can be replaced when reclassifying.
+const CAUSES: [&str; 6] = [
+    "Death · Positioning",
+    "Death · Gank",
+    "Death · Vision",
+    "Death · Dive",
+    "Death · Teamfight",
+    "Death · Solo duel",
+];
+
+fn category(entries: &[(f64, String)], time: f64) -> Option<usize> {
+    entries
+        .iter()
+        .position(|(t, note)| (t - time).abs() < 0.000_001 && CAUSES.contains(&note.as_str()))
+}
+
 impl Review {
-    pub(super) fn draw(&mut self, ui: &mut Ui, file: &Path, c: &mut Controls) -> bool {
+    pub(super) fn draw(
+        &mut self,
+        ui: &mut Ui,
+        file: &Path,
+        c: &mut Controls,
+        events: &[(f64, usize)],
+    ) -> bool {
         let Ok(book) = self.loaded.get_or_insert_with(|| Book::load(file)) else {
             ui.label("Cannot read review notes. Reopen the recording to retry.");
             return false;
         };
         let mut change = None;
+        let mut jumped = false;
+        let mut bookmark = false;
+        let deaths = self.deaths.get_or_insert_with(|| {
+            events
+                .iter()
+                .filter_map(|&(time, kind)| {
+                    (crate::events::marker_label(kind) == Some("Death")).then_some(time)
+                })
+                .collect()
+        });
+        if deaths.is_empty() {
+            muted(ui, "No death markers in this recording.");
+        } else {
+            ui.horizontal_wrapped(|ui| {
+                if ui
+                    .add_enabled(self.selected > 0, Button::new("Previous death"))
+                    .clicked()
+                {
+                    self.selected -= 1;
+                }
+                if ui
+                    .add_enabled(self.selected + 1 < deaths.len(), Button::new("Next death"))
+                    .clicked()
+                {
+                    self.selected += 1;
+                }
+                let time = deaths[self.selected];
+                ui.strong(format!(
+                    "Death {} of {}   {}",
+                    self.selected + 1,
+                    deaths.len(),
+                    clock(time)
+                ));
+                if ui.button("Review lead-up").clicked() {
+                    c.position = (time - 10.).max(0.);
+                    c.playing = false;
+                    jumped = true;
+                }
+            });
+            let time = deaths[self.selected];
+            let existing = category(&book.entries, time);
+            if existing.is_none() && book.entries.len() >= 64 {
+                muted(ui, "Remove a bookmark to make room for a death category.");
+            } else {
+                ui.horizontal_wrapped(|ui| {
+                    for cause in CAUSES {
+                        let active = existing.is_some_and(|i| book.entries[i].1 == cause);
+                        if ui
+                            .selectable_label(active, cause.trim_start_matches("Death · "))
+                            .clicked()
+                            && !active
+                        {
+                            let mut next = book.entries.clone();
+                            if let Some(i) = existing {
+                                next[i].1 = cause.into();
+                            } else {
+                                next.push((time, cause.into()));
+                            }
+                            change = Some(next);
+                        }
+                    }
+                });
+            }
+            ui.separator();
+        }
         ui.horizontal_wrapped(|ui| {
             ui.add(
                 egui::TextEdit::singleline(&mut self.draft)
@@ -79,11 +169,11 @@ impl Review {
                 .clicked()
             {
                 let mut next = book.entries.clone();
+                bookmark = true;
                 next.push((c.position, self.draft.trim().into()));
                 change = Some(next);
             }
         });
-        let mut jumped = false;
         for (i, (t, text)) in book.entries.iter().enumerate() {
             ui.horizontal_wrapped(|ui| {
                 if ui
@@ -113,9 +203,8 @@ impl Review {
             });
         }
         if let Some(next) = change {
-            let added = next.len() > book.entries.len();
             self.failed = book.save(file, next).is_err();
-            if !self.failed && added {
+            if !self.failed && bookmark {
                 self.draft.clear();
             }
             self.confirm = None;
@@ -134,4 +223,17 @@ fn reject_invalid_bookmarks() {
     }
     assert!(validate(&vec![(1., "a".into()); 65]).is_err());
     assert!(validate(&[(1., " ".into())]).is_err());
+}
+
+#[test]
+fn death_categories_preserve_notes_and_other_markers() {
+    let entries = vec![
+        (8., "Death · custom".into()),
+        (8., CAUSES[0].into()),
+        (9., CAUSES[1].into()),
+    ];
+    assert_eq!(category(&entries, 8.), Some(1));
+    assert_eq!(category(&entries, 9.), Some(2));
+    assert_eq!(category(&entries, 10.), None);
+    assert!(validate(&entries).is_ok());
 }

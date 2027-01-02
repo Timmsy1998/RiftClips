@@ -66,6 +66,16 @@ impl Default for Watermark {
     }
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+pub enum Accent {
+    Sky,
+    Violet,
+    Peach,
+    #[default]
+    #[serde(other)]
+    Lime,
+}
+
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -95,6 +105,7 @@ pub struct Settings {
     pub start_with_windows: bool,
     pub close_to_tray: bool,
     pub check_updates: bool,
+    pub accent: Accent,
     pub high_contrast: bool,
     pub recaps: Cadence,
     pub rank: bool,
@@ -169,6 +180,7 @@ impl Default for Settings {
             start_with_windows: !cfg!(debug_assertions),
             close_to_tray: true,
             check_updates: !cfg!(debug_assertions),
+            accent: Accent::default(),
             high_contrast: false,
             recaps: Cadence::Off,
             rank: false,
@@ -474,6 +486,8 @@ impl Settings {
         let mut previous = saved.clone();
         previous.start_with_windows = self.start_with_windows;
         previous.close_to_tray = self.close_to_tray;
+        previous.high_contrast = self.high_contrast;
+        previous.accent = self.accent;
         self == &previous
     }
 
@@ -517,8 +531,11 @@ mod tests {
         let mut draft = saved.clone();
         draft.start_with_windows = false;
         draft.close_to_tray = false;
+        draft.accent = Accent::Sky;
+        draft.high_contrast = true;
         assert!(draft.only_window_changes(&saved));
         let loaded = Settings::decode(&serde_json::to_vec(&draft).unwrap()).unwrap();
+        assert!(loaded.accent == Accent::Sky && loaded.high_contrast);
         assert!(!loaded.start_with_windows && !loaded.close_to_tray);
         draft.port += 1;
         assert!(!draft.only_window_changes(&saved));

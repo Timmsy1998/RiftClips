@@ -17,6 +17,9 @@ pub(super) struct Dashboard {
     matches: usize,
     recent: Vec<usize>,
     games: Vec<Game>,
+    favourites: Vec<usize>,
+    favourites_view: bool,
+    records: Vec<(String, usize)>,
     // Zero follows the latest game. Older selections follow their folder across scans.
     selected: usize,
 }
@@ -25,6 +28,7 @@ impl Dashboard {
     pub(super) fn refresh(&mut self, old: &[Clip], clips: &[Clip]) {
         let pinned = (self.selected != 0).then(|| &old[self.games[self.selected].rows[0]].group);
         *self = Self {
+            favourites_view: self.favourites_view,
             trends: std::mem::take(&mut self.trends),
             ..Default::default()
         };
@@ -42,6 +46,9 @@ impl Dashboard {
                     self.clips += 1;
                 }
                 let index = start + offset;
+                if clip.favourite() {
+                    self.favourites.push(index);
+                }
                 if self.recent.len() < 12 {
                     self.recent.push(index);
                 }
@@ -73,6 +80,41 @@ impl Dashboard {
             });
         }
         self.trends.rebuild(&self.games);
+        // One score per completed game. The first (newest) game wins ties.
+        let mut best = [None; 4];
+        for (index, game) in self.games.iter().enumerate() {
+            let summary = game.summary;
+            if summary.outcome().is_none() {
+                continue;
+            }
+            let (k, d, a) = summary.kda();
+            let scores = [
+                Some(f64::from(k)),
+                Some(f64::from(a)),
+                Some((f64::from(k) + f64::from(a)) / f64::from(d.max(1))),
+                summary
+                    .farm()
+                    .map(|(cs, seconds)| f64::from(cs) * 60. / f64::from(seconds)),
+            ];
+            for (slot, score) in best.iter_mut().zip(scores) {
+                if let Some(score) = score
+                    && slot.is_none_or(|(old, _)| score > old)
+                {
+                    *slot = Some((score, index));
+                }
+            }
+        }
+        for (label, record) in ["Kills", "Assists", "KDA", "CS/min"].into_iter().zip(best) {
+            if let Some((score, index)) = record {
+                let precision = if matches!(label, "Kills" | "Assists") {
+                    0
+                } else {
+                    2
+                };
+                self.records
+                    .push((format!("{label}   {score:.precision$}"), index));
+            }
+        }
     }
 
     fn header(
@@ -92,8 +134,38 @@ impl Dashboard {
             {
                 *page = Page::Matches;
             }
+            ui.toggle_value(
+                &mut self.favourites_view,
+                format!("Favourites    {}", self.favourites.len()),
+            );
         });
         ui.separator();
+        if self.favourites_view {
+            ui.heading("Favourite moments");
+            if self.favourites.is_empty() {
+                muted(
+                    ui,
+                    "Star a clip or match to keep it here and protect it from automatic cleanup.",
+                );
+            }
+            return;
+        }
+        if !self.records.is_empty() {
+            ui.horizontal_wrapped(|ui| {
+                ui.strong("Personal records").on_hover_text(
+                    "Completed games in this library. KDA counts zero deaths as one.",
+                );
+                for (label, index) in &self.records {
+                    if ui
+                        .button(label)
+                        .on_hover_text(&self.games[*index].title)
+                        .clicked()
+                    {
+                        self.selected = *index;
+                    }
+                }
+            });
+        }
         self.trends.show(ui, &self.games);
         ui.separator();
         if self.games.is_empty() {
@@ -117,12 +189,43 @@ impl Dashboard {
             if let Some(c) = clips[self.games[self.selected].rows[0]].details.portrait {
                 portrait(ui, sheets, c);
             }
-            ComboBox::from_id_salt("match-picker")
-                .width(ui.available_width().min(560.))
-                .truncate()
-                .show_index(ui, &mut self.selected, self.games.len(), |i| {
-                    &self.games[i].title
-                });
+            let width = ui.available_width().min(560.);
+            let picker = ui.add_sized(
+                vec2(width, 32.),
+                Button::new(&self.games[self.selected].title)
+                    .right_text("⏷")
+                    .truncate(),
+            );
+            Popup::menu(&picker).width(width).show(|ui| {
+                ScrollArea::vertical().max_height(300.).show_rows(
+                    ui,
+                    46.,
+                    self.games.len(),
+                    |ui, visible| {
+                        for i in visible {
+                            let game = &self.games[i];
+                            ui.horizontal(|ui| {
+                                ui.set_min_height(46.);
+                                if let Some(c) = clips[game.rows[0]].details.portrait {
+                                    portrait(ui, sheets, c);
+                                }
+                                let label = format!("{}    {}", game.title, game.result);
+                                if ui
+                                    .add_sized(
+                                        vec2(ui.available_width(), 38.),
+                                        Button::selectable(i == self.selected, label).truncate(),
+                                    )
+                                    .on_hover_text(&game.result)
+                                    .clicked()
+                                {
+                                    self.selected = i;
+                                    ui.close();
+                                }
+                            });
+                        }
+                    },
+                );
+            });
         });
         ui.strong(&self.games[self.selected].result);
         ui.add_space(4.);
@@ -168,8 +271,8 @@ impl App {
         }
         if self.dashboard.recent.is_empty() {
             if self.loading {
-                ui.spinner();
-                muted(ui, "Loading recordings...");
+                ui.add_space(32.);
+                ui.vertical_centered(loading_recordings);
             } else {
                 ui.heading("No recordings yet");
                 muted(
@@ -189,11 +292,14 @@ impl App {
         }
         self.dashboard
             .header(ui, &self.clips, &mut self.sheets, &mut self.page);
-        let rows = self
-            .dashboard
-            .games
-            .get(self.dashboard.selected)
-            .map_or(&self.dashboard.recent, |game| &game.rows);
+        let rows = if self.dashboard.favourites_view {
+            &self.dashboard.favourites
+        } else {
+            self.dashboard
+                .games
+                .get(self.dashboard.selected)
+                .map_or(&self.dashboard.recent, |game| &game.rows)
+        };
         let stride = 72. + ui.spacing().item_spacing.y;
         let top = ui.next_widget_position().y;
         let start = ((ui.clip_rect().top() - top) / stride).floor() as usize;
@@ -203,9 +309,34 @@ impl App {
         ui.skip_ahead_auto_ids(visible.start);
         for &i in &rows[visible.clone()] {
             let clip = &self.clips[i];
-            if recording(ui, clip, self.player.is_none(), |ui, rect| {
-                self.thumbs.paint(ui, &self.settings, &clip.file, rect);
-            }) {
+            let mut starred = clip.favourite();
+            let play = ui
+                .horizontal(|ui| {
+                    let width = (ui.available_width() - 48.).max(1.);
+                    let play = ui
+                        .allocate_ui_with_layout(
+                            vec2(width, 72.),
+                            Layout::top_down(Align::Min),
+                            |ui| {
+                                recording(ui, clip, self.player.is_none(), |ui, rect| {
+                                    self.thumbs.paint(ui, &self.settings, &clip.file, rect);
+                                })
+                            },
+                        )
+                        .inner;
+                    favourite_button(ui, clip, &mut starred);
+                    play
+                })
+                .inner;
+            if starred != clip.favourite() {
+                toggle_favourite(
+                    self.workers.as_ref(),
+                    &self.settings,
+                    clip,
+                    &mut self.notice,
+                );
+            }
+            if play {
                 self.player = Some(player::Player::new(
                     clip.file.clone(),
                     clip.details.headline.clone(),
@@ -253,7 +384,7 @@ fn recording(ui: &mut Ui, clip: &Clip, enabled: bool, preview: impl FnOnce(&mut 
     }
     if response.has_focus() {
         ui.painter()
-            .rect_stroke(rect, 4, Stroke::new(2_f32, GREEN), StrokeKind::Inside);
+            .rect_stroke(rect, 4, Stroke::new(2_f32, accent(ui)), StrokeKind::Inside);
     }
     response
         .on_hover_text(if enabled {
@@ -320,6 +451,59 @@ mod tests {
     }
 
     #[test]
+    fn records_and_favourites_follow_the_library() -> anyhow::Result<()> {
+        let mut clips = library()?;
+        for (i, clip) in clips.iter_mut().enumerate() {
+            clip.group = i.to_string();
+            clip.details.portrait = catalog::champion("Ahri");
+            clip.summary = Some(serde_json::from_str(
+                [
+                    r#"{"kills":7,"deaths":0,"assists":3,"cs":70,"seconds":600,"win":true}"#,
+                    r#"{"kills":7,"deaths":2,"assists":5,"cs":30,"seconds":0,"win":false}"#,
+                    r#"{"kills":9,"deaths":0,"assists":8,"seconds":600,"win":null}"#,
+                ][i],
+            )?);
+        }
+        clips[1].protection = Some("star".into());
+        clips[2].protection = Some("saved".into());
+        let mut home = Dashboard::default();
+        home.refresh(&[], &clips);
+        assert_eq!(
+            home.records,
+            [
+                ("Kills   7".into(), 0),
+                ("Assists   5".into(), 1),
+                ("KDA   10.00".into(), 0),
+                ("CS/min   7.00".into(), 0),
+            ]
+        );
+        assert_eq!(home.favourites, [1, 2]);
+        for width in [400., 720.] {
+            let ctx = Context::default();
+            apply_style(&ctx, &Settings::default());
+            for scale in [1., 1.5, 2.] {
+                ctx.set_pixels_per_point(scale);
+                let input = RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width, 740.))),
+                    ..Default::default()
+                };
+                let _ = ctx.run(input, |ctx| {
+                    CentralPanel::default().show(ctx, |ui| {
+                        let right = ui.max_rect().right();
+                        home.header(ui, &clips, &mut HashMap::new(), &mut Page::Dashboard);
+                        assert!(ui.min_rect().right() <= right + 1.);
+                    });
+                });
+            }
+        }
+        home.favourites_view = true;
+        home.refresh(&clips, &clips[..1]);
+        assert!(home.favourites_view);
+        assert!(home.favourites.is_empty());
+        Ok(())
+    }
+
+    #[test]
     fn dashboard_without_results_excludes_exports() -> anyhow::Result<()> {
         let mut clips = library()?;
         clips[0].export = true;
@@ -343,6 +527,8 @@ mod tests {
         let mut home = Dashboard::default();
         home.refresh(&[], &clips[1..]);
         assert_eq!(home.games[0].rows, [1, 0]);
+        assert_eq!(home.records.len(), 3);
+        assert_eq!(home.records[2], ("KDA   5.00".into(), 0));
         home.refresh(&clips[1..], &clips);
         assert_eq!(home.selected, 0);
         home.selected = 1;

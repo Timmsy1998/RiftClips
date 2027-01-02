@@ -176,12 +176,12 @@ impl App {
                         "Welcome to RiftClips     ·     Step {} of 3",
                         step + 1
                     ))
-                    .color(GREEN),
+                    .color(accent(ui)),
                 );
                 ui.add_space(12.);
                 ui.add(
                     ProgressBar::new((progress + 1.) / 3.)
-                        .fill(GREEN)
+                        .fill(accent(ui))
                         .desired_height(4.)
                         .animate(false),
                 );

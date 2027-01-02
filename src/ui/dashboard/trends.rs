@@ -198,7 +198,7 @@ impl Trends {
                 }
             });
             ui.painter()
-                .rect_stroke(rect, 3, Stroke::new(1_f32, GREEN), StrokeKind::Inside);
+                .rect_stroke(rect, 3, Stroke::new(1_f32, accent(ui)), StrokeKind::Inside);
         }
         let painter = ui.painter();
         let plot = Rect::from_min_max(rect.min + vec2(48., 20.), rect.max - vec2(4., 24.));
@@ -259,7 +259,7 @@ impl Trends {
                 } else if value == 0. {
                     SOFT
                 } else {
-                    GREEN
+                    accent(ui)
                 },
             );
             if self.metric == Metric::Wins && stats.count == 1 && step > 16. {

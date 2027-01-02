@@ -1,5 +1,6 @@
 mod editor;
 mod fallback;
+mod preview;
 use super::*;
 use std::{
     cell::RefCell,
@@ -18,6 +19,7 @@ thread_local! {
 struct Session {
     editor: editor::Editor,
     video: native::Video,
+    preview: preview::ScrubPreview,
     scrub: Option<f64>,
     last: Option<Controls>,
 }
@@ -49,6 +51,7 @@ impl Player {
         logo: &TextureHandle,
         settings: &Settings,
         queue: &mpsc::SyncSender<Work>,
+        previews: &mpsc::SyncSender<ThumbJob>,
     ) -> anyhow::Result<bool> {
         self.source.get_or_insert_with(|| {
             Arc::new(editor::Source {
@@ -61,13 +64,13 @@ impl Player {
             CLOSED => Ok(true),
             FAILED => self.fallback.finished(&self.file),
             _ => {
-                self.show(ctx, logo);
+                self.show(ctx, logo, previews.clone());
                 Ok(false)
             }
         }
     }
 
-    fn show(&self, ctx: &Context, logo: &TextureHandle) {
+    fn show(&self, ctx: &Context, logo: &TextureHandle, previews: mpsc::SyncSender<ThumbJob>) {
         let (file, title, status, logo) = (
             self.file.clone(),
             self.title.clone(),
@@ -99,11 +102,12 @@ impl Player {
                         None => video.insert(Session {
                             video: native::Video::open(&file)?,
                             editor: editor::Editor::new(source.clone()),
+                            preview: preview::ScrubPreview::default(),
                             scrub: None,
                             last: None,
                         }),
                     };
-                    render(ctx, session, &logo, &title, fullscreen)
+                    render(ctx, session, &logo, &title, fullscreen, &previews)
                 });
                 if close || result.is_err() {
                     VIDEO.set(None);
@@ -128,6 +132,7 @@ fn render(
     logo: &TextureHandle,
     title: &str,
     fullscreen: bool,
+    previews: &mpsc::SyncSender<ThumbJob>,
 ) -> anyhow::Result<()> {
     if !fullscreen {
         chrome::window_bar(ctx, logo, title);
@@ -159,7 +164,12 @@ fn render(
             ui.add_enabled_ui(before.is_some(), |ui| {
                 ui.spacing_mut().item_spacing.y = 6.;
                 session.editor.markers(ui, &mut controls);
-                toggle |= controls.draw(ui, fullscreen, &mut session.scrub);
+                let (fullscreen_clicked, target) =
+                    controls.draw(ui, fullscreen, &mut session.scrub);
+                toggle |= fullscreen_clicked;
+                session
+                    .preview
+                    .show(ui, target, &session.editor.source, previews);
                 session.editor.draw(ui, &mut controls);
             });
         });
@@ -215,7 +225,7 @@ fn icon(
     r.widget_info(|| WidgetInfo::labeled(WidgetType::Button, ui.is_enabled(), label));
     let p = ui.painter();
     if primary || r.hovered() || r.has_focus() {
-        p.rect_filled(rect, 7, if primary { GREEN } else { LINE });
+        p.rect_filled(rect, 7, if primary { accent(ui) } else { LINE });
     }
     if r.has_focus() {
         p.rect_stroke(
@@ -252,7 +262,12 @@ impl Controls {
         }
     }
 
-    fn draw(&mut self, ui: &mut Ui, fullscreen: bool, scrub: &mut Option<f64>) -> bool {
+    fn draw(
+        &mut self,
+        ui: &mut Ui,
+        fullscreen: bool,
+        scrub: &mut Option<f64>,
+    ) -> (bool, Option<(Rect, f64)>) {
         let focus = ui.memory(|m| m.focused().is_some());
         if !focus && ui.input(|i| i.key_pressed(Key::Space)) {
             self.playing = !self.playing;
@@ -270,7 +285,8 @@ impl Controls {
         ui.spacing_mut().interact_size.y = 20.;
         ui.spacing_mut().slider_width = ui.available_width();
         let visuals = ui.visuals_mut();
-        visuals.selection.bg_fill = GREEN;
+        let selection = visuals.selection.bg_fill;
+        visuals.selection.bg_fill = visuals.selection.stroke.color;
         visuals.widgets.inactive.bg_fill = LINE;
         visuals.widgets.inactive.fg_stroke.color = WHITE;
         let mut position = scrub.unwrap_or(self.position);
@@ -289,21 +305,37 @@ impl Controls {
         } else if scrub.take().is_some() || seek.changed() {
             self.position = position;
         }
-        ui.horizontal(|ui| {
-            self.playback_buttons(ui);
-            ui.label(
-                RichText::new(format!("{}  /  {}", clock(position), clock(self.duration)))
-                    .monospace()
-                    .color(SOFT),
-            );
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let toggle = fullscreen_button(ui, fullscreen);
-                self.audio_controls(ui);
-                toggle
+        let target = if self.duration <= 0. || seek.rect.width() <= seek.rect.height() {
+            None
+        } else if scrub.is_some() {
+            Some((seek.rect, position))
+        } else {
+            seek.hover_pos().map(|pos| {
+                let track = seek.rect.shrink2(vec2(seek.rect.height() / 2., 0.));
+                let fraction = remap_clamp(pos.x, track.x_range(), 0.0..=1.0);
+                (seek.rect, f64::from(fraction) * self.duration)
             })
-            .inner
-        })
-        .inner
+        };
+        let toggle = ui
+            .horizontal(|ui| {
+                self.playback_buttons(ui);
+                ui.label(
+                    RichText::new(format!("{}  /  {}", clock(position), clock(self.duration)))
+                        .monospace()
+                        .color(SOFT),
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let toggle = fullscreen_button(ui, fullscreen);
+                    self.audio_controls(ui);
+                    toggle
+                })
+                .inner
+            })
+            .inner;
+        ui.visuals_mut().selection.bg_fill = selection;
+        // There is no frame at the exclusive end of the stream.
+        let target = target.map(|(rect, t)| (rect, t.min((self.duration - 0.05).max(0.))));
+        (toggle, target)
     }
     fn playback_buttons(&mut self, ui: &mut Ui) {
         let playing = self.playing;
@@ -513,5 +545,25 @@ mod tests {
         let adjusted = click(370., 52.).1;
         assert!(!adjusted.muted);
         assert!((0.3..0.7).contains(&adjusted.volume.unwrap()));
+
+        // A fast drag may deliver its last motion and release in one frame.
+        let button = |x, pressed| Event::PointerButton {
+            pos: pos2(x, 18.),
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        let start = adjusted.position;
+        frame(vec![Event::PointerMoved(pos2(100., 18.))]);
+        assert_eq!(frame(vec![button(100., true)]).position, start);
+        assert_eq!(
+            frame(vec![Event::PointerMoved(pos2(200., 18.))]).position,
+            start
+        );
+        let end = frame(vec![
+            Event::PointerMoved(pos2(346., 18.)),
+            button(346., false),
+        ]);
+        assert!((end.position - 45.).abs() < 0.3, "{}", end.position);
     }
 }

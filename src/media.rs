@@ -207,15 +207,17 @@ fn run_inputs<'a>(
     inputs: impl Iterator<Item = Vec<&'a str>>,
     output: &[&str],
 ) -> Result<()> {
-    let timeout = Duration::from_secs(if output.contains(&"framecrc") {
-        10
-    } else if output.contains(&"libx264") || output.iter().any(|arg| arg.starts_with("av1_")) {
-        21600
-    } else if output.contains(&"copy") {
-        1800
-    } else {
-        90
-    });
+    let timeout = Duration::from_secs(
+        if output.contains(&"framecrc") || output.contains(&"image2") {
+            10
+        } else if output.contains(&"libx264") || output.iter().any(|arg| arg.starts_with("av1_")) {
+            21600
+        } else if output.contains(&"copy") {
+            1800
+        } else {
+            90
+        },
+    );
     run_files(s, tmp, inputs.map(|args| (src, args)), output, timeout)
 }
 fn run_files<'p, 'a>(
@@ -660,12 +662,17 @@ fn publish_as(dir: &Path, title: &str, tmp: NamedTempFile, extension: &str) -> R
 }
 
 pub fn thumbnail(s: &Settings, path: &Path) -> Result<image::RgbaImage> {
+    thumbnail_at(s, path, 1)
+}
+
+// Half-second buckets give the player a bounded set of reusable preview keys.
+pub fn thumbnail_at(s: &Settings, path: &Path, tick: u64) -> Result<image::RgbaImage> {
     let tmp = NamedTempFile::new()?;
     run(
         s,
         path,
         &tmp,
-        &["-ss", "0.5"],
+        &["-ss", &format!("{:.1}", tick as f64 * 0.5)],
         &[
             "-frames:v",
             "1",
@@ -895,6 +902,10 @@ mod tests {
             fs::remove_file(video).unwrap();
         }
         assert_eq!(thumbnail(&s, &first).unwrap().dimensions(), (320, 180));
+        assert_eq!(
+            thumbnail_at(&s, &first, 0).unwrap().dimensions(),
+            (320, 180)
+        );
         let mp4 = export(&s, &first).unwrap();
         assert!(mp4.metadata().unwrap().len() <= 10_000_000);
         assert_eq!(mp4, export(&s, &first).unwrap());

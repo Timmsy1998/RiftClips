@@ -248,16 +248,16 @@ fn graph(ui: &mut Ui, days: &[Day], start: i32, end: i32, inspected: &mut Option
         let point = pos2(x(d.day), y(delta(d)));
         if i == 0 && delta(d) != 0 {
             let opening = pos2(point.x, y(0));
-            painter.line_segment([opening, point], Stroke::new(1.5_f32, GREEN));
+            painter.line_segment([opening, point], Stroke::new(1.5_f32, accent(ui)));
             painter.circle_stroke(opening, 3., Stroke::new(1_f32, SOFT));
         }
         if let Some(left) = prev {
-            painter.line_segment([left, point], Stroke::new(1.5_f32, GREEN));
+            painter.line_segment([left, point], Stroke::new(1.5_f32, accent(ui)));
         }
         painter.circle_filled(
             point,
             if i == index { 4.5 } else { 3. },
-            if i == index { WHITE } else { GREEN },
+            if i == index { WHITE } else { accent(ui) },
         );
         prev = Some(point);
     }

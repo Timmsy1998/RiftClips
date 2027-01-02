@@ -57,7 +57,7 @@ impl Splash {
                     track.min + vec2(phase * (track.width() - 64.), 0.),
                     vec2(64., track.height()),
                 );
-                ui.painter().rect_filled(bar, 2, GREEN);
+                ui.painter().rect_filled(bar, 2, accent(ui));
                 ui.add_space(4.);
                 ui.label(RichText::new(status).color(SOFT));
                 if elapsed >= Duration::from_secs(15) {

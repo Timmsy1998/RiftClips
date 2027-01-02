@@ -331,6 +331,7 @@ pub struct Summary {
 }
 #[derive(Default)]
 pub struct Session {
+    streak: i64,
     wins: u64,
     losses: u64,
     kills: u64,
@@ -341,8 +342,10 @@ pub struct Session {
 impl Session {
     pub fn add(&mut self, game: Summary) -> Option<String> {
         if game.win? {
+            self.streak = self.streak.max(0) + 1;
             self.wins += 1;
         } else {
+            self.streak = self.streak.min(0) - 1;
             self.losses += 1;
         }
         self.kills += u64::from(game.kills);
@@ -358,6 +361,17 @@ impl Session {
             self.assists,
             self.seconds / 60
         ))
+    }
+
+    pub fn highlights(&self) -> String {
+        let games = (self.wins + self.losses).max(1);
+        format!(
+            "{:.0}% wins   {:.2} KDA   {}{} streak",
+            self.wins as f64 * 100. / games as f64,
+            (self.kills + self.assists) as f64 / self.deaths.max(1) as f64,
+            self.streak.unsigned_abs(),
+            if self.streak > 0 { "W" } else { "L" }
+        )
     }
 }
 #[test]
@@ -376,6 +390,9 @@ fn session_counts_only_finished_games() {
     session.add(sample);
     sample.win = Some(false);
     assert_eq!(session.add(sample).unwrap(), "1W 1L   2/4/6 K/D/A   3m");
+    assert_eq!(session.highlights(), "50% wins   2.00 KDA   1L streak");
+    session.add(sample);
+    assert_eq!(session.highlights(), "33% wins   2.00 KDA   2L streak");
 }
 impl Summary {
     pub fn kda(self) -> (u16, u16, u16) {

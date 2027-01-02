@@ -44,7 +44,7 @@ impl Icon {
                 if hot {
                     LINE
                 } else {
-                    Color32::from_rgb(39, 51, 36)
+                    BG.lerp_to_gamma(accent(ui), 0.12)
                 },
             );
         }
@@ -53,7 +53,7 @@ impl Icon {
         }
         let c = rect.center();
         let color = if on {
-            GREEN
+            accent(ui)
         } else if hot {
             WHITE
         } else {

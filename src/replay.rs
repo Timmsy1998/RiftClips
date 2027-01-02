@@ -135,6 +135,12 @@ impl Ring {
             }
         }
     }
+    fn buffered(&self) -> Option<Duration> {
+        Some(
+            self.last?
+                .saturating_duration_since(self.groups.front()?.start),
+        )
+    }
     fn snapshot(&self, length: u64) -> Result<Snapshot> {
         let last = self.last.context("Waiting for video")?;
         let start = self
@@ -318,6 +324,16 @@ fn receive(input: impl Read, ring: &Mutex<Ring>, mut recording: Option<MatchWrit
     }
 }
 
+#[derive(Clone, Copy)]
+pub struct Health {
+    pub sampled: Instant,
+    pub last_video: Instant,
+    pub buffered: Duration,
+    pub bytes: usize,
+    pub pending: usize,
+    pub audio_warning: bool,
+}
+
 pub struct Recorder {
     pub detector: Option<crate::banners::Detector>,
     pub folder: String,
@@ -329,6 +345,7 @@ pub struct Recorder {
     timeline: crate::media::Timeline,
     started: Instant,
     outstanding: Vec<Weak<Chunks>>,
+    pub audio_warning: bool,
     pub audio_warnings: std::sync::mpsc::Receiver<usize>,
 }
 fn video_filter(
@@ -644,6 +661,7 @@ impl Recorder {
             timeline: Default::default(),
             started: Instant::now(),
             outstanding: vec![],
+            audio_warning: false,
             audio_warnings,
         };
         if let Some((white, writer)) = hdr {
@@ -695,6 +713,18 @@ impl Recorder {
                 }
             }
         }
+    }
+    pub fn health(&self, pending: usize) -> Option<Health> {
+        // Skip a sample if the capture thread is writing. Never copy replay data.
+        let ring = self.ring.try_lock().ok()?;
+        Some(Health {
+            sampled: Instant::now(),
+            last_video: ring.last?,
+            buffered: ring.buffered()?,
+            bytes: ring.size,
+            pending,
+            audio_warning: self.audio_warning,
+        })
     }
     pub fn ready(&mut self) -> Result<bool> {
         ensure!(
@@ -909,6 +939,7 @@ mod tests {
             p[1] = 0x40;
         }
         assert_eq!(ring.size, 95 * 2 * PACKET);
+        assert_eq!(ring.buffered(), Some(Duration::from_secs(94)));
         let saved = ring.snapshot(8).unwrap();
         assert_eq!(saved.start, start + Duration::from_secs(91));
         p[1] = 1;

@@ -170,7 +170,7 @@ impl Mixer {
                 ui.painter().vline(
                     x(i as f64 / 10.),
                     r.center().y - h..=r.center().y + h,
-                    Stroke::new(1_f32, GREEN),
+                    Stroke::new(1_f32, accent(ui)),
                 );
             }
             if r.x_range().contains(x(c.position - self.start)) {

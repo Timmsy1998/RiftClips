@@ -13,46 +13,119 @@
   <meta property="og:image" content="https://timmsy1998.github.io/RiftClips/social-preview.png">
   <meta property="og:image:alt" content="RiftClips automatic highlights with a Baron steal timeline">
   <meta name="twitter:card" content="summary_large_image">
+  <link rel="icon" href="mark.svg">
+  <link rel="preload" href="manrope.ttf" as="font" type="font/ttf" crossorigin>
   <link rel="stylesheet" href="style.css">
   <script defer src="timing.js"></script>
 </head>
-<body>
+<body id="top">
 <header>
-  <a class="brand" href="./"><svg aria-hidden="true" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
-  <path fill="#15171D" d="M12 0 H52 Q64 0 64 12 V52 Q64 64 52 64 H12 Q0 64 0 52 V12 Q0 0 12 0Z"/>
-  <path fill="#BFF872" d="M17 12 H42 L55 25 L38 38 L50 52 H35 L23 37 L39 26 L34 22 H14 Z"/>
-  <path fill="#F3F4EF" d="M13 27 H25 L17 52 H5 Z"/>
-</svg>RiftClips</a>
-  <nav><a href="#setup">Setup</a><a href="https://github.com/Timmsy1998/RiftClips">GitHub</a></nav>
+  <a class="brand" href="#top"><img src="mark.svg" width="36" height="36" alt="">RiftClips</a>
+  <nav aria-label="Main">
+    <a href="#timing" class="interactive" hidden>Clip timing</a>
+    <a href="#setup">Setup</a>
+    <a href="#faq">FAQ</a>
+  </nav>
+  <div class="actions">
+    <a class="icon" href="https://github.com/Timmsy1998/RiftClips" aria-label="RiftClips on GitHub" title="GitHub">
+      <svg aria-hidden="true" viewBox="0 0 24 24" fill="currentColor"><path d="M12 .5a12 12 0 0 0-3.8 23.39c.6.11.82-.26.82-.58v-2.24c-3.34.72-4.04-1.42-4.04-1.42-.55-1.39-1.34-1.76-1.34-1.76-1.09-.75.09-.73.09-.73 1.2.09 1.84 1.24 1.84 1.24 1.07 1.84 2.81 1.31 3.5 1 .11-.78.42-1.31.76-1.62-2.67-.3-5.47-1.33-5.47-5.93 0-1.31.47-2.38 1.24-3.22-.13-.31-.54-1.53.12-3.18 0 0 1.01-.32 3.3 1.23a11.5 11.5 0 0 1 6 0c2.29-1.55 3.3-1.23 3.3-1.23.66 1.65.25 2.87.12 3.18a4.63 4.63 0 0 1 1.24 3.22c0 4.61-2.81 5.62-5.48 5.92.43.38.82 1.11.82 2.23v3.31c0 .32.22.7.83.58A12 12 0 0 0 12 .5Z"/></svg>
+    </a>
+    <button class="icon" id="motion" type="button" hidden aria-label="Pause animations" title="Pause animations">
+      <svg aria-hidden="true" viewBox="0 0 24 24" fill="currentColor">
+        <circle cx="12" cy="12" r="10" fill="none" stroke="currentColor" stroke-width="1.8"/>
+        <path class="pause" d="M8.5 8H11V16H8.5ZM13 8H15.5V16H13Z"/>
+        <path class="play" d="M10 7.5L17 12L10 16.5Z"/>
+      </svg>
+    </button>
+    <a class="button" href="https://github.com/Timmsy1998/RiftClips/releases/latest" aria-label="Download for Windows">
+      <svg aria-hidden="true" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg>
+      <span>Download</span>
+    </a>
+  </div>
 </header>
+
 <main>
   <section class="intro">
-    <div>
-      <h1>Free League of Legends <span>clipping software</span></h1>
-      <p>Save the fight leading up to a Baron steal or pentakill. RiftClips watches for the plays you choose and saves the video on your PC.</p>
-      <a class="download" href="https://github.com/Timmsy1998/RiftClips/releases/latest">Download for Windows x64 <svg aria-hidden="true" width="20" height="20" viewBox="0 0 20 20" stroke="currentColor" stroke-width="1.8" fill="none"><path d="M10 2v11m-5-5 5 5 5-5M3 14v3h14v-3"/></svg></a>
-      <small>Installer and portable builds on GitHub</small>
+    <h1>
+      <span class="sr-only">Your League of Legends highlights, clipped automatically.</span>
+      <span class="headline" aria-hidden="true">Your <span id="event" data-icon="swords">
+        <svg viewBox="0 0 32 32" fill="currentColor">
+          <path id="swords" d="M3 2l6 2 14 15 3-3 2 2-3.3 4L30 27l-3 3-5.1-5.3L18 28l-2-2 3-3L4 9Zm26 0-1 7-8 7-4-4 7-8ZM12 16l4 4-3 3 3 3-2 2-4-3.3L5 30l-3-3 5.3-5L4 18l2-2 3 3Z"/>
+          <path id="monster" d="M2 3l10 7 4-6 4 6 10-7-3 12-4 3-1 7-6 5-6-5-1-7-4-3Zm6 9 3 5 4 1-2-4Zm16 0-5 2-2 4 4-1Zm-11 9 3 5 3-5Z" fill-rule="evenodd"/>
+          <path id="heart" d="M16 28 5 18h6l3-6 4 10 3-6h8ZM3 15C-2 5 10 0 16 8 22 0 34 5 29 13H19l-1 3-4-11-5 10Z"/>
+        </svg><span>pentakills</span></span>,</span>
+      <span aria-hidden="true">clipped automatically.</span>
+    </h1>
+    <p>RiftClips is a free League of Legends recorder for Windows. Pick the plays you want and save the whole fight on your PC.</p>
+    <div class="actions">
+      <a class="button" href="https://github.com/Timmsy1998/RiftClips/releases/latest">
+        <svg aria-hidden="true" viewBox="0 0 20 20" fill="currentColor"><path d="M1 3.5 8.5 2.4v7H1Zm8.6-1.3L19 1v8.4H9.6ZM1 10.5h7.5v7L1 16.4Zm8.6 0H19V19l-9.4-1.3Z"/></svg>
+        Download for Windows <small>x64</small>
+      </a>
+      <a class="button secondary interactive" hidden href="#timing">
+        <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M2 10v4m4-8v12m4-15v18m4-14v10m4-12v14m4-9v4"/></svg>
+        Try clip timing
+      </a>
     </div>
-    <figure>
-      <figcaption>Try the clip timing <output for="before after">30 seconds</output></figcaption>
+  </section>
+
+  <figure aria-label="Example highlight">
+    <img class="art" src="zeri.jpg" alt="Zeri charging up a shot" width="1215" height="717" fetchpriority="high">
+    <div class="notification" aria-hidden="true">
+      <img src="mark.svg" width="38" height="38" alt="">
+      <div><strong>Clip saved</strong><br>Zeri · <span id="play">Pentakill</span></div>
+    </div>
+    <figcaption class="interactive" id="timing" hidden>
+      <div class="caption">
+        <h2>Clip timing</h2>
+        <output for="before after">30 seconds</output>
+      </div>
+      <p>Move the sliders to see how much footage surrounds the play.</p>
       <div class="track" aria-hidden="true">
-        <b>Baron steal</b><div class="wave"></div><div class="selection"></div>
+        <b>Pentakill</b><div class="wave"></div><div class="selection"></div>
       </div>
       <div class="controls">
-        <label>Before <span id="lead">20 s</span><input id="before" type="range" min="0" max="40" value="20"></label>
-        <label>After <span id="tail">10 s</span><input id="after" type="range" min="1" max="20" value="10"></label>
+        <label>Before <span id="lead" aria-hidden="true">20 s</span><input id="before" type="range" min="0" max="40" value="20"></label>
+        <label>After <span id="tail" aria-hidden="true">10 s</span><input id="after" type="range" min="1" max="20" value="10"></label>
       </div>
-    </figure>
-  </section>
+    </figcaption>
+  </figure>
+
   <section id="setup">
     <h2>Save your first highlight</h2>
     <ol>
-      <li><h3>Choose a recorder</h3>On Windows 11 with a compatible AMD or NVIDIA GPU, use <a href="https://github.com/Timmsy1998/RiftClips#lightweight-recording">lightweight recording</a>. For a custom scene, connect <a href="https://github.com/Timmsy1998/RiftClips#obs-replay-buffer">OBS Replay Buffer</a>.</li>
-      <li><h3>Pick your plays</h3>Choose which League events trigger a clip. Set how many seconds to keep on each side, then run a test recording to check the picture and sound.</li>
-      <li><h3>Find the moment</h3>Search by champion after the match. Play the video in your library or use <strong>Copy for Discord</strong> to share a smaller copy with friends.</li>
+      <li><h3>Choose a recorder</h3>On Windows 11 with a compatible NVIDIA, AMD or Intel GPU, use <a href="https://github.com/Timmsy1998/RiftClips#lightweight-recording">Lightweight Recorder</a>. To capture your own scene and overlays, connect <a href="https://github.com/Timmsy1998/RiftClips#obs-replay-buffer">OBS Replay Buffer</a>.</li>
+      <li><h3>Pick your plays</h3>Try a test clip in League’s Practice Tool to check the picture and sound. In <strong>Capture events</strong>, choose your triggers and set the time before and after each play.</li>
+      <li><h3>Trim and share</h3>Search your library by champion, queue or date. Open a clip to trim the fight, then choose <strong>Copy for Discord</strong> to paste a smaller MP4 into chat.</li>
     </ol>
   </section>
+
+  <section id="faq">
+    <h2>Frequently asked questions</h2>
+    <details>
+      <summary>Which Windows build should I download?</summary>
+      <p>Open <a href="https://github.com/Timmsy1998/RiftClips/releases/latest">the latest release</a> and expand Assets. Choose the Windows x64 installer for a standard installation, or extract the portable ZIP and keep its media folder beside the app.</p>
+    </details>
+    <details>
+      <summary>Where are my clips saved?</summary>
+      <p>Recordings stay on your PC until you share them. By default, look in the League of Legends folder under Videos. You can change the library folder in Settings.</p>
+    </details>
+    <details>
+      <summary>Can I keep the whole fight?</summary>
+      <p>Choose up to 75 seconds before a play and 30 seconds after it, with a total of up to 90 seconds. The timing demo uses a one-minute window. For longer fights, enable dynamic clip length or record the full match and jump to event markers.</p>
+    </details>
+    <details>
+      <summary>Does RiftClips work with other games?</summary>
+      <p>Lightweight Recorder also has experimental support for Teamfight Tactics, Valorant and Rainbow Six Siege. Check the <a href="https://github.com/Timmsy1998/RiftClips/blob/master/EVENTS.md">supported events</a> for each game.</p>
+    </details>
+  </section>
 </main>
-<footer><a href="https://github.com/Timmsy1998/RiftClips#how-does-riftclips-compare-with-medal-and-outplayed">Compare recorders</a><a href="https://github.com/Timmsy1998/RiftClips#troubleshooting">Troubleshooting</a><a href="https://github.com/Timmsy1998/RiftClips/issues">Report an issue</a></footer>
+<footer>
+  <a class="brand" href="#top"><img src="mark.svg" width="32" height="32" alt="">RiftClips</a>
+  <a href="https://github.com/Timmsy1998/RiftClips#choose-how-to-record">Compare recorders</a>
+  <a href="https://github.com/Timmsy1998/RiftClips#troubleshooting">Troubleshooting</a>
+  <a href="https://github.com/Timmsy1998/RiftClips/issues">Report an issue</a>
+  <p>RiftClips was created under Riot Games’ <a href="https://www.riotgames.com/en/legal">Legal Jibber Jabber</a> policy using assets owned by Riot Games. Riot Games does not endorse or sponsor this project. <a href="https://ddragon.leagueoflegends.com/cdn/img/champion/splash/Zeri_0.jpg">Zeri artwork</a> © Riot Games. <a href="manrope-LICENSE.txt">Manrope licence</a>.</p>
+</footer>
 </body>
 </html>

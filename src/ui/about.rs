@@ -212,9 +212,16 @@ pub(super) fn show(ui: &mut Ui, section: &mut Section, artwork: &mut Artwork) {
                 heading(ui,"Project partnerships");
                 paragraph(ui,"RiftClips is an independent project. There are no formal partnerships to announce at this time.");
                 block(ui,"Third-party tools","RiftClips works with League of Legends, OBS Studio and Discord. Riot Games, OBS and Discord do not endorse RiftClips.");
+                ui.collapsing("llama.cpp licence", |ui| {
+                    ui.label(include_str!("../../installer/llama-LICENSE.txt"));
+                });
                 links(ui, &[("Project credits",&format!("{REPO}#licence-and-credits"))]);
             }
             Section::Changelog => {
+                heading(ui,"v2.0.0");
+                block(ui,"Post-game Coach","Review a completed match on the Dashboard, compare recurring decisions and jump to the relevant moment in a recording. Correct your role to refine the review.");
+                block(ui,"Local AI","Coach starts with RiftClips and downloads its 2.5 GB model when idle. Turn it off or remove the model in Settings → Coaching. Public reference updates are optional.");
+                ui.add_space(18.);
                 heading(ui,"v1.6.0");
                 for (topic, detail) in [
                     ("Highlights and review", "Capture fights automatically, build a reel or schedule weekly and monthly recaps. Review match results, KDA and CS alongside timestamped notes."),

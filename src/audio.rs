@@ -214,6 +214,12 @@ fn unique_game<'a>(
     candidate
 }
 
+pub(crate) fn any_game_visible() -> bool {
+    windows()
+        .iter()
+        .any(|w| w.visible() && unique_game(w.path.file_name().into_iter()).is_some())
+}
+
 pub fn detect_game() -> Option<crate::banners::Game> {
     let visible = windows();
     unique_game(

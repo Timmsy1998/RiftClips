@@ -5,7 +5,7 @@ use std::{collections::HashMap, sync::LazyLock};
 
 #[derive(Deserialize)]
 pub struct Champion {
-    id: String,
+    pub(crate) id: String,
     pub name: String,
     pub sheet: usize,
     pub x: u32,

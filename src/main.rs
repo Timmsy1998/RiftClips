@@ -2,6 +2,7 @@
 mod audio;
 mod banners;
 mod catalog;
+mod coach;
 mod config;
 mod development;
 mod encoder;

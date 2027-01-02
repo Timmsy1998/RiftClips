@@ -15,6 +15,7 @@ try {
     $nsis = (Get-Command $Compiler -CommandType Application -ErrorAction Stop).Source
     if ((rustc -vV) -notcontains 'host: x86_64-pc-windows-msvc' -or $env:CARGO_BUILD_TARGET) { throw 'Use native x64 Windows MSVC without a target override' }
     & "$PSScriptRoot\ffmpeg.ps1"
+    & "$PSScriptRoot\llama.ps1"
     cargo build --locked --release
     if ($LASTEXITCODE) { throw "Build failed" }
     New-Item -ItemType Directory -Force dist | Out-Null
@@ -45,7 +46,7 @@ try {
     if ($LASTEXITCODE) { throw "NSIS failed" }
     Set-ReleaseSignature $installer
     $portable = "$pwd\dist\RiftClips-$version-portable-x64.zip"
-    tar.exe -a -cf $portable -C "$pwd\dist" riftclips.exe -C "$pwd\target" media/ffmpeg.exe media/ffplay.exe media/LICENSE media/README.txt -C "$pwd" LICENSE README.md
+    tar.exe -a -cf $portable -C "$pwd\dist" riftclips.exe -C "$pwd\target" media/ffmpeg.exe media/ffplay.exe media/LICENSE media/README.txt llama-b13918-bin-win-cpu-x64.zip -C "$pwd\installer" llama-LICENSE.txt -C "$pwd" LICENSE README.md COACHING.md
     if ($LASTEXITCODE) { throw 'Portable packaging failed' }
     Get-FileHash -Algorithm SHA256 $app,$installer,$portable | ForEach-Object {
         "$($_.Hash.ToLowerInvariant())  $(Split-Path $_.Path -Leaf)"

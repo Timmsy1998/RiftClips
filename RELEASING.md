@@ -44,6 +44,8 @@ Create the new branch from the latest released master commit, for example with `
 
 ## Manual acceptance
 
+For versions containing Coach, complete the [Coach evaluation and Riot feature audit](COACHING.md#release-checklist) before distribution. Review the bundled llama.cpp CPU archive and its notices, the optional Vulkan runtime and the separately downloaded model. Verify startup with a clean profile and a saved AI opt-out.
+
 ### 1.6.0 feature checks
 
 Run these checks as each topic lands on the version branch.

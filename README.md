@@ -37,7 +37,7 @@ Choose the plays you care about in **League of Legends**. After the game, open a
 2. Open **Settings** and check **Library**. Clips go to `%USERPROFILE%\Videos\League of Legends` by default.
 3. Choose **Lightweight Recorder** or **OBS Replay Buffer** and click **Save settings**.
 
-Both packages include FFmpeg and FFplay. The standalone `riftclips.exe` needs your own FFmpeg installation and the matching `media` folder for fallback playback.
+Both packages include FFmpeg, FFplay and the CPU runtime for Coach. With default settings RiftClips automatically downloads a 2.5 GB model from Hugging Face when idle on first launch. The standalone `riftclips.exe` needs your own FFmpeg installation and the matching `media` folder for fallback playback.
 
 ## Choose how to record
 
@@ -88,6 +88,12 @@ Star a recording to protect it from automatic cleanup. Select **Favourites** to 
 **Match history** covers the whole library. Choose **Last 10**, **Last 20** or **All saved**. Each completed game with a known result counts once, even if you saved ten clips. Deleting its last recording removes it from the graph. Older games appear on the left. The graph groups longer histories into up to 20 bars. Missing CS readings are skipped.
 
 **Ranked progress** starts when you opt in. Set **League folder**, enable **Track Solo/Duo and Flex LP** and save. With the League client open, select **Remember account** on Dashboard. Compare the first and latest readings over 7 or 30 calendar days, including division changes. Each account and queue has its own history. [How to remove an account](#privacy-and-settings).
+
+## Review a League match
+
+Coach and local AI start with RiftClips by default. Use **Settings → Coaching** to turn either off or remove the downloaded model. The last five confirmed matches are kept locally by default. Open **Dashboard → Coach** to review a decision, correct the role or jump to a verified recording. Recording is optional. Public reference updates are off by default.
+
+See [Coach setup and evaluation](COACHING.md) for the offline sample, privacy controls, automatic AI setup and current limitations.
 
 ## Find and share clips
 
@@ -330,4 +336,4 @@ RiftClips isn't endorsed by Riot Games and doesn't reflect the views or opinions
 
 ### Bundled software
 
-RiftClips code is MIT licensed. The installer and portable ZIP include separate, unmodified [FFmpeg and FFplay 9.1 Essentials executables](https://github.com/GyanD/codexffmpeg/releases/tag/9.1) under GPLv3. See [FFmpeg source](https://github.com/FFmpeg/FFmpeg/tree/74e4393595), `media/LICENSE` and `media/README.txt` for the licence and build details.
+RiftClips code is MIT licensed. Packages include [llama.cpp b13918](https://github.com/ggml-org/llama.cpp/releases/tag/b13918) under MIT. See the included llama-LICENSE.txt and licence notices in the runtime archive. The installer and portable ZIP include separate, unmodified [FFmpeg and FFplay 9.1 Essentials executables](https://github.com/GyanD/codexffmpeg/releases/tag/9.1) under GPLv3. See [FFmpeg source](https://github.com/FFmpeg/FFmpeg/tree/74e4393595), `media/LICENSE` and `media/README.txt` for the licence and build details.

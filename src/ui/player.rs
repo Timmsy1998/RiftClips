@@ -17,6 +17,7 @@ thread_local! {
 }
 
 struct Session {
+    start: Option<f64>,
     editor: editor::Editor,
     video: native::Video,
     preview: preview::ScrubPreview,
@@ -29,6 +30,7 @@ const CLOSED: u8 = 1;
 const FAILED: u8 = 2;
 
 pub(super) struct Player {
+    pub(super) start: Option<f64>,
     file: PathBuf,
     title: String,
     status: Arc<AtomicU8>,
@@ -38,6 +40,7 @@ pub(super) struct Player {
 impl Player {
     pub fn new(file: PathBuf, title: String) -> Self {
         Self {
+            start: None,
             file,
             title,
             fallback: fallback::Playback::Idle,
@@ -78,6 +81,7 @@ impl Player {
             logo.clone(),
         );
         let source = self.source.as_ref().unwrap().clone();
+        let start = self.start;
         ctx.show_viewport_deferred(
             ViewportId::from_hash_of("player"),
             ViewportBuilder::default()
@@ -100,6 +104,7 @@ impl Player {
                     let session = match video {
                         Some(session) => session,
                         None => video.insert(Session {
+                            start,
                             video: native::Video::open(&file)?,
                             editor: editor::Editor::new(source.clone()),
                             preview: preview::ScrubPreview::default(),
@@ -148,6 +153,13 @@ fn render(
     }
     let before = session.last;
     let mut controls = before.unwrap_or_default();
+    if !defer
+        && controls.duration > 0.0
+        && let Some(t) = session.start.take()
+        && t < controls.duration
+    {
+        controls.position = t;
+    }
     if !defer && before.is_some() && session.video.take_ended() {
         session.editor.playback_ended(&mut controls);
     }

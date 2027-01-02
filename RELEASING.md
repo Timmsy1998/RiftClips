@@ -44,6 +44,8 @@ Create the new branch from the latest released master commit, for example with `
 
 ## Manual acceptance
 
+For versions containing Coach, complete the [Coach evaluation and Riot feature audit](COACHING.md#release-checklist) before distribution. Include the optional runtime and model in the licence review even when installed separately.
+
 ### 1.6.0 feature checks
 
 Run these checks as each topic lands on the version branch.

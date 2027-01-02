@@ -28,7 +28,9 @@ arboard = { version = "3.7", default-features = false }
 keyring = { version = "3.6", features = ["windows-native"] }
 jiff = "0.2"
 wasapi = "0.28"
-windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem", "Win32_Devices_Display", "Win32_Graphics_Gdi", "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell", "Win32_System_Registry", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Threading", "Win32_Foundation"] }
+windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem", "Win32_Devices_Display", "Win32_Graphics_Gdi", "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell", "Win32_System_Registry", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Threading", "Win32_System_ProcessStatus", "Win32_Foundation"] }
+scraper = { version = "0.29.0", default-features = false }
+tokio = { version = "1", features = ["rt", "time"] }
 
 [build-dependencies]
 tauri-winres = "0.3"

@@ -1,6 +1,7 @@
 mod about;
 mod accounts;
 mod chrome;
+mod coaching;
 mod dashboard;
 mod editor;
 mod health;
@@ -655,6 +656,7 @@ pub struct App {
     updater: Updater,
     development: crate::development::Launcher,
     workers: Option<Workers>,
+    coach: coaching::Panel,
     section: usize,
     page: Page,
     previous_page: Page,
@@ -744,7 +746,8 @@ impl App {
             ColorImage::from_rgba_unmultiplied([128, 128], &icon.rgba),
             TextureOptions::LINEAR,
         );
-        let workers = Workers::start(settings.clone());
+        let coach = coaching::Panel::new(&settings);
+        let workers = Workers::start(settings.clone(), coach.service.feed.clone());
         let tray = tray(ctx, &icon).ok();
         let setup = setup::Wizard::first_run();
         let rpc = crate::rpc::Service::new(setup.is_none().then_some(&settings));
@@ -754,6 +757,7 @@ impl App {
             rpc,
             updater: Updater::default(),
             development: crate::development::Launcher::new(),
+            coach,
             workers: Some(workers),
             section: 0,
             page: Page::Dashboard,
@@ -849,6 +853,7 @@ impl App {
             self.health = health::Panel::default();
         }
         self.settings = self.draft.clone();
+        self.coach.service.league(&self.settings);
         let message = if self.logon_failed {
             "Preferences saved, but Windows startup could not be updated."
         } else {
@@ -1182,6 +1187,7 @@ impl App {
             1 => self.audio_settings(ui),
             2 => self.sharing(ui, obs),
             3 => self.league(ui, obs),
+            7 => self.coach.settings(ui),
             6 => preferences::windows(ui, &mut self.draft, self.tray.is_some(), self.logon_failed),
             5 => {
                 preferences::appearance(ui, &mut self.draft);
@@ -1664,6 +1670,7 @@ impl App {
                 "Updates",
                 "Accessibility",
                 "Windows",
+                "Coaching",
             ]
             .iter()
             .enumerate()
@@ -2278,6 +2285,7 @@ impl eframe::App for App {
         for msg in self.workers.as_ref().unwrap().rx.try_iter() {
             match msg {
                 Update::Notice(n) => self.notice = n,
+                Update::CoachVideo(id, key) => self.coach.service.video(id, key),
                 Update::Exported => exported = true,
                 Update::ScanFailed(n) => {
                     self.notice = n;
@@ -2300,6 +2308,7 @@ impl eframe::App for App {
                 }
                 Update::Library(c) => {
                     self.dashboard.refresh(&self.clips, &c);
+                    self.coach.video_index = None;
                     self.clips = c;
                     self.loading = false;
                 }

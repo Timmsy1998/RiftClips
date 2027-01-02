@@ -89,6 +89,12 @@ Star a recording to protect it from automatic cleanup. Select **Favourites** to 
 
 **Ranked progress** starts when you opt in. Set **League folder**, enable **Track Solo/Duo and Flex LP** and save. With the League client open, select **Remember account** on Dashboard. Compare the first and latest readings over 7 or 30 calendar days, including division changes. Each account and queue has its own history. [How to remove an account](#privacy-and-settings).
 
+## Review a League match
+
+Turn on **Settings → Coaching → Enable post-game coach** to collect local match evidence. After a confirmed end, open **Dashboard → Coach** and select a completed game. Review a decision, correct the role or jump to a verified recording. Recording is optional. Public references and local AI are separate opt-ins.
+
+See [Coach setup and evaluation](COACHING.md) for the offline sample, privacy controls, optional llama.cpp installation and current limitations.
+
 ## Find and share clips
 
 | Action | Shortcut |

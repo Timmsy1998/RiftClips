@@ -262,6 +262,7 @@ impl App {
             &mut self.recap
         };
         session_summary(ui, &self.session, &self.points, recap);
+        self.coach.dashboard(ui, &self.clips, &mut self.player);
         if let Some(action) = self
             .accounts
             .show(ui, self.settings.track_lp && !self.settings.other_game())

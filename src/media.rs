@@ -334,18 +334,34 @@ fn remux(s: &Settings, src: &Path, folder: &str, title: &str, input: &[&str]) ->
 }
 
 pub type Timeline = std::sync::Arc<std::sync::Mutex<Vec<(f64, usize)>>>;
-fn marker_key(path: &Path) -> Result<String> {
+pub(crate) fn marker_key(path: &Path) -> Result<String> {
     let normal: PathBuf = path.components().collect();
     timeline_key(&normal, &path.metadata()?)
 }
 
 fn timeline_key(path: &Path, info: &fs::Metadata) -> Result<String> {
+    fingerprint(path, info.len(), info.modified()?)
+}
+impl Clip {
+    pub fn video_key(&self) -> Option<String> {
+        if !self.is_match() {
+            return None;
+        }
+        fingerprint(
+            &self.file.components().collect::<PathBuf>(),
+            self.bytes,
+            self.modified?,
+        )
+        .ok()
+    }
+}
+fn fingerprint(path: &Path, len: u64, modified: std::time::SystemTime) -> Result<String> {
     use sha2::{Digest, Sha256};
     let digest = Sha256::new()
         .chain_update(path.as_os_str().as_encoded_bytes())
-        .chain_update(info.len().to_le_bytes())
+        .chain_update(len.to_le_bytes())
         .chain_update(
-            info.modified()?
+            modified
                 .duration_since(std::time::UNIX_EPOCH)?
                 .as_nanos()
                 .to_le_bytes(),

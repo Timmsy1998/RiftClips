@@ -76,6 +76,7 @@ pub enum Work {
         media::Markers,
     ),
     Match {
+        link: std::sync::Arc<std::sync::OnceLock<String>>,
         timeline: media::Timeline,
         raw: PathBuf,
         folder: String,
@@ -92,6 +93,7 @@ pub enum Work {
     Refresh(PathBuf, Option<(PathBuf, u32, bool)>),
 }
 pub enum Update {
+    CoachVideo(String, String),
     Notice(String),
     State(String, bool),
     Session { totals: String, recap: String },
@@ -116,7 +118,7 @@ pub struct Workers {
     stop_recaps: mpsc::Sender<()>,
 }
 impl Workers {
-    pub fn start(settings: Settings) -> Self {
+    pub fn start(settings: Settings, coach: crate::coach::Feed) -> Self {
         let (tx, rx) = mpsc::sync_channel(8);
         let (media, jobs) = mpsc::sync_channel(32);
         let (updates, inbox) = mpsc::channel();
@@ -176,7 +178,7 @@ impl Workers {
         let rank_ui = updates.clone();
         handles.push(thread::spawn(move || rank_loop(rank_rx, rank_ui)));
         handles.push(thread::spawn(move || {
-            if let Err(err) = capture(settings, rx, output, &updates, rank_tx, sample) {
+            if let Err(err) = capture(settings, rx, output, &updates, rank_tx, sample, coach) {
                 let _ = updates.send(Update::State(format!("Capture stopped. {err}"), false));
             }
         }));
@@ -327,6 +329,7 @@ fn process(
             s.library
         }
         Work::Match {
+            link,
             timeline,
             raw,
             folder,
@@ -334,6 +337,11 @@ fn process(
             settings,
         } => {
             let path = media::finish_match(&settings, &raw, &folder, &title)?;
+            if let Some(id) = link.get().filter(|id| !id.is_empty())
+                && let Ok(key) = media::marker_key(&path)
+            {
+                let _ = ui.send(Update::CoachVideo(id.clone(), key));
+            }
             let msg = if media::save_markers(&path, &timeline).is_err() {
                 "Match saved without event markers"
             } else {
@@ -813,6 +821,7 @@ fn capture(
     ui: &Ui,
     rank: SyncSender<RankMessage>,
     sample: SyncSender<Health>,
+    coach: crate::coach::Feed,
 ) -> Result<()> {
     let http = league::client()?;
     let mut tracker = Tracker::default();
@@ -989,6 +998,9 @@ fn capture(
             request.folder = live
                 .as_ref()
                 .and_then(|v| crate::events::test_folder(v, &s, || league::queue(&http, &s).ok()));
+        }
+        if let Some(v) = live {
+            coach.send(v, recorder.as_ref(), now);
         }
         if champ.is_some() {
             last_seen = Some(now);

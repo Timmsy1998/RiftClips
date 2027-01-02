@@ -223,6 +223,7 @@ impl MatchWriter {
             checked: Instant::now(),
             out: BufWriter::with_capacity(256 * 1024, file),
             job: Work::Match {
+                link: Default::default(),
                 raw,
                 folder: folder.into(),
                 title,
@@ -343,6 +344,7 @@ pub struct Recorder {
     reader: Option<JoinHandle<()>>,
     ring: Arc<Mutex<Ring>>,
     timeline: crate::media::Timeline,
+    link: Option<std::sync::Arc<std::sync::OnceLock<String>>>,
     started: Instant,
     outstanding: Vec<Weak<Chunks>>,
     pub audio_warning: bool,
@@ -659,6 +661,7 @@ impl Recorder {
             audio: None,
             ring: ring.clone(),
             timeline: Default::default(),
+            link: None,
             started: Instant::now(),
             outstanding: vec![],
             audio_warning: false,
@@ -680,7 +683,8 @@ impl Recorder {
         let recording = if s.record_match() && !folder.is_empty() {
             match MatchWriter::open(s, folder, work, ui) {
                 Ok(writer) => {
-                    if let Work::Match { timeline, .. } = &writer.job {
+                    if let Work::Match { timeline, link, .. } = &writer.job {
+                        recorder.link = Some(link.clone());
                         recorder.timeline = timeline.clone();
                     }
                     Some(writer)
@@ -699,6 +703,23 @@ impl Recorder {
             Some(thread::Builder::new().spawn(move || receive(pipe, &ring, recording))?);
         recorder.audio = Some(thread::Builder::new().spawn(move || game.stream(audio, tracks))?);
         Ok(recorder)
+    }
+    pub fn coaching_offset(&self, now: Instant) -> Option<(String, f64)> {
+        let link = self.link.as_ref()?;
+        let id = link.get_or_init(|| {
+            use ring::rand::{SecureRandom, SystemRandom};
+            let mut bytes = [0u8; 16];
+            if SystemRandom::new().fill(&mut bytes).is_err() {
+                return String::new();
+            }
+            format!("{:032x}", u128::from_le_bytes(bytes))
+        });
+        (!id.is_empty()).then(|| {
+            (
+                id.clone(),
+                now.saturating_duration_since(self.started).as_secs_f64(),
+            )
+        })
     }
     pub fn mark(&self, markers: &mut Vec<(Instant, usize)>) {
         if markers.is_empty() {

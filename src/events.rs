@@ -112,7 +112,7 @@ pub fn defaults() -> BTreeMap<String, Rule> {
         .collect()
 }
 
-fn name(v: &Value) -> String {
+pub(crate) fn name(v: &Value) -> String {
     v.as_str().unwrap_or_default().trim().to_lowercase()
 }
 fn aliases(v: &Value) -> HashSet<String> {
@@ -122,7 +122,7 @@ fn aliases(v: &Value) -> HashSet<String> {
         .filter(|s| !s.is_empty())
         .collect()
 }
-fn player(v: &Value) -> Option<(String, HashSet<String>)> {
+pub(crate) fn player(v: &Value) -> Option<(String, HashSet<String>)> {
     let active = &v["activePlayer"];
     let roster = v["allPlayers"].as_array()?;
     for k in ["riotId", "summonerName", "riotIdGameName"] {
@@ -155,7 +155,7 @@ fn player(v: &Value) -> Option<(String, HashSet<String>)> {
     }
     None
 }
-fn unique_player<'a>(v: &'a Value, ids: &HashSet<String>) -> Option<&'a Value> {
+pub(crate) fn unique_player<'a>(v: &'a Value, ids: &HashSet<String>) -> Option<&'a Value> {
     let mut players = v["allPlayers"]
         .as_array()?
         .iter()

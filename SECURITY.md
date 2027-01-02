@@ -8,4 +8,6 @@ LeagueRPC is an independently updated third-party process running with the same 
 
 RiftClips League requests use loopback HTTPS with a dedicated Riot CA, no proxy and no redirects. If League connectivity changes, verify the official certificate and client API before updating the bundled PEM. Never disable certificate checks. OBS uses authenticated local WebSocket. Do not expose its port to remote networks.
 
+[Coach](COACHING.md) keeps pending League observations in memory and writes only confirmed games to the local Windows profile. Treat history and reference caches as private. Hashes are pseudonyms and file fingerprints, not encryption. Never attach these files, browser exports, model prompts or live client responses to public reports. Use synthetic fixtures. Install only a verified llama.cpp build in a trusted application directory. Treat public HTML and model output as untrusted.
+
 Review changes to workflows, build scripts, dependencies, certificate material and process invocation carefully. Keep release credentials outside the checkout and away from pull request jobs.

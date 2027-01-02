@@ -21,13 +21,16 @@ pub(super) struct Studio {
 
 pub(super) fn choice(ui: &mut Ui, on: bool, text: &str) -> bool {
     let r = ui.add(
-        Button::new(RichText::new(text).color(if on { GREEN } else { SOFT }))
+        Button::new(RichText::new(text).color(if on { accent(ui) } else { SOFT }))
             .frame(false)
             .min_size(vec2(0., 30.)),
     );
     if on {
-        ui.painter()
-            .hline(r.rect.x_range(), r.rect.bottom(), Stroke::new(2_f32, GREEN));
+        ui.painter().hline(
+            r.rect.x_range(),
+            r.rect.bottom(),
+            Stroke::new(2_f32, accent(ui)),
+        );
     }
     r.clicked()
 }
@@ -339,7 +342,7 @@ impl Studio {
                 .interact(handle, ui.id().with(label), Sense::drag())
                 .on_hover_cursor(CursorIcon::ResizeHorizontal);
             ui.painter()
-                .rect_filled(handle, 2, if hit.hovered() { WHITE } else { GREEN });
+                .rect_filled(handle, 2, if hit.hovered() { WHITE } else { accent(ui) });
             if hit.dragged()
                 && let Some(p) = hit.interact_pointer_pos()
             {

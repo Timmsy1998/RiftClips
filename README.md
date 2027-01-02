@@ -79,6 +79,12 @@ These signals use the local game feed. They can miss plays between samples. Enab
 
 Open **Dashboard** with **Ctrl+Home**. Pick a match to watch its highlights in order or open the full recording. If no results are available yet, you'll see recent recordings.
 
+Select the recording status in the sidebar to open **Recording health**. Check free space on the library drive and, while Lightweight is active, the buffer length, last video activity, pending clips and audio warnings. For OBS audio levels and frame statistics, open OBS.
+
+**This session** summarises completed League games since you opened RiftClips, including win rate, KDA and the current streak. **Personal records** links to the best saved games by kills, assists, KDA and CS per minute. Ties favour the most recent match. KDA divides kills plus assists by at least one death.
+
+Star a recording to protect it from automatic cleanup. Select **Favourites** to see starred clips and matches together. Select it again to return to history.
+
 **Match history** covers the whole library. Choose **Last 10**, **Last 20** or **All saved**. Each completed game with a known result counts once, even if you saved ten clips. Deleting its last recording removes it from the graph. Older games appear on the left. The graph groups longer histories into up to 20 bars. Missing CS readings are skipped.
 
 **Ranked progress** starts when you opt in. Set **League folder**, enable **Track Solo/Duo and Flex LP** and save. With the League client open, select **Remember account** on Dashboard. Compare the first and latest readings over 7 or 30 calendar days, including division changes. Each account and queue has its own history. [How to remove an account](#privacy-and-settings).
@@ -94,7 +100,9 @@ Open **Dashboard** with **Ctrl+Home**. Pick a match to watch its highlights in o
 | Pause / skip five seconds | Space / Left or Right |
 | Mute / fullscreen / leave fullscreen or close | M / F / Esc |
 
-Click a thumbnail to open the player. Look for recorded events on the timeline, drag to seek and use **Edit** to trim. Playback loops by default. Turn it off under **Edit → Playback**.
+Click a thumbnail to open the player. Hover over the timeline or pause while dragging to preview a frame. Release to seek. Use **Edit** to trim. Playback loops by default. Turn it off under **Edit → Playback**.
+
+In **Edit → Review**, use **Previous death** and **Next death** to select a recorded death. **Review lead-up** pauses up to ten seconds before it. Choose a category to save it as a local timestamped note. Choosing another category replaces the preset note at that marker. Categories share the limit of 64 bookmarks per recording.
 
 **Copy for Discord** makes a local MP4 and puts the file on your clipboard. Listen to the first audio track before pasting it into chat, especially if you recorded voice comms.
 

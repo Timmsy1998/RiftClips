@@ -3,6 +3,7 @@ mod accounts;
 mod chrome;
 mod dashboard;
 mod editor;
+mod health;
 mod icons;
 use icons::Icon;
 mod extensions;
@@ -32,6 +33,10 @@ use tray_icon::{
     TrayIcon, TrayIconBuilder,
     menu::{Menu, MenuEvent, MenuItem},
 };
+
+fn accent(ui: &Ui) -> Color32 {
+    ui.visuals().selection.stroke.color
+}
 
 const GREEN: Color32 = Color32::from_rgb(191, 248, 114);
 const BG: Color32 = Color32::from_rgb(23, 25, 31);
@@ -70,13 +75,19 @@ fn shortcut(ctx: &Context, key: Key) -> bool {
 fn primary(ui: &mut Ui, title: &str) -> bool {
     ui.add(
         Button::new(RichText::new(title).color(SIDE).strong())
-            .fill(GREEN)
+            .fill(accent(ui))
             .min_size(vec2(112., 32.)),
     )
     .clicked()
 }
 fn muted(ui: &mut Ui, t: impl Into<String>) {
     ui.label(RichText::new(t).color(SOFT));
+}
+
+fn loading_recordings(ui: &mut Ui) {
+    ui.add(Spinner::new().size(24.).color(accent(ui)));
+    ui.strong("Loading recordings…");
+    muted(ui, "Scanning the local library");
 }
 
 fn session_summary(ui: &mut Ui, session: &str, points: &str, recap: &mut String) {
@@ -192,7 +203,7 @@ fn watermark_controls_fit_narrow_settings() {
         for style in [config::MarkStyle::Label, config::MarkStyle::Image] {
             draft.mark.style = style;
             let ctx = Context::default();
-            preferences::contrast(&ctx, scale > 1.);
+            preferences::contrast(&ctx, scale > 1., config::Accent::default());
             let mut input = RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width, 400.))),
                 ..Default::default()
@@ -357,7 +368,7 @@ fn group_header(
             },
         );
         if r.has_focus() {
-            p.rect_stroke(rect, 6, Stroke::new(2_f32, GREEN), StrokeKind::Inside);
+            p.rect_stroke(rect, 6, Stroke::new(2_f32, accent(ui)), StrokeKind::Inside);
         }
         let c = rect.left_center() + vec2(20., 0.);
         let points = if expanded {
@@ -367,7 +378,7 @@ fn group_header(
         };
         p.add(Shape::line(
             points.map(|v| c + v).to_vec(),
-            Stroke::new(2_f32, if expanded { GREEN } else { SOFT }),
+            Stroke::new(2_f32, if expanded { accent(ui) } else { SOFT }),
         ));
         p.text(
             rect.right_center() - vec2(16., 0.),
@@ -451,21 +462,40 @@ fn tray(ctx: &Context, icon: &IconData) -> anyhow::Result<TrayIcon> {
 }
 
 type Preview = (PathBuf, Option<ColorImage>);
+struct ThumbJob {
+    settings: Settings,
+    path: PathBuf,
+    seek: Option<(u64, mpsc::SyncSender<Option<ColorImage>>)>,
+}
+
 struct Thumbs {
-    queue: mpsc::SyncSender<(Settings, PathBuf)>,
+    queue: mpsc::SyncSender<ThumbJob>,
     results: mpsc::Receiver<Preview>,
     cache: HashMap<PathBuf, (u64, Option<TextureHandle>)>,
 }
 impl Thumbs {
     fn new() -> Self {
-        let (queue, jobs) = mpsc::sync_channel::<(Settings, PathBuf)>(12);
+        let (queue, jobs) = mpsc::sync_channel::<ThumbJob>(12);
         let (out, results) = mpsc::channel();
         std::thread::spawn(move || {
-            while let Ok((s, path)) = jobs.recv() {
-                let img = media::thumbnail(&s, &path)
+            while let Ok(ThumbJob {
+                settings: s,
+                path,
+                seek,
+            }) = jobs.recv()
+            {
+                let image = if let Some((tick, _)) = &seek {
+                    media::library_video(&s, &path)
+                        .and_then(|_| media::thumbnail_at(&s, &path, *tick))
+                } else {
+                    media::thumbnail(&s, &path)
+                };
+                let img = image
                     .ok()
                     .map(|im| ColorImage::from_rgba_unmultiplied([320, 180], &im));
-                if out.send((path, img)).is_err() {
+                if let Some((_, response)) = seek {
+                    let _ = response.try_send(img);
+                } else if out.send((path, img)).is_err() {
                     break;
                 }
             }
@@ -494,7 +524,14 @@ impl Thumbs {
         } else {
             ui.painter().rect_filled(r, 4, LINE);
             if !self.cache.contains_key(path)
-                && self.queue.try_send((s.clone(), path.into())).is_ok()
+                && self
+                    .queue
+                    .try_send(ThumbJob {
+                        settings: s.clone(),
+                        path: path.into(),
+                        seek: None,
+                    })
+                    .is_ok()
             {
                 if self.cache.len() >= 128
                     && let Some(old) = self
@@ -516,6 +553,31 @@ impl Thumbs {
             WHITE,
             Stroke::NONE,
         ));
+    }
+}
+
+fn favourite_button(ui: &mut Ui, clip: &Clip, starred: &mut bool) {
+    ui.add_enabled_ui(clip.protection.is_some() && clip.name.is_some(), |ui| {
+        Icon::Star.toggle(ui, "Favourite", starred);
+    });
+}
+
+fn toggle_favourite(
+    workers: Option<&Workers>,
+    settings: &Settings,
+    clip: &Clip,
+    notice: &mut String,
+) {
+    if let (Some((path, _)), Some(old)) = (&clip.name, &clip.protection) {
+        let job = Work::Favourite(
+            settings.library.clone(),
+            clip.file.clone(),
+            path.clone(),
+            old.clone(),
+        );
+        if let Err(reason) = queue_media(workers.map(|w| &w.media), job) {
+            *notice = format!("{reason} Favourite unchanged.");
+        }
     }
 }
 
@@ -595,12 +657,15 @@ pub struct App {
     workers: Option<Workers>,
     section: usize,
     page: Page,
+    previous_page: Page,
+    transition: Option<f64>,
     about: about::Section,
     artwork: about::Artwork,
     settings: Settings,
     draft: Settings,
     password: String,
     retrying: bool,
+    health: health::Panel,
     state: String,
     notice: String,
     session: String,
@@ -635,6 +700,24 @@ pub struct App {
     benchmark_result: String,
     editor: Option<editor::Editor>,
 }
+fn apply_style(ctx: &Context, settings: &Settings) {
+    ctx.style_mut(|s| {
+        s.spacing.item_spacing = vec2(10., 9.);
+        s.spacing.button_padding = vec2(12., 7.);
+        s.spacing.interact_size.y = 30.;
+        s.visuals.widgets.inactive.weak_bg_fill = LINE;
+        s.visuals.widgets.inactive.fg_stroke.color = WHITE;
+        s.visuals.widgets.hovered.weak_bg_fill = Color32::from_rgb(62, 67, 77);
+        s.visuals.extreme_bg_color = SIDE;
+        s.visuals.widgets.active.fg_stroke = Stroke::new(2_f32, WHITE);
+        s.text_styles
+            .insert(TextStyle::Body, FontId::proportional(15.));
+        s.text_styles
+            .insert(TextStyle::Button, FontId::proportional(14.));
+    });
+    preferences::contrast(ctx, settings.high_contrast, settings.accent);
+}
+
 impl App {
     pub fn new(ctx: &Context, icon: IconData, settings: Settings) -> Self {
         ctx.set_visuals(Visuals::dark());
@@ -655,22 +738,7 @@ impl App {
                 }
             }),
         );
-        ctx.style_mut(|s| {
-            s.spacing.item_spacing = vec2(10., 9.);
-            s.spacing.button_padding = vec2(12., 7.);
-            s.spacing.interact_size.y = 30.;
-            s.visuals.widgets.inactive.weak_bg_fill = LINE;
-            s.visuals.widgets.inactive.fg_stroke.color = WHITE;
-            s.visuals.widgets.hovered.weak_bg_fill = Color32::from_rgb(62, 67, 77);
-            s.visuals.selection.stroke = Stroke::new(1_f32, GREEN);
-            s.visuals.extreme_bg_color = SIDE;
-            s.visuals.widgets.active.fg_stroke = Stroke::new(2_f32, WHITE);
-            s.text_styles
-                .insert(TextStyle::Body, FontId::proportional(15.));
-            s.text_styles
-                .insert(TextStyle::Button, FontId::proportional(14.));
-        });
-        preferences::contrast(ctx, settings.high_contrast);
+        apply_style(ctx, &settings);
         let logo = ctx.load_texture(
             "mark",
             ColorImage::from_rgba_unmultiplied([128, 128], &icon.rgba),
@@ -689,6 +757,8 @@ impl App {
             workers: Some(workers),
             section: 0,
             page: Page::Dashboard,
+            previous_page: Page::Dashboard,
+            transition: None,
             dashboard: Default::default(),
             accounts: Default::default(),
             about: about::Section::default(),
@@ -697,6 +767,7 @@ impl App {
             settings,
             password: String::new(),
             retrying: false,
+            health: health::Panel::default(),
             state: "Starting".into(),
             notice: if tray.is_none() {
                 "Tray unavailable. Closing exits RiftClips.".into()
@@ -773,6 +844,10 @@ impl App {
         if self.draft.start_with_windows != self.settings.start_with_windows || self.logon_failed {
             self.logon_failed = logon::sync(self.draft.start_with_windows).is_err();
         }
+        if self.settings.library != self.draft.library || self.settings.engine != self.draft.engine
+        {
+            self.health = health::Panel::default();
+        }
         self.settings = self.draft.clone();
         let message = if self.logon_failed {
             "Preferences saved, but Windows startup could not be updated."
@@ -804,7 +879,7 @@ impl App {
                 ui.add_space(8.);
             }
             let active = page == self.page;
-            let color = if active { GREEN } else { SOFT };
+            let color = if active { accent(ui) } else { SOFT };
             let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), 41.), Sense::click());
             r.widget_info(|| {
                 WidgetInfo::selected(WidgetType::SelectableLabel, true, active, page.title())
@@ -814,15 +889,19 @@ impl App {
                     rect,
                     5,
                     if active {
-                        Color32::from_rgb(36, 45, 35)
+                        BG.lerp_to_gamma(accent(ui), 0.1)
                     } else {
                         LINE
                     },
                 );
             }
             if r.has_focus() {
-                ui.painter()
-                    .rect_stroke(rect, 5, Stroke::new(2_f32, GREEN), StrokeKind::Inside);
+                ui.painter().rect_stroke(
+                    rect,
+                    5,
+                    Stroke::new(2_f32, accent(ui)),
+                    StrokeKind::Inside,
+                );
             }
             let c = rect.left_center() + vec2(19., 0.);
             let p = ui.painter();
@@ -899,7 +978,7 @@ impl App {
                 ui.painter().rect_filled(
                     Rect::from_min_size(rect.left_center() - vec2(0., 10.), vec2(3., 20.)),
                     1,
-                    GREEN,
+                    accent(ui),
                 );
             }
             if r.clicked() || shortcut(ui.ctx(), key) {
@@ -933,7 +1012,7 @@ impl App {
             {
                 ui.add(Label::new(name).truncate()).on_hover_text(name);
             }
-            ui.label(RichText::new("Development").strong().color(GREEN));
+            ui.label(RichText::new("Development").strong().color(accent(ui)));
         }
         ui.add_space(6.);
         muted(
@@ -943,13 +1022,7 @@ impl App {
         if self.retrying && ui.button("Retry capture now").clicked() {
             self.command(Task::Retry, "Retrying capture...");
         }
-        ui.label(RichText::new(&self.state).color(if self.retrying {
-            Color32::LIGHT_RED
-        } else if self.state.ends_with("Buffer active") {
-            GREEN
-        } else {
-            SOFT
-        }));
+        self.health.indicator(ui, &self.state, self.retrying);
         ui.separator();
     }
     fn updates(&mut self, ui: &mut Ui) {
@@ -1111,12 +1184,7 @@ impl App {
             3 => self.league(ui, obs),
             6 => preferences::windows(ui, &mut self.draft, self.tray.is_some(), self.logon_failed),
             5 => {
-                if ui
-                    .checkbox(&mut self.draft.high_contrast, "High contrast controls")
-                    .changed()
-                {
-                    preferences::contrast(ui.ctx(), self.draft.high_contrast);
-                }
+                preferences::appearance(ui, &mut self.draft);
                 ui.add_space(14.);
                 ui.strong("Keyboard shortcuts");
                 Grid::new("shortcuts").spacing([26., 12.]).show(ui, |ui| {
@@ -1805,7 +1873,7 @@ impl App {
             ui.add_space((ui.available_height() * 0.27).max(0.));
             ui.vertical_centered(|ui| {
                 if self.loading {
-                    ui.spinner();
+                    loading_recordings(ui);
                     return;
                 }
                 if self.archive != Archive::default()
@@ -1813,7 +1881,19 @@ impl App {
                     || !query.is_empty()
                     || (!matches && self.filter != 0)
                 {
-                    ui.heading("No matches found");
+                    ui.heading(if self.favourites {
+                        "No favourites found"
+                    } else {
+                        "No results"
+                    });
+                    muted(
+                        ui,
+                        if self.favourites {
+                            "Star a recording to find it here."
+                        } else {
+                            "Try another search or clear your filters."
+                        },
+                    );
                     if ui.button("Clear filters").clicked() {
                         self.archive = Archive::default();
                         self.favourites = false;
@@ -1834,7 +1914,7 @@ impl App {
                         let x = i as f32 * 5.;
                         ui.painter().line_segment(
                             [c + vec2(x, -h), c + vec2(x, h)],
-                            Stroke::new(2_f32, if i.abs() < 7 { GREEN } else { LINE }),
+                            Stroke::new(2_f32, if i.abs() < 7 { accent(ui) } else { LINE }),
                         );
                     }
                     ui.add_space(8.);
@@ -1966,7 +2046,7 @@ impl App {
                                 ui.painter().rect_stroke(
                                     r,
                                     3,
-                                    Stroke::new(2_f32, GREEN),
+                                    Stroke::new(2_f32, accent(ui)),
                                     StrokeKind::Inside,
                                 );
                             }
@@ -2094,12 +2174,7 @@ if ui.button("Encode AV1 copy…").on_hover_text("Save an MKV at the selected re
                                 .with_layout(Layout::right_to_left(Align::Center), |ui| {
                                     let more = Icon::More.button(ui, "More actions");
                                     Popup::menu(&more).show(menu);
-                                    ui.add_enabled_ui(
-                                        clip.protection.is_some() && clip.name.is_some(),
-                                        |ui| {
-                                            Icon::Star.toggle(ui, "Favourite", &mut starred);
-                                        },
-                                    );
+                                    favourite_button(ui, clip, &mut starred);
                                     !matches && Icon::Share.button(ui, "Copy for Discord").clicked()
                                 })
                                 .inner;
@@ -2116,20 +2191,8 @@ if ui.button("Encode AV1 copy…").on_hover_text("Save an MKV at the selected re
                                     ));
                                 }
                             }
-                            if (favourite || starred != clip.favourite())
-                                && let (Some((path, _)), Some(old)) = (&clip.name, &clip.protection)
-                            {
-                                let job = Work::Favourite(
-                                    self.settings.library.clone(),
-                                    clip.file.clone(),
-                                    path.clone(),
-                                    old.clone(),
-                                );
-                                if let Err(reason) =
-                                    queue_media(self.workers.as_ref().map(|w| &w.media), job)
-                                {
-                                    self.notice = format!("{reason} Favourite unchanged.");
-                                }
+                            if favourite || starred != clip.favourite() {
+                                toggle_favourite(self.workers.as_ref(), &self.settings, clip, &mut self.notice);
                             }
                             if remove {
                                 if self.player.is_some() {
@@ -2258,6 +2321,7 @@ impl eframe::App for App {
                 &self.logo,
                 &self.settings,
                 &self.workers.as_ref().unwrap().editor,
+                &self.thumbs.queue,
             ) {
                 Ok(false) => {}
                 Ok(true) => self.player = None,
@@ -2281,6 +2345,12 @@ impl eframe::App for App {
                     .inner_margin(Margin::symmetric(14, 22)),
             )
             .show(ctx, |ui| self.sidebar(ui));
+        self.health.show(
+            ctx,
+            self.workers.as_ref().unwrap(),
+            &self.settings,
+            &self.state,
+        );
         self.edit_recording(ctx);
         let focus_search = matches!(self.page, Page::Dashboard | Page::Clips | Page::Matches)
             && shortcut(ctx, Key::F);
@@ -2294,6 +2364,20 @@ impl eframe::App for App {
                     .inner_margin(Margin::symmetric(30, 24)),
             )
             .show(ctx, |ui| {
+                if self.previous_page != self.page {
+                    self.previous_page = self.page;
+                    self.transition = (!self.draft.high_contrast && setup::motion_enabled())
+                        .then(|| ui.input(|i| i.time));
+                }
+                if let Some(start) = self.transition {
+                    let t = ((ui.input(|i| i.time) - start) / 0.14).clamp(0., 1.) as f32;
+                    if t < 1. {
+                        ui.set_opacity(1. - 0.25 * (1. - t).powi(2));
+                        ui.ctx().request_repaint();
+                    } else {
+                        self.transition = None;
+                    }
+                }
                 ui.horizontal(|ui| {
                     ui.heading(RichText::new(self.page.title()).size(25.).strong());
                     let pending = self

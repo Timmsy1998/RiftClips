@@ -32,7 +32,7 @@ pub(super) fn window_bar(ctx: &Context, logo: &TextureHandle, caption: &str) {
             for x in [185. - shift, 191. - shift] {
                 p.line_segment(
                     [left + vec2(x, -8.), left + vec2(x - 7., 8.)],
-                    Stroke::new(2_f32, GREEN),
+                    Stroke::new(2_f32, accent(ui)),
                 );
             }
             let mut job = text::LayoutJob::simple_singleline(

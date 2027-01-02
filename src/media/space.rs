@@ -2,13 +2,13 @@ use anyhow::{Result, ensure};
 use std::{os::windows::ffi::OsStrExt, path::Path};
 use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
 
-const RESERVE: u64 = 1024 * 1024 * 1024;
+pub(crate) const RESERVE: u64 = 1024 * 1024 * 1024;
 
 fn sufficient(free: u64, needed: u64) -> bool {
     free.checked_sub(needed).is_some_and(|left| left >= RESERVE)
 }
 
-pub(crate) fn check(dir: &Path, needed: u64) -> Result<()> {
+pub(crate) fn available(dir: &Path) -> Result<u64> {
     let mut path: Vec<u16> = dir.as_os_str().encode_wide().collect();
     ensure!(
         !path.is_empty() && !path.contains(&0),
@@ -26,8 +26,12 @@ pub(crate) fn check(dir: &Path, needed: u64) -> Result<()> {
         )
     };
     ensure!(ok != 0, "Cannot check free disk space.");
+    Ok(free)
+}
+
+pub(crate) fn check(dir: &Path, needed: u64) -> Result<()> {
     ensure!(
-        sufficient(free, needed),
+        sufficient(available(dir)?, needed),
         "Insufficient disk space. Keep at least 1 GiB free."
     );
     Ok(())

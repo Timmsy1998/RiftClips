@@ -1,6 +1,41 @@
 use super::*;
 
-pub(super) fn contrast(ctx: &Context, enabled: bool) {
+use config::Accent;
+
+fn colour(accent: Accent) -> Color32 {
+    match accent {
+        Accent::Lime => GREEN,
+        Accent::Sky => Color32::from_rgb(120, 211, 255),
+        Accent::Violet => Color32::from_rgb(202, 176, 255),
+        Accent::Peach => Color32::from_rgb(255, 181, 137),
+    }
+}
+
+pub(super) fn appearance(ui: &mut Ui, draft: &mut Settings) {
+    let before = (draft.accent, draft.high_contrast);
+    ui.horizontal_wrapped(|ui| {
+        ui.strong("Accent colour");
+        for (value, label) in [
+            (Accent::Lime, "Lime"),
+            (Accent::Sky, "Sky"),
+            (Accent::Violet, "Violet"),
+            (Accent::Peach, "Peach"),
+        ] {
+            ui.selectable_value(
+                &mut draft.accent,
+                value,
+                RichText::new(label).color(colour(value)),
+            );
+        }
+    });
+    ui.checkbox(&mut draft.high_contrast, "High contrast controls");
+    if before != (draft.accent, draft.high_contrast) {
+        contrast(ui.ctx(), draft.high_contrast, draft.accent);
+    }
+}
+
+pub(super) fn contrast(ctx: &Context, enabled: bool, choice: Accent) {
+    let tint = colour(choice);
     ctx.style_mut(|style| {
         let visuals = &mut style.visuals;
         for widget in [
@@ -16,15 +51,12 @@ pub(super) fn contrast(ctx: &Context, enabled: bool) {
             Stroke::new(1_f32, Color32::from_rgb(66, 73, 86))
         };
         visuals.widgets.hovered.bg_stroke = if enabled {
-            Stroke::new(2_f32, GREEN)
+            Stroke::new(2_f32, tint)
         } else {
             Visuals::dark().widgets.hovered.bg_stroke
         };
-        visuals.selection.bg_fill = if enabled {
-            Color32::from_rgb(36, 103, 28)
-        } else {
-            Color32::from_rgb(54, 82, 49)
-        };
+        visuals.selection.stroke = Stroke::new(1_f32, tint);
+        visuals.selection.bg_fill = BG.lerp_to_gamma(tint, if enabled { 0.30 } else { 0.21 });
         visuals.override_text_color = Some(if enabled { Color32::WHITE } else { WHITE });
     });
 }
@@ -256,14 +288,18 @@ mod tests {
     fn contrast_can_be_previewed_and_restored() {
         let ctx = Context::default();
         ctx.set_visuals(Visuals::dark());
-        contrast(&ctx, false);
+        contrast(&ctx, false, Accent::Lime);
         let initial = ctx.style().visuals.clone();
-        contrast(&ctx, true);
+        contrast(&ctx, true, Accent::Sky);
+        assert_eq!(
+            ctx.style().visuals.selection.stroke.color,
+            colour(Accent::Sky)
+        );
         assert_ne!(
             initial.widgets.inactive.bg_stroke,
             ctx.style().visuals.widgets.inactive.bg_stroke
         );
-        contrast(&ctx, false);
+        contrast(&ctx, false, Accent::Lime);
         assert_eq!(initial, ctx.style().visuals);
     }
 

@@ -17,7 +17,7 @@ pub(super) struct Editor {
     review: review::Review,
     mixer: Mixer,
     studio: Studio,
-    source: Arc<Source>,
+    pub(super) source: Arc<Source>,
     events: Option<Vec<(f64, usize)>>,
     pub(super) expanded: bool,
     next_event: usize,
@@ -124,7 +124,6 @@ impl Editor {
                 self.preview = false;
                 self.notice = "";
             }
-            ui.visuals_mut().selection.bg_fill = Color32::from_rgb(54, 82, 49);
             if ui
                 .selectable_label(expanded, "Edit")
                 .on_hover_text("Show or hide editing tools")
@@ -150,7 +149,7 @@ impl Editor {
                     .add_enabled(
                         valid,
                         Button::new(RichText::new("Save clip").color(SIDE))
-                            .fill(GREEN)
+                            .fill(accent(ui))
                             .min_size(vec2(86., 32.)),
                     )
                     .on_hover_text("Save as a new clip in this match")
@@ -207,7 +206,7 @@ impl Editor {
                         0 => studio.trim(ui, c, &mut self.start, &mut self.end),
                         1 => studio.playback(ui, c),
                         4 => {
-                            if self.review.draw(ui, &self.source.file, c) {
+                            if self.review.draw(ui, &self.source.file, c, events) {
                                 self.preview = false;
                             }
                         }

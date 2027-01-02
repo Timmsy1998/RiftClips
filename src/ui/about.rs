@@ -133,7 +133,6 @@ const TABS: [(Section, &str); 5] = [
 
 pub(super) fn show(ui: &mut Ui, section: &mut Section, artwork: &mut Artwork) {
     ui.scope(|ui| {
-        ui.visuals_mut().selection.bg_fill = Color32::from_rgb(36, 45, 35);
         ui.spacing_mut().button_padding = vec2(7., 8.);
         ui.spacing_mut().item_spacing.x = if ui.available_width() < 650. { 5. } else { 16. };
         ui.horizontal_wrapped(|ui| {
@@ -142,7 +141,7 @@ pub(super) fn show(ui: &mut Ui, section: &mut Section, artwork: &mut Artwork) {
                 let text =
                     RichText::new(label)
                         .size(14.)
-                        .color(if selected { GREEN } else { WHITE });
+                        .color(if selected { accent(ui) } else { WHITE });
                 let response = ui.selectable_label(selected, text);
                 if response.clicked() {
                     *section = tab;
@@ -150,7 +149,7 @@ pub(super) fn show(ui: &mut Ui, section: &mut Section, artwork: &mut Artwork) {
                 if selected {
                     let r = response.rect.shrink2(vec2(7., 0.));
                     ui.painter()
-                        .hline(r.x_range(), r.bottom(), Stroke::new(2_f32, GREEN));
+                        .hline(r.x_range(), r.bottom(), Stroke::new(2_f32, accent(ui)));
                 }
             }
         });
@@ -158,7 +157,7 @@ pub(super) fn show(ui: &mut Ui, section: &mut Section, artwork: &mut Artwork) {
     ui.separator();
     ScrollArea::vertical().id_salt(("about", *section)).show(ui, |ui| {
         ui.set_max_width(ui.available_width().min(680.));
-        ui.visuals_mut().hyperlink_color = GREEN;
+        ui.visuals_mut().hyperlink_color = accent(ui);
         ui.add_space(14.);
         match section {
             Section::Developer => {
@@ -181,7 +180,7 @@ pub(super) fn show(ui: &mut Ui, section: &mut Section, artwork: &mut Artwork) {
                     picture(ui,&mut artwork.ash,ASH,"ASH Esports logo",56.,0);
                     ui.add_space(6.);
                     ui.vertical(|ui| {
-                        ui.hyperlink_to(RichText::new("ASH Esports").size(17.).color(GREEN), "https://ashesports.co.uk");
+                        ui.hyperlink_to(RichText::new("ASH Esports").size(17.).color(accent(ui)), "https://ashesports.co.uk");
                         ui.label(RichText::new("League of Legends esports organisation").color(SOFT));
                     });
                 });

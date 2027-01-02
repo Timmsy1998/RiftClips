@@ -2,7 +2,7 @@
 
 ## Local evaluation
 
-Build on Windows using [the development prerequisites](CONTRIBUTING.md). Open **Settings → Coaching → Enable post-game coach**. This setting takes effect immediately and defaults to off. Keep RiftClips open through the end of a Summoner’s Rift match. Full-match recording is optional. On **Dashboard**, select a completed match and expand **Coach**. Use **Correct role** if League reported the wrong position. **Watch moment** opens the existing player with 15 seconds of lead-in when the full interval maps to verified footage.
+Build on Windows using [the development prerequisites](CONTRIBUTING.md). Coach and local AI default to on. Saved choices take precedence. Change either in **Settings → Coaching** at any time. Keep RiftClips open through the end of a Summoner’s Rift match. Full-match recording is optional. On **Dashboard**, select a completed match and expand **Coach**. Use **Correct role** if League reported the wrong position. **Watch moment** opens the existing player with 15 seconds of lead-in when the full interval maps to verified footage.
 
 To evaluate without League, use a fresh PowerShell session in a disposable Windows test profile. Close League and RiftClips first. The test creates a new temporary directory, enables offline coaching there and saves a synthetic review. The environment changes redirect profile paths for this shell only. They do not isolate Windows credentials, startup settings or running services. Skip integrations and startup registration. Exit the app and shell after testing.
 
@@ -25,7 +25,7 @@ The recorder can pass existing public game observations through a bounded queue.
 
 Release builds use `%LOCALAPPDATA%\RiftClips-Rust`. Debug builds use `RiftClips-Rust-Dev`. Treat these files as private local data. They are not encrypted.
 
-* `coach-settings.json` stores consent and preferences. Turning coaching off leaves saved history and media intact.
+* `coach-settings.json` stores preferences. Turning coaching off leaves saved history and media intact.
 * `coach-history-v1.json` holds completed observations, match and video references and a hashed account identifier. A hash can still link activity. Keep 1–10 recent matches, initially 5. Reducing the limit can discard older reviews. **Delete coaching history** clears reviews and their trends after confirmation. It leaves recordings alone.
 * `coach-sources-v1.json` contains versioned public reference data. Close the app before manually removing this cache or your own HTML export. Model removal is separate.
 * If a video was moved, replaced, missed during capture or split across a gap, check the library manually. The coach does no computer vision. A scoreboard cannot prove positioning, intent, cooldowns, pathing or wave state.
@@ -38,18 +38,21 @@ Enable **Refresh public references after play** for idle requests. **Refresh sou
 * [LoLalytics](https://lolalytics.com/lol/skarner/build/) describes a ranked population. The Skarner jungle page parsed in a live smoke test. A bracket baseline and total champion games cannot establish a particular purchase’s effect or sample size. Players already ahead can afford more expensive completions. Specialist and population samples can overlap.
 * [Riot patch notes](https://www.leagueoflegends.com/en-gb/news/tags/patch-notes/) supply official change context. The index and 26.24 article parsed for game version 16.24. Verify dates for mid-patch changes. Unknown timing cannot support a decision. Historical matches can lack archived references. A successful smoke test covers only the inspected markup and filters.
 
-## Optional local model and licences
+## Local AI and licences
 
-Rules work offline. For CPU inference, obtain the official Windows x64 CPU archive from [llama.cpp b13918](https://github.com/ggml-org/llama.cpp/releases/tag/b13918) (MIT). Check the downloaded archive before extracting it. The tested `llama-b13918-bin-win-cpu-x64.zip` SHA-256 is `4b7618063ae02a49925dc62a1561362bababd22e7f0130443bf6a4016b51f51f`. Use `Get-FileHash -Algorithm SHA256` on the file. Install `llama\llama-completion.exe` and its matching DLLs alongside `riftclips.exe` in a trusted directory. Restart RiftClips. For supported AMD hardware the optional Vulkan build needs its own matching DLLs and drivers. Vulkan remains unverified.
+Coach starts with RiftClips. The installer and portable package include the unmodified [llama.cpp b13918](https://github.com/ggml-org/llama.cpp/releases/tag/b13918) Windows CPU archive (MIT). Standalone builds download it from GitHub when missing. Selecting Vulkan downloads the matching GPU build from GitHub. Driver support is required and Vulkan remains unverified. RiftClips checks the pinned archive digest before extracting the runtime into a temporary directory for each inference. Only post-game selection launches the child process.
 
-Choose **Download and verify model** in Coaching. This contacts Hugging Face and its file delivery infrastructure, independently of public references. Allow space for [Qwen3-4B Q4_K_M](https://huggingface.co/Qwen/Qwen3-4B-GGUF) (Apache-2.0, 2,497,280,256 bytes) plus runtime and inference memory. The app pins the revision and checks SHA-256 `7485fe6f11af29433bc51cab58009521f205840f5b4ae3a32fa7f92e8534fdf5`. Cancel from settings or remove the model after use. Remove the optional runtime separately with the app closed.
+On first idle launch, RiftClips downloads [Qwen3-4B Q4_K_M](https://huggingface.co/Qwen/Qwen3-4B-GGUF) (Apache-2.0, 2,497,280,256 bytes) from Hugging Face and its file delivery infrastructure. Download servers receive your IP address. No match information is included. The revision is pinned and SHA-256 must match `7485fe6f11af29433bc51cab58009521f205840f5b4ae3a32fa7f92e8534fdf5`. Interrupted downloads can resume from a private .part file. Allow 2.5 GB for the model, up to 5 GB total while resuming, plus the 1 GiB reserve for recordings. Rules work offline throughout setup. Retry a failed transfer in **Settings → Coaching** or relaunch. Switch **Use local AI to choose a focus and drill** off to stop setup and inference. **Remove model** also disables AI and removes the complete or partial weights. Uninstalling keeps profile data.
 
-Enable **Use local AI to choose a focus and drill**. **Choose focus locally** requests a fresh selection. The model selects evidence and action IDs from a restricted vocabulary. Rust supplies the facts, alternatives and drills. Unexpected output, a timeout, missing runtime or verification failure leaves the rules-based review available. Check the runtime location, free space and model status before retrying. No hosted inference or training is involved. Local tools able to inspect process command lines may see the evidence prompt during inference. A real CPU test completed a valid selection in about 8 seconds on the evaluation PC. This verifies execution only.
+**Choose focus locally** requests a fresh selection. The model selects evidence and action IDs from a restricted vocabulary. Rust supplies the facts, alternatives and drills. Unexpected output, a timeout, missing runtime or verification failure leaves the rules-based review available. Check the runtime location, free space and model status before retrying. No hosted inference or training is involved. Local tools able to inspect process command lines may see the evidence prompt during inference. A real CPU test completed a valid selection in about 8 seconds on the evaluation PC. This verifies execution only.
 
 ## Validation and expert review
 
 ```powershell
+./scripts/llama.ps1
+$env:RIFTCLIPS_COACH_RUNTIME_TEST = (Resolve-Path target\llama-b13918-bin-win-cpu-x64.zip).Path
 cargo test --release --locked coach
+$env:RIFTCLIPS_COACH_RUNTIME_TEST = $null
 if ($LASTEXITCODE) { throw 'Coach tests failed' }
 $env:RIFTCLIPS_COACH_MEASURE = '1'
 cargo test --release --locked synthetic_cost -- --nocapture --test-threads=1
@@ -90,4 +93,4 @@ The synthetic preview wrote 10,012 bytes of history and 67 bytes of settings. Th
 - Review [Riot League documentation](https://developer.riotgames.com/docs/lol) and [general policies](https://developer.riotgames.com/policies/general) again before release. Verify product registration and the applicable Developer Portal feature audit and approval. Document local League Client and Live Client endpoints, data flow, retention, optional sources, model behaviour and deletion. Check branding and required disclaimers. No submission is part of local evaluation.
 - Verify no current-game review or advice reaches the UI, notifications, overlays, presence or external services. Exercise disconnects, game changes, role corrections, disable, cancellation, deletion, restart and retention.
 - Confirm scraper permissions, request budgets, selected filters and parser coverage on current patches. Repeat expert review and hardware checks above. Inspect keyboard navigation, scaling and screen-reader labels on Windows.
-- Audit locked dependencies including [scraper](https://crates.io/crates/scraper) (ISC) and Tokio (MIT). Check runtime archive provenance, bundled DLL licences, model licence and required notices before any redistribution. Test the clean Windows installation, CPU and Vulkan separately. The optional runtime and weights are not bundled here.
+- Audit locked dependencies including [scraper](https://crates.io/crates/scraper) (ISC) and Tokio (MIT). Check runtime archive provenance, bundled DLL licences, model licence and required notices before any redistribution. Test the clean Windows installation, CPU and Vulkan separately. Only the CPU runtime is bundled. The model and optional GPU runtime download separately.

@@ -37,7 +37,7 @@ Choose the plays you care about in **League of Legends**. After the game, open a
 2. Open **Settings** and check **Library**. Clips go to `%USERPROFILE%\Videos\League of Legends` by default.
 3. Choose **Lightweight Recorder** or **OBS Replay Buffer** and click **Save settings**.
 
-Both packages include FFmpeg and FFplay. The standalone `riftclips.exe` needs your own FFmpeg installation and the matching `media` folder for fallback playback.
+Both packages include FFmpeg, FFplay and the CPU runtime for Coach. With default settings RiftClips automatically downloads a 2.5 GB model from Hugging Face when idle on first launch. The standalone `riftclips.exe` needs your own FFmpeg installation and the matching `media` folder for fallback playback.
 
 ## Choose how to record
 
@@ -91,9 +91,9 @@ Star a recording to protect it from automatic cleanup. Select **Favourites** to 
 
 ## Review a League match
 
-Turn on **Settings → Coaching → Enable post-game coach** to collect local match evidence. After a confirmed end, open **Dashboard → Coach** and select a completed game. Review a decision, correct the role or jump to a verified recording. Recording is optional. Public references and local AI are separate opt-ins.
+Coach and local AI start with RiftClips by default. Use **Settings → Coaching** to turn either off or remove the downloaded model. The last five confirmed matches are kept locally by default. Open **Dashboard → Coach** to review a decision, correct the role or jump to a verified recording. Recording is optional. Public reference updates are off by default.
 
-See [Coach setup and evaluation](COACHING.md) for the offline sample, privacy controls, optional llama.cpp installation and current limitations.
+See [Coach setup and evaluation](COACHING.md) for the offline sample, privacy controls, automatic AI setup and current limitations.
 
 ## Find and share clips
 
@@ -336,4 +336,4 @@ RiftClips isn't endorsed by Riot Games and doesn't reflect the views or opinions
 
 ### Bundled software
 
-RiftClips code is MIT licensed. The installer and portable ZIP include separate, unmodified [FFmpeg and FFplay 9.1 Essentials executables](https://github.com/GyanD/codexffmpeg/releases/tag/9.1) under GPLv3. See [FFmpeg source](https://github.com/FFmpeg/FFmpeg/tree/74e4393595), `media/LICENSE` and `media/README.txt` for the licence and build details.
+RiftClips code is MIT licensed. Packages include [llama.cpp b13918](https://github.com/ggml-org/llama.cpp/releases/tag/b13918) under MIT. See the included llama-LICENSE.txt and licence notices in the runtime archive. The installer and portable ZIP include separate, unmodified [FFmpeg and FFplay 9.1 Essentials executables](https://github.com/GyanD/codexffmpeg/releases/tag/9.1) under GPLv3. See [FFmpeg source](https://github.com/FFmpeg/FFmpeg/tree/74e4393595), `media/LICENSE` and `media/README.txt` for the licence and build details.

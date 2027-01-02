@@ -16,19 +16,47 @@ const URL: &str = "https://huggingface.co/Qwen/Qwen3-4B-GGUF/resolve/bc640142c66
 pub fn path() -> PathBuf {
     config::data().join("Qwen3-4B-Q4_K_M.gguf")
 }
-pub fn runtime() -> Option<PathBuf> {
-    let exe = std::env::current_exe()
-        .ok()?
-        .parent()?
-        .join("llama")
-        .join("llama-completion.exe");
-    exe.is_file().then_some(exe)
+pub fn partial() -> PathBuf {
+    path().with_extension("gguf.part")
 }
+
+pub fn remove() -> Result<()> {
+    for p in [partial(), path()] {
+        if let Err(e) = fs::remove_file(p)
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            return Err(e.into());
+        }
+    }
+    Ok(())
+}
+
+pub fn prepare(vulkan: bool, stop: &impl Fn() -> bool, progress: &AtomicU64) -> Result<()> {
+    ensure!(!stop());
+    fs::create_dir_all(config::data())?;
+    runtime::install(vulkan, stop)?;
+    if !path().try_exists()? {
+        download(stop, progress)?;
+    }
+    Ok(())
+}
+
 fn allowed(host: &str) -> bool {
     host == "huggingface.co" || host.ends_with(".huggingface.co") || host.ends_with(".hf.co")
 }
 pub fn download(stop: &impl Fn() -> bool, progress: &AtomicU64) -> Result<()> {
-    interruptible(stop, async {
+    crate::media::space::check(&config::data(), SIZE)?;
+    // Never append to a path supplied by a previous run. Rehash the saved
+    // prefix into a private file before publishing any additional bytes.
+    let offset = partial()
+        .symlink_metadata()
+        .ok()
+        .filter(|m| m.is_file() && m.len() < SIZE)
+        .map_or(0, |m| m.len());
+    let mut out = tempfile::NamedTempFile::new_in(config::data())?;
+    let mut total = 0;
+    let mut hash = Sha256::new();
+    let result = interruptible(stop, async {
         let client = reqwest::Client::builder()
             .https_only(true)
             .no_proxy()
@@ -44,23 +72,60 @@ pub fn download(stop: &impl Fn() -> bool, progress: &AtomicU64) -> Result<()> {
                 }
             }))
             .build()?;
-        let mut out = tempfile::NamedTempFile::new_in(config::data())?;
-        let mut res = client.get(URL).send().await?;
-        ensure!(res.status() == 200 && res.content_length().is_none_or(|n| n == SIZE));
-        let mut hash = Sha256::new();
-        let mut total = 0;
+        let mut request = client.get(URL);
+        if offset > 0 {
+            request = request.header(reqwest::header::RANGE, format!("bytes={offset}-"));
+        }
+        let mut res = request.send().await?;
+        if offset > 0 && res.status() == 206 {
+            let range = format!("bytes {offset}-{}/{SIZE}", SIZE - 1);
+            ensure!(
+                res.headers()
+                    .get(reqwest::header::CONTENT_RANGE)
+                    .is_some_and(|v| v == range.as_str())
+            );
+            let mut prefix = fs::File::open(partial())?.take(offset);
+            let mut buf = vec![0; 256 * 1024];
+            while total < offset {
+                ensure!(!stop());
+                let n = prefix.read(&mut buf)?;
+                ensure!(n > 0);
+                out.write_all(&buf[..n])?;
+                hash.update(&buf[..n]);
+                total += n as u64;
+                progress.store(total, Ordering::Relaxed);
+            }
+        } else {
+            ensure!(res.status() == 200);
+        }
+        ensure!(res.content_length().is_none_or(|n| n == SIZE - total));
         while let Some(block) = res.chunk().await? {
-            total += block.len() as u64;
-            ensure!(total <= SIZE && !stop());
-            hash.update(&block);
+            ensure!(block.len() as u64 <= SIZE - total && !stop());
+            const INTERVAL: u64 = 64 * 1024 * 1024;
+            if total / INTERVAL != (total + block.len() as u64) / INTERVAL {
+                crate::media::space::check(&config::data(), SIZE - total)?;
+            }
             out.write_all(&block)?;
+            hash.update(&block);
+            total += block.len() as u64;
             progress.store(total, Ordering::Relaxed);
         }
-        ensure!(total == SIZE && format!("{:x}", hash.finalize()) == HASH && !stop());
-        out.as_file().sync_all()?;
-        out.persist_noclobber(path())?;
+        ensure!(total == SIZE);
         Ok(())
-    })
+    });
+    if let Err(e) = result {
+        if total > offset && total < SIZE && out.as_file().metadata()?.len() == total {
+            out.persist(partial())?;
+        }
+        return Err(e);
+    }
+    if partial().try_exists()? {
+        fs::remove_file(partial())?;
+    }
+    ensure!(format!("{:x}", hash.finalize()) == HASH);
+    out.as_file().sync_all()?;
+    out.persist_noclobber(path())?;
+    Ok(())
 }
 
 fn verified(stop: &impl Fn() -> bool) -> Result<fs::File> {
@@ -103,9 +168,10 @@ pub fn choose(
     vulkan: bool,
     stop: &impl Fn() -> bool,
 ) -> Result<Choice> {
-    let exe = runtime().context("runtime")?;
     ensure!(ROLES.contains(&role) && !review.findings.is_empty() && !stop());
     let _lock = verified(stop)?;
+    let runtime = runtime::unpack(vulkan, stop)?;
+    let exe = runtime.path().join("llama-completion.exe");
     let mut prompt = format!(
         "<|im_start|>user\n/no_think\nChoose one high-impact actionable decision and the most useful supported trade-off and drill for this {role} player. Patch {patch:?}. Reward clear evidence and recurrence. Outcomes do not imply causation. Return JSON evidence and action indices only.\n"
     );

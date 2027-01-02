@@ -34,9 +34,16 @@ impl Panel {
             ui,
             "Applies immediately. Private match samples and a hashed Riot ID stay on this PC. Reviews appear on the Dashboard after a confirmed end. Turning this off keeps your history and videos.",
         );
-        let (working, installed, runtime, status, error) = {
+        let (working, installed, partial, runtime, status, error) = {
             let v = s.view.lock().unwrap();
-            (v.working, v.installed, v.runtime, v.status, v.error)
+            (
+                v.working,
+                v.installed,
+                v.partial,
+                v.runtime,
+                v.status,
+                v.error,
+            )
         };
         ui.add_enabled_ui(p.enabled, |ui| {
             options(ui, s, &mut p, working, installed, runtime);
@@ -60,7 +67,7 @@ impl Panel {
             if ui.button("Delete coaching history").clicked() {
                 self.confirm = Some(false)
             }
-            if installed
+            if (installed || partial)
                 && ui
                     .add_enabled(!working, Button::new("Remove model"))
                     .clicked()
@@ -312,33 +319,26 @@ fn options(
         "Requests champion and role pages from OneTricks and LoLalytics and patch notes from Riot. Sites receive your IP address. No match logs, account names or video are sent.",
     );
     ui.separator();
-    ui.strong("Local AI");
-    muted(
-        ui,
-        "Optional Qwen3 4B Q4_K_M download from Hugging Face (2.50 GB). Rules work offline without the model. Install the trusted llama.cpp runtime beside RiftClips.",
-    );
-    if !runtime {
-        ui.label("Missing llama/llama-completion.exe");
-    }
-    if !installed
-        && ui
-            .add_enabled(!working, Button::new("Download and verify model"))
-            .clicked()
-    {
-        s.job(Job::Download)
-    }
-    if installed {
-        ui.add_enabled(
-            runtime,
-            Checkbox::new(&mut p.ai, "Use local AI to choose a focus and drill"),
-        );
-        ui.add_enabled(
-            runtime && p.ai,
-            Checkbox::new(
-                &mut p.vulkan,
-                "Use Vulkan GPU acceleration (requires Vulkan build)",
-            ),
-        );
+    ui.checkbox(&mut p.ai, "Use local AI to choose a focus and drill");
+    if p.ai {
+        if !installed {
+            muted(
+                ui,
+                "Qwen3 4B downloads automatically from Hugging Face while idle (2.5 GB). Rules work offline during setup.",
+            );
+        } else if runtime {
+            muted(ui, "Qwen3 4B installed. Reviews run locally after play.");
+        }
+        ui.checkbox(&mut p.vulkan, "Use Vulkan GPU acceleration");
+        if p.vulkan && (!runtime || !s.prefs.vulkan) {
+            muted(
+                ui,
+                "RiftClips downloads the Vulkan runtime from GitHub (31 MB).",
+            );
+        }
+        if (!installed || !runtime) && !working && ui.button("Retry AI setup").clicked() {
+            s.job(Job::Download)
+        }
     }
     if working {
         let bytes = s.progress.load(Ordering::Relaxed);
@@ -346,6 +346,9 @@ fn options(
             ui.add(ProgressBar::new(bytes as f32 / model::SIZE as f32).show_percentage());
         }
         if ui.button("Cancel background job").clicked() {
+            if !installed || !runtime {
+                p.ai = false;
+            }
             s.cancel()
         }
     }
@@ -496,6 +499,12 @@ fn native_coach_panels() {
         Some(std::path::Path::new(&dir))
     );
     assert!(!crate::config::data().exists());
+    std::fs::create_dir(crate::config::data()).unwrap();
+    std::fs::write(
+        crate::config::data().join("coach-settings.json"),
+        br#"{"enabled":false,"ai":false}"#,
+    )
+    .unwrap();
     let mut panel = Panel::new(&Settings::default());
     panel.service.prefs.enabled = true;
     let m = coach::tests::replay("JUNGLE", true, "Win", 1140);

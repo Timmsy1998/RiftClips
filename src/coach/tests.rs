@@ -92,7 +92,8 @@ fn skarner_trade_outcome_and_offsets() {
 }
 #[test]
 fn disconnect_crash_remake_and_second_match() {
-    assert!(!Preferences::default().enabled);
+    let defaults = Preferences::default();
+    assert!(defaults.enabled && defaults.ai && !defaults.online && !defaults.vulkan);
     let mut c = Collector::default();
     let end = frame(1240, "TOP", Some("Win"), false);
     assert!(observe(&mut c, &end, 1).is_none());
@@ -184,7 +185,8 @@ fn local_inference() {
     if std::env::var_os("RIFTCLIPS_COACH_INFERENCE").is_none() {
         return;
     }
-    assert!(model::runtime().is_some());
+    std::fs::create_dir_all(config::data()).unwrap();
+    runtime::install(false, &|| false).unwrap();
     if std::env::var_os("RIFTCLIPS_COACH_DOWNLOAD").is_some() && !model::path().exists() {
         std::fs::create_dir_all(config::data()).unwrap();
         let progress = AtomicU64::new(0);
@@ -313,14 +315,26 @@ fn history_retention_and_deletion() {
         },
     )
     .unwrap();
+    std::fs::write(config::data().join(PREFS), b"{").unwrap();
+    let invalid = Service::new(&Settings::default());
+    assert!(!invalid.prefs.enabled && !invalid.prefs.ai);
+    drop(invalid);
+    let off = Preferences {
+        enabled: false,
+        ai: false,
+        ..Default::default()
+    };
+    write(PREFS, &off).unwrap();
     let mut s = Service::new(&Settings::default());
+    assert!(!s.prefs.enabled && !s.prefs.ai);
     let p = Preferences {
         enabled: true,
+        ai: false,
         limit: 1,
         ..Default::default()
     };
     s.configure(p);
-    s.configure(Preferences::default());
+    s.configure(off);
     assert!(!s.feed.enabled.load(Ordering::Acquire));
     s.configure(p);
     assert_eq!(s.feed.epoch.load(Ordering::Acquire), 3);
@@ -390,6 +404,7 @@ fn preview_coach() {
     };
     let prefs = Preferences {
         enabled: true,
+        ai: false,
         ..Default::default()
     };
     std::fs::write(dir.join(HISTORY), serde_json::to_vec(&history).unwrap()).unwrap();

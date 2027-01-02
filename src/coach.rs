@@ -4,6 +4,7 @@ pub mod analysis;
 pub mod evidence;
 pub mod knowledge;
 pub mod model;
+mod runtime;
 #[cfg(test)]
 pub(crate) mod tests;
 
@@ -40,10 +41,10 @@ pub struct Preferences {
 impl Default for Preferences {
     fn default() -> Self {
         Self {
-            enabled: false,
+            enabled: true,
             online: false,
             limit: 5,
-            ai: false,
+            ai: true,
             vulkan: false,
         }
     }
@@ -121,6 +122,7 @@ pub struct View {
     pub working: bool,
     pub installed: bool,
     pub runtime: bool,
+    pub partial: bool,
 }
 #[derive(Clone, Copy)]
 pub enum Job {
@@ -137,6 +139,7 @@ enum Action {
     League(std::path::PathBuf),
     Run(Job, u64),
     Cancel,
+    Wake,
     Quit,
 }
 pub struct Service {
@@ -155,7 +158,11 @@ impl Service {
         let (send, frames) = mpsc::sync_channel(2);
         let prefs = read::<Preferences>(PREFS, 4096);
         let bad = prefs.is_err();
-        let mut prefs = prefs.unwrap_or_default();
+        let mut prefs = prefs.unwrap_or(Preferences {
+            enabled: false,
+            ai: false,
+            ..Default::default()
+        });
         prefs.limit = prefs.limit.clamp(1, 10);
         let feed = Feed {
             tx: send,
@@ -193,6 +200,7 @@ impl Service {
             collector: Collector::default(),
             job: None,
             scheduled: None,
+            setup_pending: prefs.enabled && prefs.ai,
         };
         let handle = thread::spawn(move || runner.run(rx, frames));
         Self {
@@ -245,8 +253,9 @@ impl Service {
         // Coalesce rapid changes. Even if the command queue is full the
         // worker sees the latest preferences on its next iteration.
         *pending = Some(prefs);
+        self.cancel.fetch_add(1, Ordering::AcqRel);
         drop(pending);
-        self.cancel();
+        self.send(Action::Wake);
     }
 }
 impl Drop for Service {
@@ -280,6 +289,7 @@ struct Runner {
     collector: Collector,
     job: Option<thread::JoinHandle<()>>,
     scheduled: Option<Job>,
+    setup_pending: bool,
 }
 impl Runner {
     fn error(&self, msg: &'static str) {
@@ -404,6 +414,9 @@ impl Runner {
         {
             return;
         }
+        if matches!(job, Job::Download) && !prefs.ai {
+            return;
+        }
         let games = self.history.clone();
         let view = self.view.clone();
         let token = self.cancel.clone();
@@ -411,7 +424,15 @@ impl Runner {
         let feed = self.feed.clone();
         let progress = self.progress.clone();
         progress.store(0, Ordering::Relaxed);
-        self.view.lock().unwrap().working = true;
+        {
+            let mut state = self.view.lock().unwrap();
+            state.working = true;
+            state.status = match job {
+                Job::Download => "Setting up local AI…",
+                Job::Remove => "Removing model…",
+                _ => "Preparing review…",
+            };
+        }
         self.job = Some(thread::spawn(move || {
             let stop = || {
                 token.load(Ordering::Acquire) != epoch
@@ -420,19 +441,19 @@ impl Runner {
             };
             let status = match job {
                 Job::Remove => {
-                    if std::fs::remove_file(model::path()).is_ok() {
+                    if model::remove().is_ok() {
                         "Model removed."
                     } else {
                         "Could not remove model."
                     }
                 }
                 Job::Download => {
-                    if model::download(&stop, &progress).is_ok() {
-                        "Model verified and installed."
+                    if model::prepare(prefs.vulkan, &stop, &progress).is_ok() {
+                        "Local AI is ready."
                     } else if stop() {
                         "Download interrupted."
                     } else {
-                        "Download or verification failed."
+                        "AI setup failed. Check your connection and free space, then retry."
                     }
                 }
                 Job::Import(id) | Job::Refresh(id) | Job::Review(id) => {
@@ -469,14 +490,16 @@ impl Runner {
                                 &games.iter().map(Arc::as_ref).collect::<Vec<_>>(),
                             );
                             let notes = view.lock().unwrap().sources.find(m, "Riot").cloned();
-                            if let Ok(c) = model::choose(
-                                &review,
-                                &m.role,
-                                m.id.patch.as_deref(),
-                                notes.as_ref(),
-                                prefs.vulkan,
-                                &stop,
-                            ) && !stop()
+                            if model::prepare(prefs.vulkan, &stop, &progress).is_ok()
+                                && let Ok(c) = model::choose(
+                                    &review,
+                                    &m.role,
+                                    m.id.patch.as_deref(),
+                                    notes.as_ref(),
+                                    prefs.vulkan,
+                                    &stop,
+                                )
+                                && !stop()
                             {
                                 view.lock().unwrap().choice = Some((id, c));
                                 status = "Local model selected the focus."
@@ -488,10 +511,14 @@ impl Runner {
                     status
                 }
             };
+            let installed = model::path().is_file();
+            let partial = model::partial().is_file();
+            let runtime = runtime::present(prefs.vulkan);
             let mut state = view.lock().unwrap();
             state.status = status;
-            state.installed = model::path().exists();
-            state.runtime = model::runtime().is_some();
+            state.installed = installed;
+            state.partial = partial;
+            state.runtime = runtime;
             state.working = false;
         }));
     }
@@ -503,7 +530,13 @@ impl Runner {
             .take()
             .map(|p| (p, self.feed.epoch.load(Ordering::Acquire)));
         if let Some((p, epoch)) = next {
-            self.view.lock().unwrap().choice = None;
+            {
+                let mut view = self.view.lock().unwrap();
+                view.choice = None;
+                if p.ai != self.prefs.ai || p.enabled != self.prefs.enabled {
+                    view.status = "";
+                }
+            }
             self.scheduled = None;
             if epoch != self.epoch || p.enabled != self.prefs.enabled {
                 self.epoch = epoch;
@@ -511,6 +544,7 @@ impl Runner {
                 self.pending_videos.clear();
             }
             self.prefs = p;
+            self.setup_pending = p.enabled && p.ai;
             if write(PREFS, &p).is_err() {
                 self.error("Could not save coaching settings. Check disk access.")
             }
@@ -523,13 +557,15 @@ impl Runner {
             }
             if !p.enabled {
                 self.feed.busy.store(false, Ordering::Release);
-                self.view.lock().unwrap().choice = None
             }
         }
     }
     fn action(&mut self, action: Action) {
         match action {
-            Action::Cancel => self.scheduled = None,
+            Action::Cancel => {
+                self.setup_pending = false;
+                self.scheduled = None;
+            }
             Action::Delete => {
                 self.scheduled = None;
                 self.collector = Collector::default();
@@ -567,16 +603,27 @@ impl Runner {
             _ => {}
         }
     }
+    fn check_setup(&mut self) {
+        let installed = model::path().is_file();
+        let partial = model::partial().is_file();
+        let runtime = runtime::present(self.prefs.vulkan);
+        let mut view = self.view.lock().unwrap();
+        view.installed = installed;
+        view.partial = partial;
+        view.runtime = runtime;
+        if self.setup_pending {
+            self.setup_pending = false;
+            if !installed || !runtime {
+                self.scheduled = Some(Job::Download);
+            }
+        }
+    }
     fn run(mut self, rx: Receiver<Action>, frames: Receiver<Frame>) {
         let mut client = None;
         if self.prefs.enabled {
             self.load()
         }
-        {
-            let mut state = self.view.lock().unwrap();
-            state.installed = model::path().exists();
-            state.runtime = model::runtime().is_some();
-        }
+        self.check_setup();
         let mut last = Instant::now();
         loop {
             let wait = if self.prefs.enabled || self.job.is_some() {
@@ -590,12 +637,6 @@ impl Runner {
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
             }
             self.apply_preferences();
-            if self.job.as_ref().is_some_and(|j| j.is_finished())
-                && self.job.take().unwrap().join().is_err()
-            {
-                self.error("Coach job interrupted.");
-                self.view.lock().unwrap().working = false;
-            }
             let enabled = self.prefs.enabled && self.feed.enabled.load(Ordering::Acquire);
             let http = if enabled {
                 client.get_or_insert_with(|| league::client().ok()).as_ref()
@@ -629,6 +670,22 @@ impl Runner {
                 }
             } else {
                 while frames.try_recv().is_ok() {}
+            }
+            if self.job.is_some()
+                && self.feed.busy.load(Ordering::Acquire)
+                && enabled
+                && self.prefs.ai
+            {
+                self.setup_pending = true;
+            }
+            if self.job.as_ref().is_some_and(|j| j.is_finished())
+                && self.job.take().unwrap().join().is_err()
+            {
+                self.error("Coach job interrupted.");
+                self.view.lock().unwrap().working = false;
+            }
+            if self.job.is_none() && self.scheduled.is_none() && self.setup_pending {
+                self.check_setup();
             }
             if self.job.is_none() {
                 let mut view = self.view.lock().unwrap();
